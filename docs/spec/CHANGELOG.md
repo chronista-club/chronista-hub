@@ -4,6 +4,11 @@
 
 ## [Unreleased]
 
+### Removed（spec の型は変わらない）
+
+- 旧版 snapshot `archive/`・migration guide `migrations/`・tombstone `world-tree.kdl` を撤去（git 履歴が正本）
+- `meta.migration-from-prev-url` / `meta.archive-url` と、使われていなかった `codegen` block を撤去。spec と実装の対応は `implementation` block（手書き Rust + forward-only SurrealQL migration）
+
 アプリの名簿（[ADR-009](../adr/ADR-009-product-manifest-schema.md) の段階 1、server v0.7.0）と、利用者の名簿と handle（[ADR-023](../adr/ADR-023-creo-id-hub-apps-layering.md) D3、裁定 2026-10-09「handle は必要になったときに claim する」、server v0.8.0）。
 
 ### Added
@@ -29,7 +34,7 @@ VP v0.56.0 命名エピック（PR #939 — World の 3 義分解: daemon / @mac
 
 ### Changed（breaking — resource-type-rename / field-rename）
 
-- **spec file 名**: `world-tree.kdl` → **`node-tree.kdl`**（旧 path は tombstone として残置 — immutable ADR からの被リンク保全、 ADR-021 裁定 3）
+- **spec file 名**: `world-tree.kdl` → **`node-tree.kdl`**（旧 path の tombstone は ADR-021 裁定 3 で残置 → 2026-12 の docs 整理で撤去、 git 履歴参照）
 - **`meta.title`**: "Chronista Hub — World Tree" → "Chronista Hub — Node Tree"
 - **resource-type `vp-world`** → **`vp-node`**
 - **`vp-node.slug`**: `vp/worlds/{world_id}` → `vp/nodes/{node_id}`
@@ -41,8 +46,7 @@ VP v0.56.0 命名エピック（PR #939 — World の 3 義分解: daemon / @mac
 ### Added
 
 - **`reserved-path-slug "node"`** — `"world"` の予約も継続（解放すると handle path に取られるため、 ADR-021 裁定 4）
-- archive snapshot: `docs/spec/archive/world-tree-v0.2.kdl`（immutable preservation）
-- migration guide: `docs/spec/migrations/0.2-to-0.3.md`
+- archive snapshot `archive/world-tree-v0.2.kdl` と migration guide `migrations/0.2-to-0.3.md`（いずれも 2026-12 に撤去、 git 履歴参照）
 
 ### 対象外（明示）
 
@@ -83,7 +87,7 @@ Phase 1 着手前の self-review (gap G1-G14) を踏まえた enrichment。 spec
 - **`codegen.spec-version-pin`** + 各 target の `spec-version-constant` (G10)
 - **`codegen.target "zod"`** — runtime validation schema (G10)
 - **`meta.changelog-url` / `migration-from-prev-url` / `archive-url`** — spec evolution dashboard (G10)
-- archive snapshot: `docs/spec/archive/world-tree-v0.1.kdl` (immutable preservation)
+- archive snapshot `archive/world-tree-v0.1.kdl`（2026-12 に撤去、 git 履歴参照）
 
 ### Changed
 
@@ -103,10 +107,10 @@ Phase 1 着手前の self-review (gap G1-G14) を踏まえた enrichment。 spec
 
 ### Migration
 
-詳細: [migrations/0.1-to-0.2.md](./migrations/0.1-to-0.2.md)
+詳細: `migrations/0.1-to-0.2.md`（2026-12 に撤去、 git 履歴参照）
 
 ## [0.1.0] — 2026-04-24
 
 initial draft (AC-11 完了)、 creo-memories から chronista-hub へ migrate。
 
-archive: `docs/spec/archive/world-tree-v0.1.kdl`
+archive: `archive/world-tree-v0.1.kdl`（2026-12 に撤去、 git 履歴参照）

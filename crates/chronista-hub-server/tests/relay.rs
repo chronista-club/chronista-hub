@@ -1,9 +1,5 @@
-//! relay channel (ADR-020 §S4 = universal floor) の QUIC 実疎通テスト。
-//!
-//! hub の Unison surface を `[::1]:0` で実際に立て、 2 本の client で
-//! 「target が `nodes.Register` で registry に載る → source が `relay` を開いて `{to, from}` を
-//! 宣言 → 後続 frame が target の server-initiated stream に同順で届く」までを通す。
-//! QUIC 経路はそれまで `examples/` にしか無く CI が実行していなかったので、 ここで常時回す。
+mod common;
+use common::connect_test;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -11,7 +7,7 @@ use std::time::Duration;
 use anyhow::Result;
 use chronista_hub_server::auth::StubVerifier;
 use chronista_hub_server::config::UnisonCert;
-use chronista_hub_server::db::{connect_mem, run_pending_migrations};
+use chronista_hub_server::db::run_pending_migrations;
 use chronista_hub_server::storage::Storage;
 use chronista_hub_server::unison_server::spawn_unison;
 use serde_json::{Value, json};
@@ -24,10 +20,8 @@ use unison::network::channel::UnisonChannel;
 const WAIT: Duration = Duration::from_secs(5);
 
 async fn spawn_hub() -> Result<(ServerHandle, String)> {
-    // aws-lc-rs と ring が両方 graph に居て rustls が provider を auto-detect できないので、
-    // main.rs と同じく ring を明示する。 test は同一 process で並走するので二重 install は無視。
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let db = connect_mem("chronista", "hub").await?;
+    let db = connect_test("chronista", "hub").await?;
     run_pending_migrations(
         &db,
         &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
@@ -47,18 +41,15 @@ async fn spawn_hub() -> Result<(ServerHandle, String)> {
     Ok((handle, addr))
 }
 
-/// frame の JSON payload を取り出す。
 fn payload(msg: &unison::network::ProtocolMessage) -> Value {
     msg.payload_as_value().unwrap_or_default()
 }
 
-/// target は Register した `nodes` channel を開いたまま保持する (閉じると registry から外れる)。
 #[tokio::test]
 async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
     const N: i64 = 50;
     let (handle, addr) = spawn_hub().await?;
 
-    // ─── target: relay の受け口を connect 前に登録し、 nodes.Register で registry に載る ──
     let (tx, mut rx) = mpsc::unbounded_channel::<(String, Value)>();
     let target = ProtocolClient::insecure_localhost()?;
     target
@@ -81,7 +72,6 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
         )
         .await?;
 
-    // ─── source: relay を開いて宛先を宣言 → established を待つ ──
     let source = ProtocolClient::insecure_localhost()?;
     source.connect(&addr).await?;
     let relay: UnisonChannel = source.open_channel("relay").await?;
@@ -96,12 +86,10 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
         payload(&status)
     );
 
-    // ─── target には先頭で送信元宣言 {from} が届く ──
     let (method, open) = timeout(WAIT, rx.recv()).await?.expect("target stream");
     assert_eq!(method, "open");
     assert_eq!(open["from"], "nd_source");
 
-    // ─── source → target: N 件が取りこぼし無く同順で届く ──
     for i in 0..N {
         relay.send_event("msg", &json!({ "seq": i })).await?;
     }
@@ -124,7 +112,6 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
     Ok(())
 }
 
-/// registry に居ない宛先へは `offline` を返す (ADR-020 D3-c)。
 #[tokio::test]
 async fn relay_reports_offline_for_unregistered_target() -> Result<()> {
     let (handle, addr) = spawn_hub().await?;
@@ -140,6 +127,113 @@ async fn relay_reports_offline_for_unregistered_target() -> Result<()> {
     assert_eq!(payload(&status)["detail"], "nd_nobody");
 
     source.disconnect().await?;
+    handle.shutdown().await?;
+    Ok(())
+}
+
+// mem_1Chp8p1abRhBbok2oXtJFH
+#[tokio::test]
+async fn stale_connection_close_preserves_reconnected_node_in_registry() -> Result<()> {
+    let (handle, addr) = spawn_hub().await?;
+
+    let target_old = ProtocolClient::insecure_localhost()?;
+    target_old.connect(&addr).await?;
+    let nodes_old: UnisonChannel = target_old.open_channel("nodes").await?;
+    for (id, h) in [
+        ("nd_target", "relay-target"),
+        ("nd_old_sentinel", "old-sentinel"),
+    ] {
+        let _: Value = nodes_old
+            .request(
+                "Register",
+                &json!({ "node_id": id, "handle": h, "name": h, "endpoints": [] }),
+            )
+            .await?;
+    }
+
+    let (tx_new, mut rx_new) = mpsc::unbounded_channel::<(String, Value)>();
+    let target_new = ProtocolClient::insecure_localhost()?;
+    target_new
+        .register_server_channel("relay", move |stream| {
+            let tx = tx_new.clone();
+            async move {
+                while let Ok(msg) = stream.recv_frame().await {
+                    let _ = tx.send((msg.method.clone(), payload(&msg)));
+                }
+                Ok(())
+            }
+        })
+        .await;
+    target_new.connect(&addr).await?;
+    let nodes_new: UnisonChannel = target_new.open_channel("nodes").await?;
+    let _: Value = nodes_new
+        .request(
+            "Register",
+            &json!({ "node_id": "nd_target", "handle": "relay-target", "name": "T2", "endpoints": [] }),
+        )
+        .await?;
+
+    nodes_old.close().await?;
+    target_old.disconnect().await?;
+
+    let observer = ProtocolClient::insecure_localhost()?;
+    observer.connect(&addr).await?;
+    let observer_nodes: UnisonChannel = observer.open_channel("nodes").await?;
+
+    let find_connected = |reply: &Value, id: &str| -> Option<bool> {
+        reply["nodes"]
+            .as_array()?
+            .iter()
+            .find(|n| n["node_id"] == id)
+            .and_then(|n| n["connected"].as_bool())
+    };
+
+    timeout(WAIT, async {
+        loop {
+            let disc: Value = observer_nodes.request("Discover", &json!({})).await?;
+            if find_connected(&disc, "nd_old_sentinel") == Some(false) {
+                assert_eq!(
+                    find_connected(&disc, "nd_target"),
+                    Some(true),
+                    "旧接続の遅延クローズで再接続済みの nd_target が道連れ削除されてはならない"
+                );
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+
+    let relay: UnisonChannel = observer.open_channel("relay").await?;
+    relay
+        .send_event("open", &json!({ "to": "nd_target", "from": "nd_observer" }))
+        .await?;
+    let status = timeout(WAIT, relay.recv()).await??;
+    assert_eq!(payload(&status)["status"], "established");
+
+    let (method, open) = timeout(WAIT, rx_new.recv())
+        .await?
+        .expect("new target stream");
+    assert_eq!(method, "open");
+    assert_eq!(open["from"], "nd_observer");
+
+    relay.close().await?;
+    nodes_new.close().await?;
+    target_new.disconnect().await?;
+
+    timeout(WAIT, async {
+        loop {
+            let disc: Value = observer_nodes.request("Discover", &json!({})).await?;
+            if find_connected(&disc, "nd_target") == Some(false) {
+                return Ok::<(), anyhow::Error>(());
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await??;
+
+    observer_nodes.close().await?;
+    observer.disconnect().await?;
     handle.shutdown().await?;
     Ok(())
 }

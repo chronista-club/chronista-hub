@@ -1,10 +1,3 @@
-//! Chronista Hub server バイナリエントリ。
-//!
-//! 起動シーケンス:
-//!   1. SurrealDB 接続 (CHRONISTA_HUB_DB_URL: embedded rocksdb / remote ws、 ADR-022)
-//!   2. AUTO_MIGRATE_ENABLED なら listen 前に migration 適用 (失敗で exit)
-//!   3. consumer 起動 + axum serve (graceful shutdown)
-
 use std::path::Path;
 use std::sync::Arc;
 
@@ -19,18 +12,28 @@ use chronista_hub_server::product_token::ProductTokenStore;
 use chronista_hub_server::storage::Storage;
 use chronista_hub_server::{SERVICE_NAME, VERSION};
 
-#[tokio::main]
-async fn main() -> anyhow::Result<()> {
+fn main() -> anyhow::Result<()> {
+    // SDK 4 embedded は既定 2 MiB stack で溢れるため、debug 24 MB / release 10 MB を確保する。
+    let stack_size = if cfg!(debug_assertions) {
+        24_000_000
+    } else {
+        10_000_000
+    };
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .thread_stack_size(stack_size)
+        .build()?
+        .block_on(run())
+}
+
+async fn run() -> anyhow::Result<()> {
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
-    // rustls の process-level CryptoProvider を明示 install。 hub graph には aws-lc-rs
-    // (surrealdb/reqwest) と ring (quinn/club-unison) が両方入り、 rustls 0.23 が default を
-    // auto-detect できず panic する。 quinn が使う ring を選ぶ (既存 reqwest/surrealdb は
-    // 各自 explicit config なので影響なし)。 二重 install は無視。
+    // aws-lc-rs と ring の共存で rustls 自動検出が panic するため、ring を明示する。
     let _ = rustls::crypto::ring::default_provider().install_default();
 
     let cfg = Config::from_env()?;
@@ -54,8 +57,6 @@ async fn main() -> anyhow::Result<()> {
         tracing::info!(count = applied.len(), "migrations applied");
     }
 
-    // DB の見張り (incident 2026-10-15): 起動時に 1 回点検し、 以後は定期 + 要求の失敗で点検する。
-    // remote で問い合わせが通らなければ接続を作り直す
     let first = db.check().await;
     tracing::info!(
         ok = first.ok,
@@ -71,14 +72,12 @@ async fn main() -> anyhow::Result<()> {
 
     let (verifier, jwks_verifier) = build_verifier(&cfg.auth).await?;
 
-    // JWKS background refresh (ADR-010: 5 分 cache 相当)。 失敗時は旧 keys を維持。
+    // JWKS 更新失敗時も旧鍵を維持し、一時的な IdP 障害で認証を止めない。
     if let Some(jwks) = jwks_verifier {
         spawn_jwks_refresh(jwks, cfg.auth.jwks_url.clone(), cfg.auth.jwks_refresh_secs);
     }
 
-    // Unison (QUIC) surface — node registry/discovery channel。 axum と同一 tokio runtime。
-    // federation auth (ADR-020 §S3) は verifier を policy 注入する (mechanism = club-unison
-    // の unison.auth channel)。 handle を drop すると shutdown するので生存期間 hold (`_unison`)。
+    // ServerHandle は drop で shutdown するため、プロセスの生存期間保持する。
     let _unison = chronista_hub_server::unison_server::spawn_unison(
         &cfg.unison_addr,
         cfg.unison_cert.clone(),
@@ -122,11 +121,7 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// env に応じて Verifier を構築。 JwksVerifier の場合は refresh task 用に concrete handle も返す。
-///
-/// - `STUB_AUTH_ALLOWED=true`: 無署名 StubVerifier (dev/test 専用、 loud warn)。
-/// - それ以外: Creo ID JWKS を起動時 fetch して JwksVerifier (user-jwt 実検証)。
-///   JWKS 到達不可なら fail-fast (= 本物の認証を要求したのに IdP に繋がらない)。
+// 実認証を要求した起動で IdP に届かなければ、stub に退避せず失敗させる。
 async fn build_verifier(
     auth: &AuthConfig,
 ) -> anyhow::Result<(Arc<dyn Verifier>, Option<Arc<JwksVerifier>>)> {
@@ -159,13 +154,12 @@ async fn build_verifier(
     Ok((verifier.clone(), Some(verifier)))
 }
 
-/// JWKS を定期 refetch する background task。 fetch/parse 失敗時は旧 keys を維持して続行。
 fn spawn_jwks_refresh(jwks: Arc<JwksVerifier>, url: String, interval_secs: u64) {
     tokio::spawn(async move {
         let mut ticker =
             tokio::time::interval(std::time::Duration::from_secs(interval_secs.max(30)));
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        ticker.tick().await; // 初回 tick は即時 — 起動時 fetch 済みなので skip
+        ticker.tick().await;
         loop {
             ticker.tick().await;
             match fetch_jwks(&url).await {

@@ -1,8 +1,5 @@
-//! アプリの名簿 (ADR-009 の段階 1) — `app` table を家族のアプリの正本にする。
-//!
-//! - `GET /v1/apps`: 公開。active なアプリだけを返す
-//! - `PUT /v1/apps/{app_id}`: 管理 (X-Admin-Key)。登録と更新
-//! - `/start` は名簿から一覧を引く (ADR-023 追記)
+mod common;
+use common::connect_test;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -11,7 +8,7 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use chronista_hub_server::app::{AppState, build_router};
 use chronista_hub_server::auth::StubVerifier;
-use chronista_hub_server::db::{connect_mem, run_pending_migrations};
+use chronista_hub_server::db::run_pending_migrations;
 use chronista_hub_server::event_log::EventLog;
 use chronista_hub_server::product_token::ProductTokenStore;
 use chronista_hub_server::storage::Storage;
@@ -22,7 +19,7 @@ use tower::ServiceExt;
 const ADMIN_KEY: &str = "test-admin-key";
 
 async fn router_with(admin_key: Option<&str>) -> axum::Router {
-    let db = connect_mem("chronista", "hub").await.unwrap();
+    let db = connect_test("chronista", "hub").await.unwrap();
     let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
     run_pending_migrations(&db, &dir).await.unwrap();
     build_router(AppState {
@@ -84,14 +81,12 @@ async fn the_family_apps_are_seeded_into_the_roster() {
     let r = router_with(None).await;
     let (status, body) = get(&r, "/v1/apps").await;
     assert_eq!(status, StatusCode::OK);
-    // GFP は閉じている (migration 011、 status = pending) ので active の一覧には出ない
     assert_eq!(app_ids(&body), ["creo-memories", "vantage-point"]);
 
     let v: Value = serde_json::from_str(&body).unwrap();
     let creo = &v["apps"][0];
     assert_eq!(creo["name"], "Creo Memories");
     assert_eq!(creo["loginUrl"], "https://app.creo-memories.in/auth/login");
-    // VP は CLI でログインするので loginUrl を持たない
     assert!(v["apps"][2].get("loginUrl").is_none());
 }
 
@@ -99,7 +94,6 @@ async fn the_family_apps_are_seeded_into_the_roster() {
 async fn registering_an_app_needs_the_admin_key() {
     let body = json!({ "name": "New App", "login_url": "https://new.example/login" });
 
-    // HUB_ADMIN_KEY 未設定なら管理 API ごと隠す
     let hidden = router_with(None).await;
     let (status, _) = put_app(&hidden, "new-app", Some(ADMIN_KEY), body.clone()).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -154,8 +148,6 @@ async fn updating_an_app_replaces_its_entry() {
     .await;
     assert_eq!(status, StatusCode::OK);
 
-    // PUT は置き換え (ADR-009): status を省くと active。 閉じていた GFP (migration 011 で
-    // pending) もこれで再開する。 閉じたままにするなら "status": "pending" を明示する
     let (_, start) = get(&r, "/start").await;
     assert!(start.contains("https://app.gfp.works/login"));
     assert!(!start.contains("https://app.gfp.works/auth/login"));
@@ -183,7 +175,6 @@ async fn a_deregistered_app_leaves_the_roster_and_start() {
 async fn registration_rejects_unsafe_or_malformed_input() {
     let r = router_with(Some(ADMIN_KEY)).await;
     let cases = [
-        // /start に link として出るので https 以外は通さない
         (
             "new-app",
             json!({ "name": "X", "login_url": "javascript:alert(1)" }),
@@ -203,7 +194,6 @@ async fn registration_rejects_unsafe_or_malformed_input() {
         ("new-app", json!({ "name": "" })),
         ("new-app", json!({ "description": "name が無い" })),
         ("new-app", json!({ "name": "X", "status": "unknown" })),
-        // GET の camelCase を PUT し返しても、 URL が黙って消えないよう弾く
         (
             "new-app",
             json!({ "name": "X", "loginUrl": "https://new.example/login" }),

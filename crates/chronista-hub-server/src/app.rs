@@ -1,5 +1,3 @@
-//! axum Router 組み立て + handler。 TS server (health/tree/events) の API surface を移植。
-
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -27,24 +25,18 @@ pub struct AppState {
     pub event_log: EventLog,
     pub verifier: Arc<dyn Verifier>,
     pub product_tokens: ProductTokenStore,
-    /// 管理 API (token 発行/rotate/revoke) を守る admin key。 None なら管理 API 無効 (fail-closed)。
     pub admin_key: Option<String>,
-    /// Creo ID の issuer (`iss`)。`/start` が来た人の発行元と突き合わせる (ADR-023)。
     pub issuer: String,
-    /// `/settings` がブラウザでログインするための公開値。 None なら `/settings` は 503。
     pub settings: Option<SettingsConfig>,
     pub service: String,
     pub version: String,
 }
 
-/// handler のエラー。 DB に届かない類は 503 (見張りを起こす)、 それ以外は 500。
 pub struct AppError(anyhow::Error);
 
-/// 応答が「DB に届かなかった」ことの印。 middleware がこれを見て DB の見張りを起こす
 #[derive(Debug, Clone, Copy)]
 pub struct DbUnavailable;
 
-/// DB に届かないときの応答: 503 + `Retry-After` + [`DbUnavailable`] (middleware が見張りを起こす)
 pub(crate) fn db_unavailable() -> Response {
     let mut resp = (
         StatusCode::SERVICE_UNAVAILABLE,
@@ -58,7 +50,7 @@ pub(crate) fn db_unavailable() -> Response {
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
-        // 詳細は log のみに出し、 クライアントには固定メッセージ (内部情報の漏洩防止)。
+        // 内部情報の漏洩を防ぐため、詳細は log にだけ出す。
         if crate::db::is_unavailable(&self.0) {
             tracing::error!(error = %self.0, "database unavailable");
             return db_unavailable();
@@ -72,16 +64,10 @@ impl IntoResponse for AppError {
     }
 }
 
-/// 要求の時間の上限。 DB が落ちている間、 SDK はつなぎ直すまで問い合わせを抱えて待たせるので、
-/// 上限が無いと要求が返事をしないまま積み上がる (2026-10-18 に手元で確認)
+// 切断中の SDK はクエリを抱えるため、要求が際限なく積み上がらないよう時間を制限する。
 const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
 
-/// 要求の見張り役 (ADR-022 追記):
-/// - 上限を超えた要求は打ち切り、 DB の見張りを起こす。 読むだけの要求 (GET / HEAD) は
-///   503 + `Retry-After` (やり直してよい)。 書く要求は 504 で `Retry-After` を付けない:
-///   SDK は抱えた問い合わせを DB が戻ったときに流すので、 打ち切っても書き込みが後から
-///   成立しうる (結果は不明)
-/// - DB に届かなかった応答 ([`DbUnavailable`]) のあとも、 見張りにすぐ点検させる (定期の点検を待たない)
+// 書き込みは timeout 後も再接続時に成立し得るため、結果不明の 504 とし Retry-After を付けない。
 async fn guard_db(
     State(st): State<AppState>,
     req: axum::extract::Request,
@@ -137,11 +123,9 @@ pub fn build_router(state: AppState) -> Router {
         .route("/v1/tree/{handle}/{*path}", get(tree_by_path))
         .route("/v1/resources/{id}", get(resource_by_id))
         .route("/v1/apps", get(list_apps))
-        // --- 利用者の名簿 (ADR-023 D3): 本人は user-jwt、 公開は handle ---
         .route("/v1/me", get(me).patch(patch_me))
         .route("/v1/me/handle", axum::routing::put(claim_handle))
         .route("/v1/users/{handle}", get(user_by_handle))
-        // --- 名義と読める公開 URL (ADR-024): 登録はアプリ (product token)、 読むのは誰でも ---
         .route("/v1/me/publishers", get(my_publishers))
         .route("/v1/users/{handle}/publications", get(publications_of))
         .route(
@@ -150,7 +134,6 @@ pub fn build_router(state: AppState) -> Router {
         )
         .route("/v1/apps/{app_id}/manifest", get(app_manifest))
         .route("/v1/events", post(post_events))
-        // --- admin (X-Admin-Key 必須、 HUB_ADMIN_KEY 未設定なら全て 404) ---
         .route("/v1/apps/{app_id}", axum::routing::put(put_app))
         .route(
             "/v1/apps/{app_id}/tokens",
@@ -161,7 +144,6 @@ pub fn build_router(state: AppState) -> Router {
             "/v1/apps/{app_id}/tokens/{token_id}",
             axum::routing::delete(revoke_token),
         )
-        // --- 名義のページ (ADR-019 の canonical `/@{handle}`)。 静的な route が先に当たる ---
         .route("/{at}", get(crate::profile::profile))
         .route("/{at}/", get(crate::profile::profile_slash))
         .route("/{at}/{slug}", get(crate::profile::publication))
@@ -177,15 +159,11 @@ async fn root(State(st): State<AppState>) -> Response {
     Json(json!({ "service": st.service, "version": st.version })).into_response()
 }
 
-/// 浅い確認 (ADR-014: shallow)。 プロセスが応答できれば 200。 `db` に見張りの最後の点検結果を
-/// 載せるが、 DB の状態では落とさない (依存先を見るのは `/health/deep`)
+// プロセス生存と依存先障害を分けるため、浅い health は DB 障害で落とさない。
 async fn health(State(st): State<AppState>) -> Response {
     Json(health_body(&st, "ok")).into_response()
 }
 
-/// 深い確認 (ADR-014: deep、 依存先の検証)。 DB は見張りの最後の点検結果で判断し
-/// (要求ごとには問い合わせない)、 届かなければ 503 / `status: degraded`。
-/// 2026-10-15 は DB が死んでいても浅い `/health` しか無く、 ok に見えていた
 async fn health_deep(State(st): State<AppState>) -> Response {
     let db = st.storage.db().health();
     if db.ok {
@@ -288,7 +266,6 @@ async fn app_manifest(
     }
 }
 
-/// 家族のアプリの名簿 (ADR-009 の段階 1)。 公開情報なので認証なし、 active だけを返す。
 async fn list_apps(State(st): State<AppState>) -> Result<Response, AppError> {
     let apps = st.storage.list_active_apps().await?;
     Ok(Json(json!({ "apps": apps })).into_response())
@@ -299,7 +276,6 @@ async fn post_events(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    // --- auth (user|app、 app には register_resource scope 要求) ---
     let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
     let app_token = headers.get("x-app-token").and_then(|v| v.to_str().ok());
     let required = ["register_resource".to_string()];
@@ -331,7 +307,6 @@ async fn post_events(
         }
     }
 
-    // --- parse + validate ---
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
         Err(_) => {
@@ -353,7 +328,6 @@ async fn post_events(
         }
     };
 
-    // --- append (consumer が storage 反映) ---
     let result = st.event_log.append(&envelope).await?;
     if !result.accepted {
         return Ok((
@@ -370,12 +344,7 @@ async fn post_events(
         .into_response())
 }
 
-// ============================================================
-// Admin endpoints — product-token 発行 / rotate / revoke / 一覧 (ADR-010)
-// ============================================================
-
-/// X-Admin-Key を HUB_ADMIN_KEY と照合。 未設定なら 404 (機能ごと隠す)、 不一致は 403。
-/// 比較は SHA-256 hash 同士 (naive な byte 比較の timing 漏れを避ける)。
+// 長さの漏洩も防ぐため、SHA-256 同士を定数時間比較する。
 fn check_admin(st: &AppState, headers: &HeaderMap) -> Result<(), Box<Response>> {
     use sha2::{Digest, Sha256};
     let Some(expected) = st.admin_key.as_deref() else {
@@ -497,13 +466,7 @@ async fn list_tokens(
     Ok(Json(json!({ "tokens": tokens })).into_response())
 }
 
-// ============================================================
-// Admin endpoints — アプリの名簿への登録 / 更新 (ADR-009 の段階 1)
-// ============================================================
-
-/// `PUT /v1/apps/{app_id}` の body。 field 名は spec (`resource-type "app"`) の snake_case。
-/// 知らない field は弾く: GET の camelCase (`loginUrl`) をそのまま PUT し返すと、 黙って
-/// 無視された URL が消える (PUT は置き換え) ため。
+// camelCase の誤送信で PUT が URL を消さないよう、未知の field を拒否する。
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct PutAppRequest {
@@ -571,7 +534,6 @@ async fn put_app(
     Ok(Json(entry).into_response())
 }
 
-/// app_id は URL と record id に入るので、 小文字英数と `-` に限る。
 fn is_app_id(s: &str) -> bool {
     let len = s.len();
     (2..=40).contains(&len)
@@ -580,8 +542,7 @@ fn is_app_id(s: &str) -> bool {
         && !s.starts_with('-')
 }
 
-/// `/start` に link として出るので、 https で host のある URL だけを通す
-/// (`javascript:` や `data:` を名簿に入れない)。
+// リンクからスクリプトを実行させないよう、名簿の URL は host 付き https に限る。
 fn is_https_url(s: &str) -> bool {
     let Some(rest) = s.strip_prefix("https://") else {
         return false;
@@ -590,11 +551,6 @@ fn is_https_url(s: &str) -> bool {
     !host.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-// ============================================================
-// 利用者の名簿と handle (ADR-023 D3、 ADR-002 / 008 / 012 の規則)
-// ============================================================
-
-/// Bearer の user-jwt から Creo ID の `sub` を取る。 無ければ 401。
 async fn require_user(st: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
     let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
     match authenticate(
@@ -618,8 +574,6 @@ async fn require_user(st: &AppState, headers: &HeaderMap) -> Result<String, Box<
     }
 }
 
-/// 自分の行。 初回接触ならここで名簿に載せて `usr_id` を振る (裁定 2026-10-09)。
-/// handle は claim するまで null。
 async fn me(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, AppError> {
     let sub = match require_user(&st, &headers).await {
         Ok(s) => s,
@@ -632,12 +586,11 @@ async fn me(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PatchMeRequest {
-    /// 無ければ触らない、 `null` か空なら消す、 文字列なら置き換える
     #[serde(default, deserialize_with = "double_option")]
     display_name: Option<Option<String>>,
 }
 
-/// JSON の「field が無い」と「`null`」を分けて受ける (`Option<Option<T>>`)。
+// PATCH の未指定と明示 null を区別し、意図しない削除を防ぐ。
 fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -646,8 +599,6 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
-/// 呼び名 (display_name) を変える。 自由文字列、 一意ではない、 空白だけは空と同じ。
-/// field を送らなければ触らない (PATCH の意味)。
 async fn patch_me(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -686,11 +637,6 @@ struct ClaimRequest {
     handle: Option<String>,
 }
 
-/// handle の claim と rename。 handle が無ければ claim (早い者勝ち、 201)、 あれば rename (200)。
-/// 予約名 (migration 004)、 使用中、 他人の取り置きは 409。 同じ handle をもう一度は 200 で冪等。
-/// rename (裁定 2026-10-12): 旧 handle は 100 日間本人のために取り置き、 30 日の cooldown
-/// (409 + `reason: "cooldown"` + `until`)。
-/// 名簿にまだ居なければ (アプリが `/v1/me` を経ずに来た)、 載せてから claim する。
 async fn claim_handle(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -751,7 +697,6 @@ async fn claim_handle(
     }
 }
 
-/// 自分の行の形 (`/v1/me`)。 取り置き中の旧 handle があれば `reservedHandle` に付ける。
 async fn me_json(st: &AppState, u: &crate::model::UserEntry) -> anyhow::Result<serde_json::Value> {
     let reserve = st.storage.get_reserve_of(&u.usr_id).await?;
     Ok(json!({
@@ -765,8 +710,6 @@ async fn me_json(st: &AppState, u: &crate::model::UserEntry) -> anyhow::Result<s
     }))
 }
 
-/// 公開の行 (ADR-008 の 2 軸: usr_id と handle)。 `@` は任意、 大文字は小文字へ寄せる。
-/// 予約名の行は利用者ではないので 404。
 async fn user_by_handle(
     State(st): State<AppState>,
     Path(handle): Path<String>,
@@ -777,12 +720,10 @@ async fn user_by_handle(
         return not_found();
     };
     match st.storage.get_user_by_handle(&h).await? {
-        // 人と団体は公開の行を持つ。 予約名は public() が None
         Some(u) => match u.public() {
             Some(p) => Ok(Json(p).into_response()),
             None => not_found(),
         },
-        // 取り置き中の旧 handle は新しい住所へ案内する (裁定 2026-10-12、 ADR-002 soft redirect)
         None => match st
             .storage
             .resolve_moved_handle(&h)
@@ -792,7 +733,7 @@ async fn user_by_handle(
             Some(p) => {
                 let mut body = serde_json::to_value(&p)?;
                 body["movedFrom"] = json!(h);
-                // 301 だが期限がある (100 日、 取り戻しもある) ので、 ブラウザに覚えさせない
+                // 301 の取り置きは 100 日期限・奪還があるため、no-store で固定化を防ぐ。
                 Ok((
                     StatusCode::MOVED_PERMANENTLY,
                     [
@@ -808,12 +749,6 @@ async fn user_by_handle(
     }
 }
 
-// ============================================================
-// 名義と読める公開 URL (裁定 2026-10-14、 ADR-024)
-// ============================================================
-
-/// 自分が使える名義: 自分 (handle を claim 済みなら) と、 所属する団体 (guest 以外)。
-/// アプリが「公開名義」の選択肢を出すのに使う。
 async fn my_publishers(
     State(st): State<AppState>,
     headers: HeaderMap,
@@ -855,7 +790,6 @@ fn publication_view(handle: &str, p: &crate::model::Publication) -> serde_json::
     })
 }
 
-/// 名義の公開物の一覧 (誰でも読める)。 取り置き中の旧 handle は新しい住所へ 301。
 async fn publications_of(
     State(st): State<AppState>,
     Path(handle): Path<String>,
@@ -896,10 +830,8 @@ async fn publications_of(
     Ok(Json(json!({ "handle": h, "publications": list })).into_response())
 }
 
-/// 公開物の登録に要る scope (product token)。
 const PUBLICATION_SCOPE: &str = "register_publication";
 
-/// アプリの product token を確かめて app_id を返す。 だめなら 401 / 403 の応答。
 async fn require_app(
     st: &AppState,
     headers: &HeaderMap,
@@ -939,7 +871,7 @@ async fn require_app(
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PutPublicationRequest {
-    /// 操作した人の Creo ID `sub`。 アプリが本人を確かめたうえで添える
+    // actor_sub はアプリが本人確認して添える値であり、Hub はアプリの product token を検証する。
     actor_sub: String,
     url: String,
     #[serde(default)]
@@ -952,8 +884,6 @@ struct DeletePublicationQuery {
     actor_sub: String,
 }
 
-/// 登録の前提を確かめる: 名義があり、 actor がその名義を使えること。
-/// 返り値は (名義の行, actor の usr_id)。 だめなら応答。
 async fn check_publisher(
     st: &AppState,
     handle: &str,
@@ -971,8 +901,7 @@ async fn check_publisher(
             "no_publisher",
         ));
     };
-    // 取り置き中の旧 handle は持ち主の今の行として扱う (索引は usr_id に付いている)。
-    // アプリが旧 handle のまま消しに来ても消せるように
+    // 索引は usr_id に付くため、旧 handle からの削除も現在の名義へ解決する。
     let publisher = match st.storage.get_user_by_handle(&h).await? {
         Some(u) => Some(u),
         None => st.storage.resolve_moved_handle(&h).await?,
@@ -991,7 +920,7 @@ async fn check_publisher(
             "no_actor",
         ));
     }
-    // 名簿に行を作らない (アプリの入力で名簿は増やさない)。 行が無い人は名義も membership も持たない
+    // アプリ入力で名簿を増やさないよう、既存の人だけを名義の候補にする。
     let Some(actor) = st.storage.get_user_by_sub(actor_sub).await? else {
         return Ok(err(
             StatusCode::FORBIDDEN,
@@ -1017,10 +946,7 @@ async fn check_publisher(
     Ok(Ok((publisher, actor.usr_id)))
 }
 
-/// 案内先の URL が、 登録したアプリの host か (home_url / login_url の host と、 その 1 つ上)。
-/// 例: app.creo-memories.in のアプリは creo-memories.in も可。 https だけ、 userinfo と port は不可。
-/// 良ければ **正規化した形** を返す。 保存と `Location` にはこの形だけを使う (生の文字列は
-/// `\@` や改行のように、 読む側によって host が変わる形を含みうる)
+// 読む側で host が変わる生 URL を残さないよう、保存と Location は正規化済みの値に限る。
 fn app_url(url: &str, app: &AppEntry) -> Option<String> {
     let u = reqwest::Url::parse(url).ok()?;
     if u.scheme() != "https"
@@ -1052,9 +978,7 @@ fn app_url(url: &str, app: &AppEntry) -> Option<String> {
     (allowed.contains(&host) && normalized.len() <= 2048).then_some(normalized)
 }
 
-/// 公開物を登録 / 置き換える (アプリ専用、 product token に `register_publication`)。
-/// プラン (Creo Memories の lab 以上) の判定はアプリの責任。 Hub は名義と URL の host を確かめる。
-/// 新規 201 / 更新 200。 別のアプリが持つ slug は 409。
+// プランの可否はアプリが判断し、Hub は名義と案内先 host を検証する。
 async fn put_publication(
     State(st): State<AppState>,
     Path((handle, slug)): Path<(String, String)>,
@@ -1133,7 +1057,6 @@ async fn put_publication(
     Ok((status, Json(publication_view(&handle, &saved))).into_response())
 }
 
-/// 公開物を消す (アプリ専用)。 登録したアプリだけが消せる。 `?actorSub=` で操作した人を添える。
 async fn delete_publication(
     State(st): State<AppState>,
     Path((handle, slug)): Path<(String, String)>,
@@ -1215,19 +1138,15 @@ mod tests {
             assert_eq!(v["status"], "ok");
             assert_eq!(v["db"]["ok"], true);
         }
-        // 2026-10-15 は DB が死んでいても ok に見えていた
         db.record(Err(anyhow::anyhow!("Session not found: 47a7bd1b")));
         let (status, v) = get(&r, "/health/deep").await;
         assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
         assert_eq!(v["status"], "degraded");
         assert_eq!(v["db"]["ok"], false);
-        // 外には壊れ方の分類だけ (生の文言は log)
         assert_eq!(v["db"]["lastError"], "session");
-        // 浅い確認はプロセスの生存だけを見る (ADR-014)。 db の状態は載せる
         let (status, v) = get(&r, "/health").await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(v["db"]["ok"], false);
-        // 戻れば ok。 最後の壊れ方は記録として残る
         db.check().await;
         let (status, v) = get(&r, "/health/deep").await;
         assert_eq!(status, StatusCode::OK);

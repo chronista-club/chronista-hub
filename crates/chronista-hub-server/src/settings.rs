@@ -1,16 +1,3 @@
-//! `/settings` — 自分の handle と呼び名を見て変える 1 枚 (裁定 2026-10-10)。
-//!
-//! データの持ち主は分けたまま (誰か = Creo ID、 つながり = Hub)、 利用者向けの設定画面は
-//! Hub に 1 つ。 handle は「必要になったときに claim する」ので、 アプリがここへ誘導する。
-//!
-//! ブラウザは Creo ID に PKCE (Authorization Code + S256) でログインして token を取り、
-//! Hub の `/v1/me` を叩く。 Hub は Auth0 の SPA client を 1 つ持つ (client_id は公開値、
-//! secret は無い)。 token はブラウザの sessionStorage にだけ置き、 Hub は cookie も session も
-//! 持たない。 アカウント側 (email、 パスワード、 ログイン方法) は Creo ID の持ち物なので、
-//! ここでは見せるだけで、 変更は Creo ID のフローへ委譲する。
-//!
-//! `HUB_CLIENT_ID` が無ければ 503 (準備中)。
-
 use axum::extract::State;
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::Response;
@@ -34,8 +21,7 @@ pub async fn settings(State(st): State<AppState>) -> Response {
         );
     };
     let mut resp = html(StatusCode::OK, &page("設定", &body(cfg, &st.issuer)));
-    // token を sessionStorage に置くので、 XSS と clickjacking の二重目の壁として CSP を付ける。
-    // inline script は中身が固定なので hash で許可する (nonce 不要)。 /start とは共有しない
+    // sessionStorage の token を守るため CSP を付け、固定 inline JS は sha256 hash でのみ許可する。
     if let Ok(v) = HeaderValue::from_str(&csp(&st.issuer)) {
         resp.headers_mut()
             .insert(header::CONTENT_SECURITY_POLICY, v);
@@ -43,7 +29,6 @@ pub async fn settings(State(st): State<AppState>) -> Response {
     resp
 }
 
-/// `/settings` の Content-Security-Policy。 script は `JS` の sha256 だけ、 通信は自分と Creo ID だけ。
 fn csp(issuer: &str) -> String {
     let hash = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(JS.as_bytes()));
     let origin = issuer.trim_end_matches('/');
@@ -54,7 +39,7 @@ fn csp(issuer: &str) -> String {
 }
 
 fn body(cfg: &SettingsConfig, issuer: &str) -> String {
-    // JS に渡す公開値。 `</script>` で抜けられないように `<` を < に逃がす
+    // cfg の JSON が </script> で抜けて XSS にならないよう、< を \u003c に逃がす。
     let config = json!({
         "clientId": cfg.client_id,
         "issuer": issuer,
@@ -71,10 +56,6 @@ fn body(cfg: &SettingsConfig, issuer: &str) -> String {
     )
 }
 
-/// 画面の JS。 依存なし、 1 ファイル。 流れ:
-/// 1. `?code=` で戻ってきたら PKCE の verifier で token に交換して sessionStorage へ
-/// 2. token があれば `/v1/me` を読み、 handle と呼び名のフォームを出す
-/// 3. 無ければ「Creo ID でログイン」ボタン → authorize へ
 const JS: &str = r#"
 (() => {
   const cfg = JSON.parse(document.getElementById('cfg').textContent);
@@ -235,14 +216,12 @@ const JS: &str = r#"
 mod tests {
     use super::JS;
 
-    /// 画面の並び: Creo ID の情報が先頭、 そのあとに変えられる項目 (handle、 呼び名)
     #[test]
     fn creo_id_comes_first_then_what_can_be_changed() {
         let at = |s: &str| JS.find(s).unwrap_or_else(|| panic!("{s} missing"));
         assert!(at("<h2>Creo ID</h2>") < at("<h2 class=\"group\">ここで変えられるもの</h2>"));
         assert!(at("<h2 class=\"group\">ここで変えられるもの</h2>") < at("<h3>handle</h3>"));
         assert!(at("<h3>handle</h3>") < at("<h3>呼び名</h3>"));
-        // 名義と読める公開 URL は変えられる項目のあと (ADR-024)
         assert!(at("${namesView()}") > at("<h3>呼び名</h3>"));
     }
 }
