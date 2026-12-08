@@ -103,17 +103,29 @@ fn claims(aud: serde_json::Value, iss: &str, exp: i64) -> TestClaims {
 fn valid_user_token_verifies() {
     let tok = sign(&claims(serde_json::json!("chronista-hub"), ISSUER, FUTURE));
     match verifier(false).verify_user_token(&tok) {
-        Some(Principal::User {
-            user_id,
-            handle,
-            scopes,
-        }) => {
+        Some(Principal::User { user_id }) => {
             assert_eq!(user_id, "usr_Fj7cx53h");
-            assert_eq!(handle.as_deref(), Some("mito"));
-            assert!(scopes.contains(&"events.publish.atlas".to_string()));
         }
         other => panic!("expected User principal, got {other:?}"),
     }
+}
+
+#[test]
+fn user_token_ignores_non_identity_claim_shapes() {
+    let tok = sign_value(&serde_json::json!({
+        "sub": "usr_Fj7cx53h",
+        "iss": ISSUER,
+        "aud": "chronista-hub",
+        "exp": FUTURE,
+        "handle": { "display": "mito" },
+        "scope": ["events.read"],
+        "scopes": ["federation.read"],
+        "custom": { "version": 2 }
+    }));
+    assert!(matches!(
+        verifier(false).verify_user_token(&tok),
+        Some(Principal::User { user_id }) if user_id == "usr_Fj7cx53h"
+    ));
 }
 
 #[test]

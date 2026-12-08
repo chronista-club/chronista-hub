@@ -371,7 +371,7 @@ async fn after_the_reserve(db: &chronista_hub_server::db::Db, handle: &str) {
 
 #[tokio::test]
 async fn renaming_keeps_the_usr_id_and_reserves_the_old_handle() {
-    let r = router().await;
+    let (r, db) = router_with_db().await;
     let (_, first) = claim(&r, Some(MITO), json!({ "handle": "mito" })).await;
     let (status, me) = claim(&r, Some(MITO), json!({ "handle": "mito-2" })).await;
     assert_eq!(status, StatusCode::OK, "{me}");
@@ -381,6 +381,20 @@ async fn renaming_keeps_the_usr_id_and_reserves_the_old_handle() {
     assert_eq!(me["reservedHandle"]["handle"], "mito", "{me}");
     assert!(me["reservedHandle"]["expiresAt"].is_string(), "{me}");
     assert!(me["handleChangedAt"].is_string(), "{me}");
+    let stored_new_handles: Vec<String> = db
+        .conn()
+        .query("SELECT VALUE new_handle FROM handle_reserve WHERE handle = 'mito'")
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    assert_eq!(stored_new_handles, vec!["mito-2"]);
+    db.conn()
+        .query("UPDATE handle_reserve SET new_handle = 'stale-target' WHERE handle = 'mito'")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
     // 新しい住所は公開される
     let (status, pub_new) = get(&r, "/v1/users/@mito-2", None).await;
     assert_eq!(status, StatusCode::OK);
