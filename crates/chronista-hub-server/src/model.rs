@@ -104,7 +104,6 @@ pub struct UserEntry {
 pub struct HandleReserve {
     pub handle: String,
     pub usr_id: String,
-    pub new_handle: String,
     /// ISO 8601。 これを過ぎたら誰でも claim できる
     pub expires_at: String,
 }

@@ -11,25 +11,8 @@ use serde::Deserialize;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Principal {
-    User {
-        user_id: String,
-        handle: Option<String>,
-        scopes: Vec<String>,
-    },
-    App {
-        app_id: String,
-        scopes: Vec<String>,
-    },
-}
-
-impl Principal {
-    /// principal が持つ scope 一覧 (User/App 共通)。 federation scope 検証等に使う。
-    pub fn scopes(&self) -> &[String] {
-        match self {
-            Principal::User { scopes, .. } => scopes,
-            Principal::App { scopes, .. } => scopes,
-        }
-    }
+    User { user_id: String },
+    App { app_id: String, scopes: Vec<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,24 +44,7 @@ impl Verifier for StubVerifier {
     fn verify_user_token(&self, token: &str) -> Option<Principal> {
         let payload = decode_jwt_payload(token)?;
         let user_id = payload.get("sub").and_then(|v| v.as_str())?.to_string();
-        let handle = payload
-            .get("handle")
-            .and_then(|v| v.as_str())
-            .map(String::from);
-        let scopes = payload
-            .get("scopes")
-            .and_then(|v| v.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .filter_map(|x| x.as_str().map(String::from))
-                    .collect()
-            })
-            .unwrap_or_default();
-        Some(Principal::User {
-            user_id,
-            handle,
-            scopes,
-        })
+        Some(Principal::User { user_id })
     }
 
     fn verify_app_token(&self, token: &str) -> Option<Principal> {
@@ -130,12 +96,6 @@ fn decode_jwt_payload(token: &str) -> Option<serde_json::Value> {
 struct Claims {
     /// subject = `usr_id` (EntId、 ADR-002 の stable key)。
     sub: String,
-    /// display handle (任意 custom claim)。
-    #[serde(default)]
-    handle: Option<String>,
-    /// OAuth2 scope (空白区切り文字列) — 任意。
-    #[serde(default)]
-    scope: String,
 }
 
 /// Creo ID JWKS で RS256 + iss + aud(list) + exp を検証する Verifier。
@@ -206,8 +166,6 @@ impl Verifier for JwksVerifier {
         match self.verify(token) {
             Ok(claims) => Some(Principal::User {
                 user_id: claims.sub,
-                handle: claims.handle,
-                scopes: claims.scope.split_whitespace().map(String::from).collect(),
             }),
             Err(err) => {
                 tracing::debug!(error = %err, "JwksVerifier: user token rejected");
@@ -242,10 +200,6 @@ pub async fn fetch_jwks(url: &str) -> anyhow::Result<String> {
         .text()
         .await?;
     Ok(body)
-}
-
-fn scopes_of(p: &Principal) -> &[String] {
-    p.scopes()
 }
 
 /// header から principal を解決。 TS `requireAuth` と同ロジック + product-token 対応。
@@ -291,16 +245,16 @@ pub async fn authenticate(
         if p.is_none() {
             p = verifier.verify_app_token(tok);
         }
-        if let Some(p) = p {
+        if let Some(Principal::App { scopes, .. }) = &p {
             let missing: Vec<String> = required_scopes
                 .iter()
-                .filter(|s| !scopes_of(&p).contains(s))
+                .filter(|s| !scopes.contains(s))
                 .cloned()
                 .collect();
             if !missing.is_empty() {
                 return Err(AuthError::InsufficientScope { missing });
             }
-            principal = Some(p);
+            principal = p;
         }
     }
 

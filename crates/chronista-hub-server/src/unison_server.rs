@@ -447,8 +447,8 @@ fn authorize_federation(
     match principal {
         Some(p) => match p.downcast_ref::<crate::auth::Principal>() {
             Some(crate::auth::Principal::User { .. }) => Ok(()),
-            Some(hp @ crate::auth::Principal::App { .. })
-                if hp.scopes().iter().any(|s| s == required_scope) =>
+            Some(crate::auth::Principal::App { scopes, .. })
+                if scopes.iter().any(|s| s == required_scope) =>
             {
                 Ok(())
             }
@@ -642,11 +642,9 @@ mod tests {
         assert_eq!(v["from"], "nd_a");
     }
 
-    fn user_principal(user_id: &str, scopes: Vec<String>) -> unison::network::Principal {
+    fn user_principal(user_id: &str) -> unison::network::Principal {
         Arc::new(crate::auth::Principal::User {
             user_id: user_id.to_string(),
-            handle: None,
-            scopes,
         })
     }
 
@@ -662,7 +660,7 @@ mod tests {
     #[test]
     fn authorize_federation_hub_authority() {
         // User: scope 空でも認証済みなら通る (user-jwt は身元証明のみ)
-        let u = user_principal("usr_a", vec![]);
+        let u = user_principal("usr_a");
         assert!(authorize_federation(Some(&u), "federation.read", true).is_ok());
 
         // App: scope 有りは通り、無しは拒否 (product-token = hub 発行 scope)
@@ -679,7 +677,7 @@ mod tests {
     /// principal_usr_id: User → usr_id / App・未認証 → None (owner になれるのは User のみ)。
     #[test]
     fn principal_usr_id_extraction() {
-        let u = user_principal("usr_a", vec![]);
+        let u = user_principal("usr_a");
         assert_eq!(principal_usr_id(Some(&u)), Some("usr_a".to_string()));
         let a = app_principal("vp", vec![]);
         assert_eq!(principal_usr_id(Some(&a)), None);

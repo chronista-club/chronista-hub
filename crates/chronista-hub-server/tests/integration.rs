@@ -188,7 +188,7 @@ async fn node_register_discover_unregister() {
     assert!(!reg_at.is_empty(), "registered_at should be set");
 
     // discover: vp-node list に node_id + endpoints 付きで現れる
-    let nodes = storage.list_resources_by_type("vp-node").await.unwrap();
+    let nodes = storage.list_nodes_visible_to(None).await.unwrap();
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].handle, "test-node");
     assert_eq!(nodes[0].payload["node_id"], "nd_test1");
@@ -202,7 +202,7 @@ async fn node_register_discover_unregister() {
     assert_eq!(removed, 1, "one entry removed");
     assert!(
         storage
-            .list_resources_by_type("vp-node")
+            .list_nodes_visible_to(None)
             .await
             .unwrap()
             .is_empty(),
@@ -373,7 +373,7 @@ async fn node_register_hijack_and_delete_guards() {
     );
 
     // A の entry は無傷 (owner/endpoints/visibility そのまま)
-    let nodes = storage.list_resources_by_type("vp-node").await.unwrap();
+    let nodes = storage.list_nodes_visible_to(Some("usr_a")).await.unwrap();
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].owner.as_deref(), Some("usr_a"));
     assert_eq!(nodes[0].visibility, Visibility::Private);
@@ -391,7 +391,7 @@ async fn node_register_hijack_and_delete_guards() {
         )
         .await
         .unwrap();
-    let nodes = storage.list_resources_by_type("vp-node").await.unwrap();
+    let nodes = storage.list_nodes_visible_to(Some("usr_a")).await.unwrap();
     assert_eq!(
         nodes[0].visibility,
         Visibility::Public,
