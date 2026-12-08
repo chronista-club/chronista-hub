@@ -4,8 +4,8 @@
 // Creo ID / 各 product 横断の stateful resource meta-registry 仕様。
 // v0.2 は v0.1 の self-review (gap G1-G14) を踏まえた enrichment。
 // v0.3 は VP v0.56.0 命名エピック (World 3 義分解) への協調追随 (ADR-021) —
-// federation identity 語彙を world → node へ (file 名も world-tree.kdl から rename、
-// 旧 path は tombstone)。 pre-1.0 minor-breaking (ADR-011)。
+// federation identity 語彙を world → node へ (file 名も world-tree.kdl から rename)。
+// pre-1.0 minor-breaking (ADR-011)。 旧版 snapshot / migration guide は git 履歴を参照。
 //
 // Linear Epic: https://linear.app/chronista/issue/AC-10
 // Phase 0:     https://linear.app/chronista/issue/AC-11
@@ -38,9 +38,8 @@ meta {
     api-path-prefix "/v1"
 
     // G10: spec evolution dashboard
+    // 旧版 snapshot (archive/) と migration guide は撤去済み — git 履歴が正本
     changelog-url             "https://github.com/chronista-club/chronista-hub/blob/main/docs/spec/CHANGELOG.md"
-    migration-from-prev-url   "https://github.com/chronista-club/chronista-hub/blob/main/docs/spec/migrations/0.2-to-0.3.md"
-    archive-url               "https://github.com/chronista-club/chronista-hub/tree/main/docs/spec/archive"
 }
 
 // ============================================================================
@@ -930,32 +929,15 @@ resource-type "app" {
 }
 
 // ============================================================================
-// Codegen hints (G10 と整合)
+// Implementation binding — spec → 実装の対応 (codegen pipeline は撤去済み)
+// ----------------------------------------------------------------------------
+// 旧 KDL → TS / Zod / Rust / Ruby / SurrealQL codegen (packages/*) は使われない
+// まま撤去された。 本 spec は人が読む契約で、 実装は手書きの Rust と
+// forward-only な SurrealQL migration が担う。
 // ============================================================================
 
-codegen {
+implementation {
     spec-version-pin "0.3.0"
-
-    target "typescript" {
-        emit-path "packages/chronista-hub-client/src/types.ts"
-        type-prefix "Hub"
-        spec-version-constant "SPEC_VERSION"
-    }
-    target "rust" {
-        emit-path "crates/chronista-hub-client/src/types.rs"
-        mod-name "hub_types"
-        spec-version-constant "SPEC_VERSION"
-    }
-    target "ruby" {
-        emit-path "lib/chronista_hub/types.rb"
-        module-name "ChronistaHub::Types"
-        spec-version-constant "SPEC_VERSION"
-    }
-    target "surrealql" {
-        emit-path "apps/chronista-hub-server/migrations/{NNN}_spec_{version}.surql"
-    }
-    target "zod" {
-        emit-path "packages/chronista-hub-client/src/schema.ts"
-        description "ランタイム validation 用の Zod schema"
-    }
+    server "crates/chronista-hub-server" language="rust"
+    schema "migrations/{NNN}_{name}.surql" description="forward-only・冪等、 手書き"
 }
