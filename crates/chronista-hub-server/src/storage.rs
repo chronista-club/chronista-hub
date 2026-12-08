@@ -418,7 +418,7 @@ impl Storage {
             .db
             .conn()
             .query(
-                "SELECT handle, usr_id, new_handle, <string> expires_at AS expires_at
+                "SELECT handle, usr_id, <string> expires_at AS expires_at
                  FROM handle_reserve WHERE handle = $handle AND expires_at > time::now() LIMIT 1",
             )
             .bind(("handle", handle.to_string()))
@@ -433,7 +433,7 @@ impl Storage {
             .db
             .conn()
             .query(
-                "SELECT handle, usr_id, new_handle, <string> expires_at AS expires_at
+                "SELECT handle, usr_id, <string> expires_at AS expires_at
                  FROM handle_reserve WHERE usr_id = $usr_id AND expires_at > time::now() LIMIT 1",
             )
             .bind(("usr_id", usr_id.to_string()))
@@ -936,19 +936,6 @@ impl Storage {
             .await?
             .take(0)?;
         Ok(removed.len())
-    }
-
-    /// 全 handle 横断で type 指定の resource を列挙 (discovery 用)。
-    /// `get_resources_by_handle` と違い handle scope を要求しない。
-    pub async fn list_resources_by_type(&self, rtype: &str) -> anyhow::Result<Vec<Resource>> {
-        let rows: Vec<Value> = self
-            .db
-            .conn()
-            .query("SELECT * FROM hub_resource WHERE type = $rtype ORDER BY createdAt")
-            .bind(("rtype", rtype.to_string()))
-            .await?
-            .take(0)?;
-        rows_to_resources(rows)
     }
 
     /// viewer に見える vp-node を列挙する (Discover の backing、 ADR-020 §S5)。
