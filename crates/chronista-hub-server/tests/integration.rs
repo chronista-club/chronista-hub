@@ -1,6 +1,3 @@
-//! 統合テスト — migration + storage + event_log + consumer + HTTP API。
-//! 既定は embedded Mem。使い捨て remote DB でも同じ振る舞いを検証する (common 参照)。
-
 mod common;
 use common::connect_test;
 
@@ -73,7 +70,6 @@ async fn setup_test() -> (Storage, EventLog, ProductTokenStore) {
 async fn migrations_seed_reserved_handles() {
     let db = connect_test("chronista", "hub").await.unwrap();
     run_pending_migrations(&db, migrations_dir()).await.unwrap();
-    // 2 回目は冪等 (pending 0)
     let again = run_pending_migrations(&db, migrations_dir()).await.unwrap();
     assert!(
         again.is_empty(),
@@ -106,7 +102,6 @@ async fn storage_crud() {
     assert_eq!(got.as_ref().unwrap().handle, "mito");
     assert_eq!(got.unwrap().payload["title"], "Atlas");
 
-    // by handle + visibility filter
     storage
         .upsert_resource(&Resource {
             visibility: Visibility::Private,
@@ -135,14 +130,12 @@ async fn storage_crud() {
     assert_eq!(pub_only.len(), 1);
     assert_eq!(pub_only[0].id, "atlas_1");
 
-    // by path prefix
     let by_path = storage
         .get_resources_by_path("mito", "/creo-memories", &opts)
         .await
         .unwrap();
     assert_eq!(by_path.len(), 2);
 
-    // update (same id) then delete
     storage
         .upsert_resource(&Resource {
             payload: serde_json::json!({"title":"v2"}),
@@ -173,7 +166,6 @@ async fn storage_crud() {
 async fn node_register_discover_unregister() {
     let (storage, _log, _pt) = setup_test().await;
 
-    // register: node_id keyed (ADR-020 §S2)。 owner 無し (未認証 permissive) = public。
     let reg_at = storage
         .register_node(
             Some("nd_test1"),
@@ -187,14 +179,12 @@ async fn node_register_discover_unregister() {
         .unwrap();
     assert!(!reg_at.is_empty(), "registered_at should be set");
 
-    // discover: vp-node list に node_id + endpoints 付きで現れる
     let nodes = storage.list_nodes_visible_to(None).await.unwrap();
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].handle, "test-node");
     assert_eq!(nodes[0].payload["node_id"], "nd_test1");
     assert_eq!(nodes[0].payload["endpoints"][0], "[2400:4150::1]:32000");
 
-    // unregister by node_id → entry が消え、削除数 1 を返す
     let removed = storage
         .unregister_node(Some("nd_test1"), None, None)
         .await
@@ -209,7 +199,6 @@ async fn node_register_discover_unregister() {
         "registry empty after unregister"
     );
 
-    // 冪等: 2 回目は削除対象なし = 0 (no-op、エラーにならない)
     let removed2 = storage
         .unregister_node(Some("nd_test1"), None, None)
         .await
@@ -217,13 +206,10 @@ async fn node_register_discover_unregister() {
     assert_eq!(removed2, 0, "idempotent: nothing to remove");
 }
 
-/// owner/visibility 分離 (ADR-020 §S5): Discover は「自分の node + public」だけを
-/// 返し、 他人の private node は存在ごと見えない。 Unregister は owner guard。
 #[tokio::test]
 async fn node_owner_visibility_isolation() {
     let (storage, _log, _pt) = setup_test().await;
 
-    // user A: private node (認証済み登録の default)
     storage
         .register_node(
             Some("nd_a_priv"),
@@ -235,7 +221,6 @@ async fn node_owner_visibility_isolation() {
         )
         .await
         .unwrap();
-    // user A: public node (明示 opt-in)
     storage
         .register_node(
             Some("nd_a_pub"),
@@ -247,7 +232,6 @@ async fn node_owner_visibility_isolation() {
         )
         .await
         .unwrap();
-    // user B: private node
     storage
         .register_node(
             Some("nd_b_priv"),
@@ -259,7 +243,6 @@ async fn node_owner_visibility_isolation() {
         )
         .await
         .unwrap();
-    // legacy 行相当: owner 無し + public (旧 client の permissive 登録)
     storage
         .register_node(
             Some("nd_legacy"),
@@ -272,7 +255,6 @@ async fn node_owner_visibility_isolation() {
         .await
         .unwrap();
 
-    // A の視界 = 自分の private + 自分の public + legacy public (B の private は見えない)
     let seen_by_a = storage.list_nodes_visible_to(Some("usr_a")).await.unwrap();
     let ids_a: Vec<&str> = seen_by_a.iter().map(|w| w.id.as_str()).collect();
     assert_eq!(
@@ -281,7 +263,6 @@ async fn node_owner_visibility_isolation() {
         "A sees own nodes + public only"
     );
 
-    // B の視界 = 自分の private + A の public + legacy (A の private は見えない)
     let seen_by_b = storage.list_nodes_visible_to(Some("usr_b")).await.unwrap();
     let ids_b: Vec<&str> = seen_by_b.iter().map(|w| w.id.as_str()).collect();
     assert_eq!(
@@ -290,7 +271,6 @@ async fn node_owner_visibility_isolation() {
         "B sees own nodes + public only"
     );
 
-    // 未認証 (viewer None) = public のみ
     let seen_anon = storage.list_nodes_visible_to(None).await.unwrap();
     let ids_anon: Vec<&str> = seen_anon.iter().map(|w| w.id.as_str()).collect();
     assert_eq!(
@@ -299,21 +279,18 @@ async fn node_owner_visibility_isolation() {
         "anonymous sees public only"
     );
 
-    // Unregister owner guard: B は A の node を消せない (存在も漏らさず removed=0)
     let removed = storage
         .unregister_node(Some("nd_a_priv"), None, Some("usr_b"))
         .await
         .unwrap();
     assert_eq!(removed, 0, "B cannot remove A's node");
 
-    // 本人は消せる
     let removed = storage
         .unregister_node(Some("nd_a_priv"), None, Some("usr_a"))
         .await
         .unwrap();
     assert_eq!(removed, 1, "owner can remove own node");
 
-    // owner 無し legacy entry は認証済み user からも掃除できる (stale entry 掃除の経路)
     let removed = storage
         .unregister_node(Some("nd_legacy"), None, Some("usr_b"))
         .await
@@ -324,13 +301,10 @@ async fn node_owner_visibility_isolation() {
     );
 }
 
-/// write-side owner guard (ADR-020 §S5): 他人の node_id を Register で乗っ取れない
-/// (owner/endpoints/visibility の上書き防止)。 未認証・App も owned node を消せない。
 #[tokio::test]
 async fn node_register_hijack_and_delete_guards() {
     let (storage, _log, _pt) = setup_test().await;
 
-    // A が private node を owner 登録
     storage
         .register_node(
             Some("nd_x"),
@@ -343,7 +317,6 @@ async fn node_register_hijack_and_delete_guards() {
         .await
         .unwrap();
 
-    // B が同じ node_id で乗っ取ろうとする → Err (書き込まれない)
     let hijack = storage
         .register_node(
             Some("nd_x"),
@@ -356,7 +329,6 @@ async fn node_register_hijack_and_delete_guards() {
         .await;
     assert!(hijack.is_err(), "B cannot hijack A's node_id via Register");
 
-    // 未認証 (owner None) も乗っ取れない
     let hijack_anon = storage
         .register_node(
             Some("nd_x"),
@@ -372,14 +344,12 @@ async fn node_register_hijack_and_delete_guards() {
         "anonymous cannot hijack A's owned node_id"
     );
 
-    // A の entry は無傷 (owner/endpoints/visibility そのまま)
     let nodes = storage.list_nodes_visible_to(Some("usr_a")).await.unwrap();
     assert_eq!(nodes.len(), 1);
     assert_eq!(nodes[0].owner.as_deref(), Some("usr_a"));
     assert_eq!(nodes[0].visibility, Visibility::Private);
     assert_eq!(nodes[0].payload["endpoints"][0], "[2400:4150::1]:32000");
 
-    // 本人は自分の node を再 Register で更新できる (owner 一致)
     storage
         .register_node(
             Some("nd_x"),
@@ -399,14 +369,12 @@ async fn node_register_hijack_and_delete_guards() {
     );
     assert_eq!(nodes[0].payload["endpoints"][0], "[2400:4150::1]:33000");
 
-    // 未認証 (requester None) は A の owned node を消せない (§S5、 permissive path guard)
     let removed = storage
         .unregister_node(Some("nd_x"), None, None)
         .await
         .unwrap();
     assert_eq!(removed, 0, "anonymous cannot delete an owned node");
 
-    // owner 無し entry を追加 → 未認証でも掃除できる (stale 掃除経路は維持)
     storage
         .register_node(
             Some("nd_free"),
@@ -425,15 +393,11 @@ async fn node_register_hijack_and_delete_guards() {
     assert_eq!(removed, 1, "anonymous can still clean ownerless entries");
 }
 
-/// REST 迂回防止 (ADR-020 §S5、 VP_NODE_REST_GUARD): 未認証 REST read
-/// (`/v1/tree/@handle`・`/v1/resources/{id}` の backing) から vp-node の非 public を
-/// 隠す。 product resource (type != vp-node) は private でも従来通り読める (guard 非対象)。
 #[tokio::test]
 async fn rest_read_hides_nonpublic_vp_nodes() {
     let (storage, _log, _pt) = setup_test().await;
     let opts = TreeReadOptions::default();
 
-    // 同じ handle の下に public / private の vp-node + private の product resource
     storage
         .register_node(
             Some("nd_pub"),
@@ -464,7 +428,6 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
         .await
         .unwrap();
 
-    // tree read (handle): private vp-node だけ落ち、 product は private でも残る
     let tree = storage
         .get_resources_by_handle("alice", &opts)
         .await
@@ -477,7 +440,6 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
     );
     assert!(ids.contains(&"atlas_p"), "private product unaffected");
 
-    // path read も同じ guard
     let by_path = storage
         .get_resources_by_path("alice", "/", &opts)
         .await
@@ -487,7 +449,6 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
         "private node hidden from path read"
     );
 
-    // 直接 id read: private vp-node は存在ごと見えない、 public / product は読める
     assert!(
         storage
             .get_resource_by_id("vp-node:nd_priv")
@@ -514,9 +475,6 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
     );
 }
 
-/// ADR-021 の語彙切替 (2026-07-27) より前に登録された旧名 `vp-world` 行も、 中身は同じ
-/// node registry (endpoints 入り)。 guard が `vp-node` しか見ないと非 public の旧行が
-/// 未認証 REST から漏れる (2026-10-08 live で 19 件の露出を確認・削除済み)。
 #[tokio::test]
 async fn rest_read_hides_nonpublic_legacy_vp_world_rows() {
     let (storage, _log, _pt) = setup_test().await;
@@ -590,14 +548,12 @@ async fn event_log_append_and_dedup() {
             .unwrap()
             .accepted
     );
-    // idempotency dup
     let dup = log
         .append(&sample_event("ev_2", "i1", res.clone()))
         .await
         .unwrap();
     assert!(!dup.accepted);
     assert!(dup.reason.unwrap().contains("idempotency"));
-    // event_id dup
     let dup2 = log
         .append(&sample_event("ev_1", "i2", res.clone()))
         .await
@@ -620,11 +576,9 @@ async fn event_log_dlq_after_max_retries() {
         .await
         .unwrap();
 
-    // max 未満の失敗ではまだ pending (retry 対象)
     log.record_failure("ev_x", "boom", 5).await.unwrap();
     assert_eq!(log.unprocessed(None).await.unwrap().len(), 1);
 
-    // 上限到達で dead-letter 化 → unprocessed から除外 (poison pill にならない)
     for _ in 0..4 {
         log.record_failure("ev_x", "boom", 5).await.unwrap();
     }
@@ -666,7 +620,6 @@ async fn http_publish_then_read() {
     };
     let router = build_router(state);
 
-    // POST /v1/events (app token with register_resource scope)
     let body = serde_json::to_string(&serde_json::json!({
         "event_id": "ev_http_1",
         "app_id": "creo-memories",
@@ -691,7 +644,6 @@ async fn http_publish_then_read() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
-    // consumer (50ms poll) が反映するまで待つ
     let mut found = false;
     for _ in 0..40 {
         tokio::time::sleep(std::time::Duration::from_millis(25)).await;
@@ -723,7 +675,6 @@ async fn http_publish_then_read() {
         "resource should appear in tree after consumer applies event"
     );
 
-    // auth 無しは 401
     let unauth = router
         .clone()
         .oneshot(
@@ -741,13 +692,7 @@ async fn http_publish_then_read() {
     consumer.stop().await;
 }
 
-// 注: RocksDB 永続化 (プロセス再起動でデータ残存) は in-process 再接続だと
-// RocksDB の LOCK が同一プロセス内で解放されないため unit test 化しない。
-// 別プロセス起動での検証は scripts/e2e.sh (バイナリ e2e) で担保する。
-
-// ============================================================
-// product-token (ADR-010 Phase 2)
-// ============================================================
+// RocksDB の LOCK が同一プロセスで解放されないため、再起動の永続化検証は binary E2E で行う。
 
 #[tokio::test]
 async fn product_token_issue_verify_revoke() {
@@ -764,7 +709,6 @@ async fn product_token_issue_verify_revoke() {
         .unwrap();
     assert!(issued.token.starts_with("cht_"));
 
-    // verify → App principal (app_id + scopes)
     let p = pt.verify(&issued.token).await.unwrap();
     match p {
         Some(chronista_hub_server::auth::Principal::App { app_id, scopes }) => {
@@ -774,16 +718,12 @@ async fn product_token_issue_verify_revoke() {
         other => panic!("expected App principal, got {other:?}"),
     }
 
-    // 不正 token / prefix 違いは None
     assert!(pt.verify("cht_deadbeef").await.unwrap().is_none());
     assert!(pt.verify("not-a-token").await.unwrap().is_none());
 
-    // revoke → 即時無効
     assert!(pt.revoke("creo-memories", &issued.token_id).await.unwrap());
     assert!(pt.verify(&issued.token).await.unwrap().is_none());
-    // 二重 revoke は false
     assert!(!pt.revoke("creo-memories", &issued.token_id).await.unwrap());
-    // app_id 不一致でも revoke できない (別 app の token を hash 指定で殺せない)
     let issued2 = pt.issue("creo-memories", &[], None, None).await.unwrap();
     assert!(!pt.revoke("other-app", &issued2.token_id).await.unwrap());
     assert!(pt.verify(&issued2.token).await.unwrap().is_some());
@@ -802,11 +742,9 @@ async fn product_token_rotate_overlap() {
         .await
         .unwrap();
 
-    // overlap: 新旧両方とも当面 valid (ADR-010: 30 日並走)
     assert!(pt.verify(&old.token).await.unwrap().is_some());
     assert!(pt.verify(&new.token).await.unwrap().is_some());
 
-    // 旧 token の expires_at は短縮されている (meta で確認)
     let metas = pt.list("vp").await.unwrap();
     assert_eq!(metas.len(), 2);
     let old_meta = metas.iter().find(|m| m.token_id == old.token_id).unwrap();
@@ -823,7 +761,6 @@ async fn product_token_rotate_overlap() {
 async fn admin_endpoints_gated_and_issue_flow() {
     let (storage, log, product_tokens) = setup_test().await;
 
-    // --- admin_key 未設定 → 管理 API は 404 (存在ごと隠す) ---
     let state_no_admin = AppState {
         storage: storage.clone(),
         event_log: log.clone(),
@@ -850,7 +787,6 @@ async fn admin_endpoints_gated_and_issue_flow() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
 
-    // --- admin_key 設定済み ---
     let state = AppState {
         storage,
         event_log: log,
@@ -864,7 +800,6 @@ async fn admin_endpoints_gated_and_issue_flow() {
     };
     let router = build_router(state);
 
-    // wrong key → 403
     let resp = router
         .clone()
         .oneshot(
@@ -879,7 +814,6 @@ async fn admin_endpoints_gated_and_issue_flow() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::FORBIDDEN);
 
-    // correct key → 201 + 平文 token
     let resp = router
         .clone()
         .oneshot(
@@ -899,7 +833,6 @@ async fn admin_endpoints_gated_and_issue_flow() {
     let token = issued["token"].as_str().unwrap().to_string();
     assert!(token.starts_with("cht_"));
 
-    // 発行された product-token で events ingestion が通る (本物の認証経路)
     let now = "2026-06-12T00:00:00Z";
     let event = serde_json::json!({
         "event_id": "ev_pt_1", "app_id": "creo-memories", "kind": "resource.created",
@@ -921,7 +854,6 @@ async fn admin_endpoints_gated_and_issue_flow() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
 
-    // 一覧 (メタのみ、 平文/hash 含まず) → revoke → 同 token で 401
     let resp = router
         .clone()
         .oneshot(
@@ -990,14 +922,12 @@ async fn product_token_rotate_inherits_scopes_when_empty() {
     )
     .await
     .unwrap();
-    // scopes 未指定 (空) で rotate → 旧 token の scopes を継承 (権限なし token 事故の防止)
     let rotated = pt.rotate("gfp", &[], None).await.unwrap();
     assert_eq!(
         rotated.scopes,
         vec!["register_resource".to_string(), "events.read".to_string()]
     );
 
-    // 明示指定があればそちらを使う
     let rotated2 = pt.rotate("gfp", &["only.this".into()], None).await.unwrap();
     assert_eq!(rotated2.scopes, vec!["only.this".to_string()]);
 }

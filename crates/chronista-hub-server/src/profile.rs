@@ -1,11 +1,4 @@
-//! `/@{handle}` と `/@{handle}/{slug}` — 名義のページと読める公開 URL (裁定 2026-10-14、 ADR-024)。
-//!
-//! - `/@{handle}`: 名義 (人 or 団体) のページ。 その名義の公開物を並べる
-//! - `/@{handle}/{slug}`: 読める公開 URL。 索引を引いて、 中身のアプリの公開ページへ 302 で案内する。
-//!   中身は Hub に置かない (Hub は案内だけ、 ADR-023)
-//!
-//! 正式な住所は `hub.chronista.club/@{handle}` (ADR-019)。 取り置き中の旧 handle (ADR-002 追記) は
-//! 新しい住所へ 301。 期限があるので no-store。
+// 旧 handle の 301 は期限・奪還があるため、no-store でブラウザへの固定化を防ぐ。
 
 use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
@@ -15,7 +8,6 @@ use crate::app::{AppError, AppState};
 use crate::model::{canonical_handle, canonical_slug};
 use crate::start::{escape, html, page};
 
-/// `@` で始まる段だけが名義。 それ以外 (`/favicon.ico` など) は 404
 fn handle_of(at: &str) -> Option<String> {
     at.strip_prefix('@').and_then(canonical_handle)
 }
@@ -38,7 +30,6 @@ fn moved(location: String) -> Response {
         .into_response()
 }
 
-/// 正しい形の path (小文字、 末尾スラッシュ無し)。 名義の形でなければ None
 fn canonical_path(at: &str, slug: Option<&str>) -> Option<String> {
     let h = handle_of(at)?;
     match slug {
@@ -47,7 +38,6 @@ fn canonical_path(at: &str, slug: Option<&str>) -> Option<String> {
     }
 }
 
-/// 末尾スラッシュ付きは正しい形へ 301 (spec の trailing-slash-policy)
 pub async fn profile_slash(Path(at): Path<String>) -> Response {
     canonical_path(&at, None).map_or_else(not_found, moved)
 }
@@ -56,7 +46,6 @@ pub async fn publication_slash(Path((at, slug)): Path<(String, String)>) -> Resp
     canonical_path(&at, Some(&slug)).map_or_else(not_found, moved)
 }
 
-/// 名義のページ。
 pub async fn profile(
     State(st): State<AppState>,
     Path(at): Path<String>,
@@ -64,7 +53,6 @@ pub async fn profile(
     let Some(path) = canonical_path(&at, None) else {
         return Ok(not_found());
     };
-    // 大文字などは正しい形へ 301 (spec の case-mismatch-action)
     if path != format!("/{at}") {
         return Ok(moved(path));
     }
@@ -121,7 +109,7 @@ pub async fn profile(
     Ok(html(StatusCode::OK, &page(&title, &body)))
 }
 
-/// 読める公開 URL。 索引にあれば中身のアプリへ 302 (案内先は登録で変わりうるので覚えさせない)。
+// 公開 URL の案内先は登録で変わるため、302 を記憶させない。
 pub async fn publication(
     State(st): State<AppState>,
     Path((at, slug)): Path<(String, String)>,

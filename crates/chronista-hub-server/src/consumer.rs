@@ -1,7 +1,3 @@
-//! Event consumer — EventLog から unprocessed を poll し storage に適用。 TS `consumer.ts` 相当。
-//!
-//! MVP: 単純 poll + 逐次 apply。 後続で Live Query / batch / retry-with-backoff に拡張可能。
-
 use std::time::Duration;
 
 use tokio::sync::watch;
@@ -11,10 +7,9 @@ use crate::event_log::EventLog;
 use crate::model::{EventKind, StoredEvent};
 use crate::storage::Storage;
 
-/// apply をこの回数失敗したら dead-letter 化する (poison pill 回避)。
+// 失敗を繰り返す event で処理を塞がないよう、上限後は dead-letter にする。
 const MAX_RETRIES: i64 = 5;
 
-/// 1 event を kind に応じて storage に適用。
 pub async fn apply_event(event: &StoredEvent, storage: &Storage) -> anyhow::Result<()> {
     match event.envelope.kind {
         EventKind::ResourceCreated | EventKind::ResourceUpdated => {
@@ -24,7 +19,6 @@ pub async fn apply_event(event: &StoredEvent, storage: &Storage) -> anyhow::Resu
     }
 }
 
-/// 1 回の poll + apply。 (processed, errors) を返す。 test から直接呼べる。
 pub async fn tick(log: &EventLog, storage: &Storage, batch: usize) -> (usize, usize) {
     let pending = match log.unprocessed(Some(batch)).await {
         Ok(p) => p,
@@ -49,7 +43,6 @@ pub async fn tick(log: &EventLog, storage: &Storage, batch: usize) -> (usize, us
             },
             Err(err) => {
                 tracing::error!(event_id = %ev.envelope.event_id, error = %err, "consumer: apply failed");
-                // 失敗を記録 (retry_count++、 上限で dead-letter 化して poison pill を防ぐ)
                 if let Err(e) = log
                     .record_failure(&ev.envelope.event_id, &err.to_string(), MAX_RETRIES)
                     .await
@@ -69,14 +62,12 @@ pub struct ConsumerHandle {
 }
 
 impl ConsumerHandle {
-    /// 停止 (pending poll は完走してから return)。
     pub async fn stop(self) {
         let _ = self.stop.send(true);
         let _ = self.join.await;
     }
 }
 
-/// poll loop を spawn して handle を返す。
 pub fn spawn_consumer(log: EventLog, storage: Storage, interval_ms: u64) -> ConsumerHandle {
     let (stop, mut rx) = watch::channel(false);
     let join = tokio::spawn(async move {

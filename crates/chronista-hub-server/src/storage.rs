@@ -1,7 +1,4 @@
-//! Storage — `hub_resource` table への read/write。 TS `SurrealStorage` と振る舞い互換。
-//!
-//! record id = type::record('hub_resource', resource.id)。 SurrealDB の `id` は予約名なので
-//! product 側 resource id は `rid` field に複製して保持する。
+// SurrealDB の id は予約名なので、product の resource id は rid に保持する。
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
@@ -12,16 +9,7 @@ use crate::model::{
     UserEntry, Visibility,
 };
 
-/// REST の未認証 tree/resource read で **vp-node (federation registry) の非 public を
-/// 隠す** guard (ADR-020 §S5)。 owner/visibility 分離は Unison `nodes.Discover` が
-/// owner-aware に担うが、 同じ `vp-node` 行 (endpoints 入り) は auth 無しの REST
-/// `/v1/tree/@handle` / `/v1/resources/{id}` からも読めてしまう。 REST は principal を
-/// 持たない (全 caller 未認証扱い) ため owner 判定はできず、 **public のみ露出**して
-/// private/shared node の endpoints 漏洩を塞ぐ。 product resource (type != vp-node) は
-/// 一切影響を受けない。
-///
-/// 旧名 `vp-world` (ADR-021 の語彙切替前に登録された行) も同じ node registry なので含める。
-/// 含めないと非 public の旧行の endpoints が漏れる (2026-10-08 live で発覚)。
+// 未認証 REST への非 public endpoints 漏洩を防ぐため、旧 'vp-world' も guard に含める。
 const VP_NODE_REST_GUARD: &str =
     " AND NOT (type IN ['vp-node', 'vp-world'] AND visibility != 'public')";
 
@@ -32,7 +20,6 @@ pub struct TreeReadOptions {
     pub limit: Option<usize>,
 }
 
-/// hub_resource の行 (DB column 名に合わせる)。
 #[derive(Debug, Serialize, Deserialize)]
 struct ResourceRow {
     rid: String,
@@ -40,7 +27,7 @@ struct ResourceRow {
     r#type: String,
     path: String,
     handle: String,
-    /// 所有者 usr_id。 旧行には column 自体が無い → serde default で None (migration 不要)。
+    // 旧行には owner 列自体が無いため、serde default で None を受ける。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     owner: Option<String>,
     visibility: Visibility,
@@ -83,7 +70,6 @@ impl ResourceRow {
     }
 }
 
-/// `PUT /v1/apps/{app_id}` で置き換えずに残す `app` の field (名簿の管理 API の外で決まるもの)。
 const APP_FIELDS_KEPT_ON_PUT: &[&str] = &[
     "scopes",
     "verified",
@@ -91,7 +77,6 @@ const APP_FIELDS_KEPT_ON_PUT: &[&str] = &[
     "public_key_jwks_uri",
 ];
 
-/// `app` table の行 (DB column 名 = spec の snake_case)。
 #[derive(Debug, Serialize, Deserialize)]
 struct AppRow {
     app_id: String,
@@ -149,7 +134,6 @@ impl Storage {
         Self { db }
     }
 
-    /// DB の入口 (見張りへの kick と /health に使う)
     pub fn db(&self) -> &Db {
         &self.db
     }
@@ -206,7 +190,6 @@ impl Storage {
     }
 
     pub async fn get_resource_by_id(&self, id: &str) -> anyhow::Result<Option<Resource>> {
-        // vp-node 非 public を REST の直接 id read から隠す (§S5、 VP_NODE_REST_GUARD)。
         let sql = format!("SELECT * FROM hub_resource WHERE rid = $id{VP_NODE_REST_GUARD} LIMIT 1");
         let rows: Vec<Value> = self
             .db
@@ -219,7 +202,6 @@ impl Storage {
     }
 
     pub async fn get_app_manifest(&self, app_id: &str) -> anyhow::Result<Option<AppManifest>> {
-        // manifest の取得 (well-known) は ADR-009 の段階 2。 今は名簿 (`app` table) から組む。
         let row: Option<Value> = self
             .db
             .conn()
@@ -250,7 +232,6 @@ impl Storage {
         }))
     }
 
-    /// 名簿で active なアプリを app_id 順に返す (`GET /v1/apps`、 `/start`)。
     pub async fn list_active_apps(&self) -> anyhow::Result<Vec<AppEntry>> {
         let rows: Vec<Value> = self
             .db
@@ -267,8 +248,7 @@ impl Storage {
             .collect()
     }
 
-    /// 名簿の 1 行を登録 / 置き換える。 `entry` に無い表示系の field は消す (PUT)。
-    /// scope や verified など名簿の管理 API が扱わない field は残す (ADR-009 の段階 2 が持つ)。
+    // scope や verified は名簿管理 API の外で決まるため、PUT でも保持する。
     pub async fn put_app(&self, entry: &AppEntry) -> anyhow::Result<()> {
         let existing: Option<Value> = self
             .db
@@ -299,7 +279,6 @@ impl Storage {
         Ok(())
     }
 
-    /// Creo ID の `sub` で利用者の行を引く。 まだ無ければ None。
     pub async fn get_user_by_sub(&self, sub: &str) -> anyhow::Result<Option<UserEntry>> {
         let rows: Vec<Value> = self
             .db
@@ -311,8 +290,7 @@ impl Storage {
         rows_to_users(rows).map(|v| v.into_iter().next())
     }
 
-    /// 初回接触 (`/v1/me`): `sub` の行が無ければ `usr_` EntId を振って作る (裁定 2026-10-09)。
-    /// handle は空のまま。 同時に 2 回来ても `creo_sub` の unique index で 1 行に収束する。
+    // 同時の初回接触は creo_sub の unique index で 1 行に収束させる。
     pub async fn ensure_user(&self, sub: &str) -> anyhow::Result<UserEntry> {
         retry_on_conflict("ensure_user", || self.ensure_user_once(sub)).await
     }
@@ -346,8 +324,6 @@ impl Storage {
             .ok_or_else(|| anyhow::anyhow!("user row vanished right after ensure_user"))
     }
 
-    /// handle で利用者の行を引く。 予約名 (account_type = reserved) の行も返す —
-    /// 公開するかは呼び出し側が `account_type` で決める。
     pub async fn get_user_by_handle(&self, handle: &str) -> anyhow::Result<Option<UserEntry>> {
         let rows: Vec<Value> = self
             .db
@@ -359,10 +335,6 @@ impl Storage {
         rows_to_users(rows).map(|v| v.into_iter().next())
     }
 
-    /// handle を claim する (ADR-023 D3、 早い者勝ち)。 handle は正規化済みの前提。
-    /// 取られていれば `Ok(None)`。 同時に来た 2 人は handle の unique index が片方を弾く。
-    /// 既に handle を持つ行には触らない (そちらは [`Self::rename_handle`])。
-    /// 他人の取り置き (rename の旧 handle、 100 日) も「取られている」。
     pub async fn claim_handle(
         &self,
         usr_id: &str,
@@ -398,8 +370,7 @@ impl Storage {
             .await?
             .check();
         match updated {
-            // WHERE に合わなければ UPDATE は何もせず成功する。 自分の行を引き直して、
-            // 要求した handle が本当に付いたときだけ返す (他人の行は決して返さない)
+            // WHERE 不一致でも UPDATE は成功するため、要求した handle が自分の行に付いたことを再確認する。
             Ok(_) => Ok(self
                 .get_user_by_id(usr_id)
                 .await?
@@ -412,7 +383,6 @@ impl Storage {
         }
     }
 
-    /// 期限内の取り置きを旧 handle で引く。 期限切れは無いものとして扱う (行は lazy に残る)。
     pub async fn get_reserve(&self, handle: &str) -> anyhow::Result<Option<HandleReserve>> {
         let rows: Vec<Value> = self
             .db
@@ -427,7 +397,6 @@ impl Storage {
         rows_to_reserves(rows).map(|v| v.into_iter().next())
     }
 
-    /// 本人の期限内の取り置き (同時に 1 つ)。
     pub async fn get_reserve_of(&self, usr_id: &str) -> anyhow::Result<Option<HandleReserve>> {
         let rows: Vec<Value> = self
             .db
@@ -442,7 +411,6 @@ impl Storage {
         rows_to_reserves(rows).map(|v| v.into_iter().next())
     }
 
-    /// 旧 handle が取り置き中なら、 持ち主の今の handle を返す (`/@old` の案内先)。
     pub async fn resolve_moved_handle(&self, old: &str) -> anyhow::Result<Option<UserEntry>> {
         let Some(r) = self.get_reserve(old).await? else {
             return Ok(None);
@@ -453,23 +421,14 @@ impl Storage {
             .filter(|u| u.handle.is_some() && u.account_type == "user"))
     }
 
-    /// handle を変える (裁定 2026-10-12)。 `old` は今の handle、 `new` は正規化済みの前提。
-    /// - 旧 handle は 100 日間本人のために取り置く (他人は claim できない、 `/@old` は案内する)
-    /// - rename 後 30 日は再変更できない
-    /// - 本人の取り置きは同時に 1 つ。 前のものは捨てる (取り戻すときもこの DELETE で消える)
-    ///
-    /// 判断は全部 1 つの transaction の中: まず UPDATE (WHERE に今の handle と cooldown)、
-    /// 行が合わなければ THROW で全体を戻す。 使用中・予約名は handle の unique index が弾く
-    /// (pre-check しない。 同時に来た claim / rename とも同じ道で `Taken`)。
-    /// 他人の取り置きだけは index が無いので先に見る。
+    // claim/rename の競合は事前確認でなく unique index と transaction 内の条件で決着させる。
     pub async fn rename_handle(
         &self,
         usr_id: &str,
         old: &str,
         new: &str,
     ) -> anyhow::Result<RenameOutcome> {
-        // 同時に走った transaction 同士の衝突 (write conflict) は、 やり直せば正しい答えになる
-        // (Renamed / Taken / Cooldown のどれか)。 2 回やってもだめなら相手が勝ったとみて Taken
+        // write conflict の再試行で競合の勝敗を確定し、上限後は Taken とする。
         for attempt in 0..3 {
             match self.rename_handle_once(usr_id, old, new).await? {
                 None => {
@@ -482,7 +441,6 @@ impl Storage {
         Ok(RenameOutcome::Taken)
     }
 
-    /// 1 回分。 `None` = transaction の衝突 (やり直す価値がある)。
     async fn rename_handle_once(
         &self,
         usr_id: &str,
@@ -510,6 +468,7 @@ impl Storage {
         {
             return Ok(Some(RenameOutcome::Taken));
         }
+        // new_handle は Rust 側で未使用でも SCHEMAFULL の ASSERT $value != NONE と downgrade 互換のため必須。
         let mut resp = self
             .db
             .conn()
@@ -532,8 +491,7 @@ impl Storage {
             .bind(("old", old.to_string()))
             .bind(("new", new.to_string()))
             .await?;
-        // transaction が失敗すると、 原因の statement 以外は「not executed」になる。
-        // 原因を探して分類する
+        // transaction 失敗時は他の statement が not executed になるため、原因のエラーを探す。
         let errors = resp.take_errors();
         if !errors.is_empty() {
             let msgs: Vec<String> = errors.values().map(|e| e.to_string()).collect();
@@ -545,8 +503,7 @@ impl Storage {
                 tracing::info!(usr_id, old, new, "rename_handle: row did not match (stale)");
                 return Ok(Some(RenameOutcome::Taken));
             }
-            // 残るのは transaction 自体の失敗だけ ("not executed"、 "Cannot COMMIT …
-            // Transaction conflict / Write conflict, retry")。 原因の statement が無いならやり直す
+            // 原因の statement が無い transaction 自体の競合だけを再試行する。
             let is_conflict = |m: &String| {
                 m.contains("not executed") || m.contains("Cannot COMMIT") || is_conflict_msg(m)
             };
@@ -569,11 +526,6 @@ impl Storage {
         }
     }
 
-    // ------------------------------------------------------------------
-    // 団体と読める公開 URL (裁定 2026-10-14、 ADR-024)
-    // ------------------------------------------------------------------
-
-    /// 名簿で active なアプリを 1 つ引く。 無い・active でなければ None。
     pub async fn get_active_app(&self, app_id: &str) -> anyhow::Result<Option<AppEntry>> {
         let rows: Vec<Value> = self
             .db
@@ -592,7 +544,6 @@ impl Storage {
             .transpose()
     }
 
-    /// 名簿にある全アプリの app_id (status を問わない)。 公開物の slug と木の衝突を避けるのに使う。
     pub async fn all_app_ids(&self) -> anyhow::Result<Vec<String>> {
         let ids: Vec<String> = self
             .db
@@ -603,7 +554,6 @@ impl Storage {
         Ok(ids)
     }
 
-    /// 団体での役割。 member でなければ None。
     pub async fn membership_role(
         &self,
         org_usr_id: &str,
@@ -623,8 +573,6 @@ impl Storage {
         Ok(roles.into_iter().next())
     }
 
-    /// 団体に人を加える。 段 1 は API が無く、 migration とテストだけが使う
-    /// (招待と役割の変更は後の段)。
     pub async fn add_member(
         &self,
         org_usr_id: &str,
@@ -646,7 +594,6 @@ impl Storage {
         Ok(())
     }
 
-    /// 人が所属する団体と役割。 handle の無い団体は名義にならないので除く。
     pub async fn orgs_of(&self, member_usr_id: &str) -> anyhow::Result<Vec<(UserEntry, String)>> {
         #[derive(serde::Deserialize)]
         struct Row {
@@ -657,7 +604,7 @@ impl Storage {
             .db
             .conn()
             .query(
-                // ORDER BY の列は SELECT にも要る (SurrealDB)
+                // SurrealDB は ORDER BY joined_at のために SELECT にも joined_at を要求する。
                 "SELECT org_user, role, joined_at FROM org_membership
                  WHERE member_user = $member ORDER BY joined_at",
             )
@@ -677,7 +624,6 @@ impl Storage {
         Ok(out)
     }
 
-    /// 名義の公開物 (slug 順)。
     pub async fn list_publications(
         &self,
         publisher_usr_id: &str,
@@ -717,7 +663,6 @@ impl Storage {
             .transpose()
     }
 
-    /// 公開物を登録 / 置き換える。 新しく作ったら true。 created_at は最初の登録のまま。
     pub async fn put_publication(
         &self,
         p: &Publication,
@@ -748,7 +693,6 @@ impl Storage {
         .await
     }
 
-    /// 公開物を消す。 消したら true。
     pub async fn delete_publication(
         &self,
         publisher_usr_id: &str,
@@ -765,7 +709,6 @@ impl Storage {
         Ok(!gone.is_empty())
     }
 
-    /// `usr_id` で利用者の行を引く。
     pub async fn get_user_by_id(&self, usr_id: &str) -> anyhow::Result<Option<UserEntry>> {
         let rows: Vec<Value> = self
             .db
@@ -777,7 +720,6 @@ impl Storage {
         rows_to_users(rows).map(|v| v.into_iter().next())
     }
 
-    /// 呼び名を変える。 `None` で消す。
     pub async fn set_display_name(
         &self,
         usr_id: &str,
@@ -829,20 +771,8 @@ impl Storage {
         Ok(())
     }
 
-    /// node registry: `vp-node` resource を upsert。 record id は **node_id keyed**
-    /// (location 独立 routing key、 ADR-020 §S2/D2 — handle 改名・衝突で番地が壊れない)。
-    /// node_id 無し (旧 client) は handle に fallback。 handle は display 属性、 endpoints は
-    /// direct 到達候補 (`["[GUA]:port"]`) として payload 保持 (hub は opaque に扱う)。
-    /// owner = 登録 principal の usr_id (ADR-020 §S5 — None は未認証 permissive 登録)、
-    /// visibility は Discover の見せ方を決める (`list_nodes_visible_to` が対)。
-    /// createdAt/updatedAt は DB 側 `time::now()` を string cast。 registered_at を返す。
-    /// Unison `nodes.Register` の backing。 tree read (`/v1/tree/@handle`) にも即現れる。
-    ///
-    /// **owner guard (write-side、 ADR-020 §S5)**: UPSERT に `WHERE owner = NONE OR
-    /// owner = NULL OR owner = $owner` を付け、 **他人が既に持つ node_id は上書きさせない**
-    /// (owner/endpoints/visibility の乗っ取り防止 — 別 owner の rid は no-op = 空返り →
-    /// Err)。 owner 無し (legacy/permissive) entry と自分の entry のみ書ける。 存在は漏らさない
-    /// (mismatch も generic error)。
+    // handle 改名で番地が変わらないよう、registry の record id は node_id を使う。
+    // 他人の node の owner/endpoints を奪えないよう、UPSERT 自体に owner 条件を付ける。
     pub async fn register_node(
         &self,
         node_id: Option<&str>,
@@ -878,7 +808,6 @@ impl Storage {
             .bind(("visibility", serde_json::to_value(visibility)?))
             .await?
             .take(0)?;
-        // owner mismatch → UPSERT が既存 record を触らず空返り。 別 owner に取られている。
         match rows
             .first()
             .and_then(|r| r.get("createdAt"))
@@ -889,21 +818,6 @@ impl Storage {
         }
     }
 
-    /// node registry: `vp-node` resource を削除 (deregister)。 record id は
-    /// [`Self::register_node`] と同じく **node_id keyed** (無ければ handle fallback) で
-    /// 構成する (鏡像)。 存在しない rid の DELETE は no-op = idempotent。 `RETURN BEFORE`
-    /// で削除前の行を受け、 **削除した entry 数** (0 or 1) を返す。 Unison `nodes.Unregister`
-    /// の backing (test entry 掃除 + registry lifecycle、 ADR-020 §S2)。
-    ///
-    /// requester = 削除を求める principal の usr_id (ADR-020 §S5):
-    /// - `Some(u)` → owner が u と一致するか、 owner 無し (legacy/未認証登録) の entry のみ
-    ///   削除できる。 他人の node は消せない (owner mismatch は削除 0 = 存在も漏らさない)。
-    /// - `None` (未認証 permissive、 または owner を持たない App principal) → **owner 無し
-    ///   entry のみ** 削除できる。 認証済み user が owner を付けた node は、 未認証・App
-    ///   どちらの経路からも消せない (無条件 DELETE は §S5 の isolation を破るため廃止)。
-    ///
-    /// どちらの分岐も owner を持つ他人の node には触れない。 owner 無し entry を誰でも
-    /// 消せる点は permissive window の受容リスク (stale 掃除経路、 required 反転で縮小)。
     pub async fn unregister_node(
         &self,
         node_id: Option<&str>,
@@ -915,13 +829,12 @@ impl Storage {
             (None, Some(h)) => format!("vp-node:{h}"),
             (None, None) => anyhow::bail!("node_id or handle required for unregister"),
         };
-        // owner 無し entry は NONE (column 不在) と NULL (owner: None bind) の両形があり得る。
+        // owner 無しは列不在の NONE と、Option::None を bind した NULL の両方がある。
         let sql = match requester {
             Some(_) => {
                 "DELETE type::record('hub_resource', $rid)
                  WHERE owner = NONE OR owner = NULL OR owner = $requester RETURN BEFORE"
             }
-            // 未認証 / App principal は owner 無し entry のみ (他人の owned node は不可)。
             None => {
                 "DELETE type::record('hub_resource', $rid)
                  WHERE owner = NONE OR owner = NULL RETURN BEFORE"
@@ -938,14 +851,6 @@ impl Storage {
         Ok(removed.len())
     }
 
-    /// viewer に見える vp-node を列挙する (Discover の backing、 ADR-020 §S5)。
-    ///
-    /// - `Some(usr_id)` → 自分が owner の node + `public` な node。
-    /// - `None` (未認証 permissive) → `public` のみ。
-    ///
-    /// legacy 行 (owner 無し) は register 時に `public` 固定だったため public 側に落ちて
-    /// 従来通り見える (非破壊)。 `shared` は audience/group モデル導入までどちらにも
-    /// 現れない (owner 本人を除く)。
     pub async fn list_nodes_visible_to(
         &self,
         viewer: Option<&str>,
@@ -973,7 +878,6 @@ impl Storage {
     }
 }
 
-/// SurrealDB の SELECT 結果 (Vec<Value>) を Resource へ。 record id `id` 等 extra key は無視。
 fn rows_to_resources(rows: Vec<Value>) -> anyhow::Result<Vec<Resource>> {
     rows.into_iter()
         .map(|v| {
@@ -984,7 +888,6 @@ fn rows_to_resources(rows: Vec<Value>) -> anyhow::Result<Vec<Resource>> {
         .collect()
 }
 
-/// `user` table の行 (column 名は spec の snake_case)。 予約名の行は usr_id / creo_sub が無い。
 #[derive(Debug, Deserialize)]
 struct UserRow {
     #[serde(default)]
@@ -1005,7 +908,7 @@ fn rows_to_users(rows: Vec<Value>) -> anyhow::Result<Vec<UserEntry>> {
         .map(|v| {
             let r: UserRow = serde_json::from_value(v)?;
             Ok(UserEntry {
-                // 予約名の行には usr_id が無い。 公開もしないので空で持つ
+                // 予約名の行には usr_id が無く公開もしないため、空の値として受ける。
                 usr_id: r.usr_id.unwrap_or_default(),
                 handle: r.handle,
                 display_name: r.display_name,
@@ -1023,19 +926,14 @@ fn rows_to_reserves(rows: Vec<Value>) -> anyhow::Result<Vec<HandleReserve>> {
         .collect()
 }
 
-/// SurrealDB の unique index 違反 ("Database index `…` already contains …")。
 fn is_unique_violation(e: &surrealdb::Error) -> bool {
     e.to_string().contains("already contains")
 }
 
-/// SurrealDB の transaction 衝突 ("Transaction conflict: Write conflict, retry the transaction")。
-/// 同じ table を同時に書いたときに出る。 やり直せば通る
 fn is_conflict_msg(m: &str) -> bool {
     m.contains("Transaction conflict") || m.contains("can be retried")
 }
 
-/// 書き込みを、 transaction の衝突のときだけやり直す (最大 3 回、 少し待つ)。
-/// 衝突以外のエラーはそのまま返す
 async fn retry_on_conflict<T, F, Fut>(what: &str, mut f: F) -> anyhow::Result<T>
 where
     F: FnMut() -> Fut,
@@ -1054,7 +952,6 @@ where
     }
 }
 
-/// `usr_` EntId を振る (ADR-008)。 base58 の 16 文字 (約 94 bit)。
 fn new_usr_id() -> String {
     use rand::RngCore;
     const ALPHABET: &[u8] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -1067,7 +964,6 @@ fn new_usr_id() -> String {
     format!("usr_{body}")
 }
 
-/// options から WHERE 追加句 + LIMIT 文字列を組む。
 fn filter_clause(options: &TreeReadOptions) -> (String, String) {
     let mut clause = String::new();
     if options.visibility.is_some() {

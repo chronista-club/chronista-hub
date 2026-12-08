@@ -1,9 +1,3 @@
-//! `/settings` — 自分の handle と呼び名を見て変える 1 枚 (裁定 2026-10-10)。
-//!
-//! データの持ち主は分けたまま (誰か = Creo ID、 つながり = Hub)、 画面は Hub に 1 つ。
-//! ブラウザは Creo ID に PKCE でログインして token を取り、 Hub の `/v1/me` を叩く。
-//! Hub は Auth0 の SPA client を 1 つ持つ (client_id は公開値)。
-
 mod common;
 use common::connect_test;
 
@@ -76,17 +70,14 @@ async fn settings_page_carries_what_the_browser_needs_to_log_in() {
             .starts_with("text/html")
     );
     assert_eq!(headers["cache-control"], "no-store");
-    // PKCE に要る公開値だけ。 secret は無い
     assert!(body.contains("\"clientId\":\"AbCdEf0123456789\""), "{body}");
     assert!(body.contains("\"issuer\":\"https://id.creo-memories.in/\""));
     assert!(body.contains("\"audience\":\"https://id.anycreative.tech\""));
     assert!(body.contains("\"redirectUri\":\"https://hub.chronista.club/settings\""));
-    // 画面の骨: handle と呼び名、 アカウントは Creo ID へ
     assert!(body.contains("/v1/me"));
     assert!(body.contains("handle"));
     assert!(body.contains("Creo ID"));
     assert!(!body.to_lowercase().contains("client_secret"));
-    // CSP: inline script は hash で許可、 通信は自分と Creo ID だけ、 frame に入れない
     let csp = headers["content-security-policy"].to_str().unwrap();
     assert!(csp.contains("script-src 'sha256-"), "{csp}");
     assert!(
@@ -94,14 +85,12 @@ async fn settings_page_carries_what_the_browser_needs_to_log_in() {
         "{csp}"
     );
     assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
-    // hash が本当に inline script のものか: <script>…</script> の中身を取って自分で計算する
     let start = body.rfind("<script>").unwrap() + "<script>".len();
     let end = body[start..].find("</script>").unwrap() + start;
     let js = &body[start..end];
     let digest = <sha2::Sha256 as sha2::Digest>::digest(js.as_bytes());
     let expected = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, digest);
     assert!(csp.contains(&format!("'sha256-{expected}'")), "{csp}");
-    // ログアウトは Hub からだけ出る (Creo ID の SSO session は切らない)
     assert!(!body.contains("v2/logout"));
 }
 
