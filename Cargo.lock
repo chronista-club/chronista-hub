@@ -723,10 +723,8 @@ dependencies = [
  "sha2 0.10.9",
  "subtle",
  "surrealdb",
- "thiserror 2.0.21",
  "tokio",
  "tower",
- "tower-http",
  "tracing",
  "tracing-subscriber",
 ]
@@ -5847,7 +5845,6 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
- "tracing",
  "url",
 ]
 
