@@ -70,6 +70,23 @@ async fn sync_relay_registry(
     }
 }
 
+// 再接続後の旧 QUIC セッション遅延終了で新接続を巻き込まないよう、同一 ConnectionContext のときだけ外す。
+async fn cleanup_relay_registry(
+    registry: &RelayRegistry,
+    ctx: &Arc<ConnectionContext>,
+    registered: &[String],
+) {
+    if registered.is_empty() {
+        return;
+    }
+    let mut reg = registry.write().await;
+    for w in registered {
+        if reg.get(w).is_some_and(|cur| Arc::ptr_eq(cur, ctx)) {
+            reg.remove(w);
+        }
+    }
+}
+
 // ServerHandle は drop で shutdown するため、呼び出し側で生存期間を保持する。
 pub async fn spawn_unison(
     addr: &str,
@@ -155,12 +172,7 @@ pub async fn spawn_unison(
                             Err(e) => break Err(e),
                         }
                     };
-                    if !registered.is_empty() {
-                        let mut reg = relay_registry.write().await;
-                        for w in &registered {
-                            reg.remove(w);
-                        }
-                    }
+                    cleanup_relay_registry(&relay_registry, &ctx, &registered).await;
                     result
                 }
             })
@@ -480,6 +492,34 @@ mod tests {
         sync_relay_registry(&registry, &ctx, "Unregister", &unreg, &mut registered).await;
         assert!(!registry.read().await.contains_key("nd_a"));
         assert!(registered.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleanup_relay_registry_only_removes_matching_connection() {
+        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+        let ctx_old = Arc::new(ConnectionContext::new());
+        let ctx_new = Arc::new(ConnectionContext::new());
+        let mut reg_old = Vec::new();
+        let mut reg_new = Vec::new();
+
+        let r_shared = json!({ "node_id": "nd_shared", "handle": "s", "registered_at": "t" });
+        let r_old_only = json!({ "node_id": "nd_old_only", "handle": "o", "registered_at": "t" });
+        sync_relay_registry(&registry, &ctx_old, "Register", &r_shared, &mut reg_old).await;
+        sync_relay_registry(&registry, &ctx_old, "Register", &r_old_only, &mut reg_old).await;
+        sync_relay_registry(&registry, &ctx_new, "Register", &r_shared, &mut reg_new).await;
+
+        cleanup_relay_registry(&registry, &ctx_old, &reg_old).await;
+
+        let map = registry.read().await;
+        assert!(!map.contains_key("nd_old_only"));
+        assert!(
+            map.get("nd_shared")
+                .is_some_and(|c| Arc::ptr_eq(c, &ctx_new))
+        );
+        drop(map);
+
+        cleanup_relay_registry(&registry, &ctx_new, &reg_new).await;
+        assert!(registry.read().await.is_empty());
     }
 
     #[tokio::test]
