@@ -1,6 +1,5 @@
-//! mem_1CgvWFshJUiNpcgfBmNgMT — 同じ振る舞いを embedded / remote で検証する。
-//! CHRONISTA_HUB_SURREAL_TEST_URL は使い捨ての loopback server 専用。
-//! remote 実行は --test-threads=1（bootstrap の共有 DDL を直列化）。
+// remote テストは DB を作成・削除するため、使い捨て loopback server 専用。
+// bootstrap の共有 DDL が競合するため、remote 実行は --test-threads=1 にする。
 
 use std::sync::atomic::{AtomicU64, Ordering};
 

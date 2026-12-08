@@ -1,8 +1,3 @@
-//! EventLog — `hub_event` table への append/poll。 TS `SurrealEventLog` と振る舞い互換。
-//!
-//! record id = type::record('hub_event', event_id)。 idempotency / event_id で dedup、
-//! unprocessed は received_at 昇順。
-
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
@@ -16,7 +11,6 @@ pub struct AppendResult {
     pub reason: Option<String>,
 }
 
-/// CREATE 時の content (envelope + received_at。 processed_at は省略 = NONE)。
 #[derive(Serialize)]
 struct EventRowContent<'a> {
     #[serde(flatten)]
@@ -84,7 +78,6 @@ impl EventLog {
             Some(l) => format!(" LIMIT {l}"),
             None => String::new(),
         };
-        // failed_at IS NONE で dead-letter 済み event を除外 (poison pill 回避)。
         let sql = format!(
             "SELECT * FROM hub_event WHERE processed_at IS NONE AND failed_at IS NONE ORDER BY received_at{limit_clause}"
         );
@@ -94,8 +87,6 @@ impl EventLog {
             .collect()
     }
 
-    /// apply 失敗を記録。 retry_count を増やし、 max_retries 到達で failed_at を立てて
-    /// dead-letter 化する (= 以降 unprocessed に出てこない)。
     pub async fn record_failure(
         &self,
         event_id: &str,

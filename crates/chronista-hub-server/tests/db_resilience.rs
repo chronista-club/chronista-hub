@@ -1,19 +1,5 @@
-//! DB の接続が壊れたときに Hub が自分で戻るか (incident 2026-10-15、 ADR-022 追記)。
-//!
-//! 実 SurrealDB が要るので `CHRONISTA_HUB_SURREAL_TEST_URL` で gate する (db_connect と同じ、
-//! 未設定なら skip)。 手元では:
-//!
-//! ```sh
-//! surreal start --user root --pass root --bind 127.0.0.1:18000 memory &
-//! CHRONISTA_HUB_SURREAL_TEST_URL=ws://127.0.0.1:18000 \
-//!   cargo test -p chronista-hub-server --test db_resilience
-//! ```
-//!
-//! ⚠️ 使い捨てのローカル server 専用 (共有 instance の root で流さない)。
-//!
-//! 壊し方: SDK の `invalidate()` でセッションの認証を外す。 2026-10-15 は「セッションが無い」、
-//! ここは「セッションの認証が無い」で、 どちらも「今の接続では何も通らない」同じ壊れ方。
-//! SurrealQL の `INVALIDATE` 文では外れない (2026-10-18 に確認)。
+// namespace/database を作成・削除するため、使い捨てのローカル server 専用。
+// SurrealQL INVALIDATE では SDK の認証を外せないため、SDK invalidate() で故障を再現する。
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -21,15 +7,13 @@ use std::time::Duration;
 use chronista_hub_server::config::{DbAuth, DbAuthLevel};
 use chronista_hub_server::db::{Db, connect, is_unavailable};
 
-/// 同じ server に並列で ns / db を作ると write conflict になるので直列にする
+// 同じ server への並列 DDL が write conflict になるため直列化する。
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// テストの DB 名 (後始末で消す)
 fn dbname(label: &str) -> String {
     format!("resilience_{label}_{}", std::process::id())
 }
 
-/// 使った DB を消す (db_connect と同じく、 使い捨ての server にも残さない)
 async fn cleanup(db: &Db, label: &str) {
     db.conn()
         .query(format!("REMOVE DATABASE IF EXISTS {}", dbname(label)))
@@ -88,7 +72,6 @@ async fn a_broken_session_is_replaced_by_a_fresh_connection() {
     );
     db.ping().await.expect("the new connection answers");
 
-    // 健全なら作り直さない
     let h = db.check().await;
     assert!(h.ok);
     assert_eq!(h.reconnects, 1);
@@ -116,7 +99,6 @@ async fn a_kick_wakes_the_watchdog() {
         eprintln!("skip: CHRONISTA_HUB_SURREAL_TEST_URL unset");
         return;
     };
-    // 定期の点検は 1 時間後。 kick だけが点検を起こす
     let watchdog = db.spawn_watchdog(Duration::from_secs(3600));
     break_the_session(&db).await;
     db.kick();

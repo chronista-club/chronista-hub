@@ -1,14 +1,3 @@
-//! `/start` — Auth0 のやり直し先 (Default Login Route) の受け口 (ADR-023 Q1 の A)。
-//!
-//! Auth0 は cookie 無しでログイン画面を開いた人を、ここへ `?iss=<issuer>` 付きで送る
-//! (OIDC の third-party initiated login と同じ形)。Hub は家族のアプリの一覧を見せ、
-//! 押したアプリが自分のログインを始める。各アプリのログインの途中に Hub は入らない
-//! (ADR-023 D2: ログインを Hub に依存させない)。Hub が持つ唯一の Auth0 client は
-//! `/settings` 自身のログイン用 (ADR-023 の 2026-10-11 追記)。
-//!
-//! 一覧はアプリの名簿 (`app` table、 ADR-009 の段階 1) から引く。`login_url` を持つ active な
-//! アプリだけが並ぶ。
-
 use axum::extract::{Query, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
@@ -26,7 +15,7 @@ pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> R
     if let Some(iss) = q.iss.as_deref()
         && iss != st.issuer
     {
-        // 知らない発行元から来た人は、どのアプリのログインにも送らない。
+        // 知らない発行元から来た人をアプリのログインに誘導しない。
         tracing::debug!(iss, "start: unknown issuer");
         return html(
             StatusCode::BAD_REQUEST,
@@ -63,7 +52,6 @@ fn app_list(apps: &[AppEntry]) -> String {
         let Some(login_url) = app.login_url.as_deref() else {
             continue;
         };
-        // 公式アイコン (名簿の icon_url、 裁定 2026-10-11)。 無ければ頭文字の placeholder
         let icon = match app.icon_url.as_deref() {
             Some(u) => format!(
                 "<img class=\"icon\" src=\"{}\" alt=\"\" width=\"40\" height=\"40\">",

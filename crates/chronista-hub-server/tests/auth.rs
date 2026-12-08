@@ -1,18 +1,12 @@
-//! JwksVerifier の hermetic テスト。
-//!
-//! 固定 RSA テスト鍵で JWT を署名 → JWKS で検証する round-trip。 network 非依存
-//! (`fetch_jwks` のみローカル HTTP server を立てて検証)。 鍵は test 専用の捨て鍵。
-
 use chronista_hub_server::auth::{JwksVerifier, Principal, Verifier, fetch_jwks};
 use jsonwebtoken::{Algorithm, EncodingKey, Header, encode};
 use serde::Serialize;
 
 const KID: &str = "test-key-1";
 const ISSUER: &str = "https://id.creo-memories.in/";
-const FUTURE: i64 = 4_102_444_800; // 2100-01-01
-const PAST: i64 = 1_000_000_000; // 2001-09-09
+const FUTURE: i64 = 4_102_444_800;
+const PAST: i64 = 1_000_000_000;
 
-// test 専用 捨て RSA 鍵 (PKCS#1)。
 const PRIVATE_PEM: &str = "-----BEGIN RSA PRIVATE KEY-----
 MIIEogIBAAKCAQEAuvVcwOJyT1qoTOY3EkvutMwr1HDNOlWd9LlRb4XPxaJIpNJf
 DLWQVCdKXp9P2MGARjQCxrDU7B6eJ9IDqOvwcmFMUEalyf3eQfq/A8Nnv5bevpyo
@@ -42,7 +36,6 @@ ZiiSEbKWItWMMxIG1NEQKClhMa8c5JvWVPstcm8H0LgTcWkkL60=
 -----END RSA PRIVATE KEY-----
 ";
 
-// 上記 private key に対応する公開鍵 (modulus n、 exponent AQAB)。
 const JWK_N: &str = "uvVcwOJyT1qoTOY3EkvutMwr1HDNOlWd9LlRb4XPxaJIpNJfDLWQVCdKXp9P2MGARjQCxrDU7B6eJ9IDqOvwcmFMUEalyf3eQfq_A8Nnv5bevpyoWDmFkQWro3XmfBiLJQ-9UiPhOdqHYeWVUI1rOx4UKDaZ73V5q_xDqZ8OpQVpQ0fgLs9Y4A7vj93LBkVI3cV7uc-h7zqTAX71J901eWTmJKcNB74qloYTgNVjNEOCOIK713nX8C84SvgcZLX0NthK-buIQK1kQsA7jkTeiKhshwntDKCfAiBTOy0oRTBP_5KNGgv8bcFzr2isRePA89TZN_1zx-8-p5_yAgsKHw";
 
 fn test_jwks() -> String {
@@ -70,7 +63,6 @@ fn sign(claims: &TestClaims) -> String {
     encode(&header, claims, &key).expect("sign")
 }
 
-/// 任意の claims JSON を署名 (claim 欠落ケースを作るため)。
 fn sign_value(claims: &serde_json::Value) -> String {
     let mut header = Header::new(Algorithm::RS256);
     header.kid = Some(KID.into());
@@ -156,7 +148,6 @@ fn expired_token_rejected() {
 
 #[test]
 fn audience_list_intersection_accepted() {
-    // token の aud が array で、 我々の audience を 1 つ含む → OK (ADR-010)
     let tok = sign(&claims(
         serde_json::json!(["https://other/api", "chronista-hub"]),
         ISSUER,
@@ -173,7 +164,6 @@ fn garbage_token_rejected() {
 
 #[test]
 fn missing_issuer_rejected() {
-    // iss を省いた token (有効署名) は required_spec_claims により拒否される (fail-closed)
     let tok = sign_value(&serde_json::json!({"sub":"u","aud":"chronista-hub","exp":FUTURE}));
     assert!(verifier(false).verify_user_token(&tok).is_none());
 }
@@ -186,7 +176,6 @@ fn missing_audience_rejected() {
 
 #[test]
 fn unknown_kid_rejected() {
-    // token は KID で署名されているが JWKS には別 kid しか無い → 拒否
     let other_jwks = format!(
         r#"{{"keys":[{{"kty":"RSA","use":"sig","alg":"RS256","kid":"different-kid","n":"{JWK_N}","e":"AQAB"}}]}}"#
     );
@@ -198,7 +187,6 @@ fn unknown_kid_rejected() {
 
 #[test]
 fn interim_app_token_gated() {
-    // allow_stub_app_token=true なら暫定 app-token を受理、 false なら拒否
     let tok = "app:creo-memories:register_resource";
     assert!(matches!(
         verifier(true).verify_app_token(tok),
@@ -209,7 +197,6 @@ fn interim_app_token_gated() {
 
 #[tokio::test]
 async fn fetch_jwks_over_http() {
-    // ローカル HTTP server で JWKS を配信 → fetch_jwks で取得 → verifier 構築まで通す
     let app = axum::Router::new().route(
         "/.well-known/jwks.json",
         axum::routing::get(|| async { test_jwks() }),
@@ -232,7 +219,6 @@ async fn fetch_jwks_over_http() {
 
 #[test]
 fn jwks_refresh_swaps_keys() {
-    // 最初は別 kid のみ → 検証失敗。 refresh_from_json で正しい kid に swap → 成功。
     let other_jwks = format!(
         r#"{{"keys":[{{"kty":"RSA","use":"sig","alg":"RS256","kid":"old-kid","n":"{JWK_N}","e":"AQAB"}}]}}"#
     );
@@ -247,7 +233,6 @@ fn jwks_refresh_swaps_keys() {
     v.refresh_from_json(&test_jwks()).unwrap();
     assert!(v.verify_user_token(&tok).is_some(), "valid after refresh");
 
-    // 壊れた JSON での refresh は Err + 旧 keys 維持 (まだ valid)
     assert!(v.refresh_from_json("{not json").is_err());
     assert!(
         v.verify_user_token(&tok).is_some(),

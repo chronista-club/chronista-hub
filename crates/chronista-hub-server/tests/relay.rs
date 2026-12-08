@@ -1,10 +1,3 @@
-//! relay channel (ADR-020 §S4 = universal floor) の QUIC 実疎通テスト。
-//!
-//! hub の Unison surface を `[::1]:0` で実際に立て、 2 本の client で
-//! 「target が `nodes.Register` で registry に載る → source が `relay` を開いて `{to, from}` を
-//! 宣言 → 後続 frame が target の server-initiated stream に同順で届く」までを通す。
-//! QUIC 経路はそれまで `examples/` にしか無く CI が実行していなかったので、 ここで常時回す。
-
 mod common;
 use common::connect_test;
 
@@ -27,8 +20,6 @@ use unison::network::channel::UnisonChannel;
 const WAIT: Duration = Duration::from_secs(5);
 
 async fn spawn_hub() -> Result<(ServerHandle, String)> {
-    // aws-lc-rs と ring が両方 graph に居て rustls が provider を auto-detect できないので、
-    // main.rs と同じく ring を明示する。 test は同一 process で並走するので二重 install は無視。
     let _ = rustls::crypto::ring::default_provider().install_default();
     let db = connect_test("chronista", "hub").await?;
     run_pending_migrations(
@@ -50,18 +41,15 @@ async fn spawn_hub() -> Result<(ServerHandle, String)> {
     Ok((handle, addr))
 }
 
-/// frame の JSON payload を取り出す。
 fn payload(msg: &unison::network::ProtocolMessage) -> Value {
     msg.payload_as_value().unwrap_or_default()
 }
 
-/// target は Register した `nodes` channel を開いたまま保持する (閉じると registry から外れる)。
 #[tokio::test]
 async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
     const N: i64 = 50;
     let (handle, addr) = spawn_hub().await?;
 
-    // ─── target: relay の受け口を connect 前に登録し、 nodes.Register で registry に載る ──
     let (tx, mut rx) = mpsc::unbounded_channel::<(String, Value)>();
     let target = ProtocolClient::insecure_localhost()?;
     target
@@ -84,7 +72,6 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
         )
         .await?;
 
-    // ─── source: relay を開いて宛先を宣言 → established を待つ ──
     let source = ProtocolClient::insecure_localhost()?;
     source.connect(&addr).await?;
     let relay: UnisonChannel = source.open_channel("relay").await?;
@@ -99,12 +86,10 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
         payload(&status)
     );
 
-    // ─── target には先頭で送信元宣言 {from} が届く ──
     let (method, open) = timeout(WAIT, rx.recv()).await?.expect("target stream");
     assert_eq!(method, "open");
     assert_eq!(open["from"], "nd_source");
 
-    // ─── source → target: N 件が取りこぼし無く同順で届く ──
     for i in 0..N {
         relay.send_event("msg", &json!({ "seq": i })).await?;
     }
@@ -127,7 +112,6 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
     Ok(())
 }
 
-/// registry に居ない宛先へは `offline` を返す (ADR-020 D3-c)。
 #[tokio::test]
 async fn relay_reports_offline_for_unregistered_target() -> Result<()> {
     let (handle, addr) = spawn_hub().await?;

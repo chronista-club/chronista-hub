@@ -1,11 +1,3 @@
-//! 団体 (organization) と読める公開 URL (裁定 2026-10-14、 ADR-024)。
-//!
-//! - `@anycreative` は人と同じ handle 空間の団体 (migration 013)。 ログインは持たない
-//! - `GET /v1/me/publishers`: 自分が使える名義 (自分 + 所属する団体)
-//! - `PUT/DELETE /v1/publications/@{handle}/{slug}`: アプリが product token で登録する
-//!   (プランの判定はアプリ。 Hub は名義と URL の host を確かめる)
-//! - `/@{handle}`: 名義のページ、 `/@{handle}/{slug}`: アプリの公開ページへ 302
-
 mod common;
 use common::connect_test;
 
@@ -129,7 +121,6 @@ impl Hub {
         self.send(req).await.0
     }
 
-    /// sub の人を名簿に載せて usr_id を返す
     async fn usr_id(&self, sub: &str) -> String {
         self.storage().ensure_user(sub).await.unwrap().usr_id
     }
@@ -153,14 +144,11 @@ async fn anycreative_is_a_public_organization_that_nobody_can_claim() {
     assert_eq!(v["accountType"], "organization");
     assert_eq!(v["displayName"], "ANYCREATIVE");
     assert!(v.get("creoSub").is_none());
-    // 人の行も accountType を持つ
     h.claim(MITO, "mito").await;
     let (_, mito) = h.json("/v1/users/@mito", None).await;
     assert_eq!(mito["accountType"], "user");
-    // 予約名は今までどおり名義ではない
     let (status, _) = h.json("/v1/users/@chronista-club", None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
-    // 団体の handle は claim できない
     let req = Request::builder()
         .method("PUT")
         .uri("/v1/me/handle")
@@ -178,7 +166,6 @@ async fn the_ship_log_is_reachable_at_its_readable_address() {
     assert_eq!(status, StatusCode::FOUND);
     assert_eq!(headers["location"], SHIP_LOG);
     assert_eq!(headers["cache-control"], "no-store");
-    // 大文字と末尾スラッシュは正しい形へ 301 (spec の path-schema)
     for (asked, canonical) in [
         ("/@AnyCreative/Ship-Log", "/@anycreative/ship-log"),
         ("/@anycreative/ship-log/", "/@anycreative/ship-log"),
@@ -189,7 +176,6 @@ async fn the_ship_log_is_reachable_at_its_readable_address() {
         assert_eq!(status, StatusCode::MOVED_PERMANENTLY, "{asked}");
         assert_eq!(headers["location"], canonical, "{asked}");
     }
-    // 名義のページに並ぶ
     let (status, headers, body) = h.get("/@anycreative", None).await;
     assert_eq!(status, StatusCode::OK);
     assert!(
@@ -202,7 +188,6 @@ async fn the_ship_log_is_reachable_at_its_readable_address() {
     assert!(body.contains("団体"));
     assert!(body.contains("Weekly Ship Log"));
     assert!(body.contains("href=\"/@anycreative/ship-log\""));
-    // API でも読める
     let (status, v) = h.json("/v1/users/@anycreative/publications", None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["publications"][0]["slug"], "ship-log");
@@ -236,7 +221,6 @@ async fn unknown_names_and_non_handle_paths_are_404_and_old_routes_still_work() 
 #[tokio::test]
 async fn my_publishers_are_me_and_my_organizations() {
     let h = hub().await;
-    // handle が無ければ自分は名義にならない
     let (status, v) = h.json("/v1/me/publishers", Some(MITO)).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(v["publishers"], json!([]));
@@ -245,19 +229,16 @@ async fn my_publishers_are_me_and_my_organizations() {
     assert_eq!(v["publishers"].as_array().unwrap().len(), 1);
     assert_eq!(v["publishers"][0]["handle"], "mito");
     assert!(v["publishers"][0]["role"].is_null());
-    // 団体の持ち主になると、 団体も名義に並ぶ
     let mito = h.usr_id(MITO).await;
     h.storage().add_member(ORG, &mito, "owner").await.unwrap();
     let (_, v) = h.json("/v1/me/publishers", Some(MITO)).await;
     assert_eq!(v["publishers"][1]["handle"], "anycreative");
     assert_eq!(v["publishers"][1]["accountType"], "organization");
     assert_eq!(v["publishers"][1]["role"], "owner");
-    // guest は名義に使えない
     let mako = h.usr_id(MAKO).await;
     h.storage().add_member(ORG, &mako, "guest").await.unwrap();
     let (_, v) = h.json("/v1/me/publishers", Some(MAKO)).await;
     assert_eq!(v["publishers"], json!([]));
-    // 人の token でなければ読めない
     assert_eq!(
         h.get("/v1/me/publishers", None).await.0,
         StatusCode::UNAUTHORIZED
@@ -278,7 +259,6 @@ async fn apps_register_publications_only_for_members() {
     assert_eq!(status, StatusCode::CREATED, "{v}");
     assert_eq!(v["canonicalPath"], "/@anycreative/notes");
     assert_eq!(v["appId"], "creo-memories");
-    // もう一度は更新
     let (status, v) = h
         .publish(
             &t,
@@ -299,7 +279,6 @@ async fn apps_register_publications_only_for_members() {
         .map(|p| p["slug"].clone())
         .collect();
     assert_eq!(slugs, vec![json!("notes"), json!("ship-log")]);
-    // 消す
     assert_eq!(
         h.unpublish(&t, "@anycreative/notes", MITO).await,
         StatusCode::NO_CONTENT
@@ -312,7 +291,6 @@ async fn apps_register_publications_only_for_members() {
         h.unpublish(&t, "@anycreative/notes", MITO).await,
         StatusCode::NOT_FOUND
     );
-    // member でない人の名前では消せない
     assert_eq!(
         h.unpublish(&t, "@anycreative/ship-log", MAKO).await,
         StatusCode::FORBIDDEN
@@ -337,7 +315,6 @@ async fn people_publish_under_their_own_handle_only() {
         .publish(&t, "@nobody/log", json!({ "actorSub": MITO, "url": url }))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
-    // 予約名は名義ではない
     let (status, _) = h
         .publish(
             &t,
@@ -355,7 +332,6 @@ async fn only_apps_with_the_scope_can_register() {
     h.storage().add_member(ORG, &mito, "owner").await.unwrap();
     let body =
         json!({ "actorSub": MITO, "url": "https://app.creo-memories.in/r/atl_x" }).to_string();
-    // 人の token では登録できない (プランの判定を素通りするため)
     let req = Request::builder()
         .method("PUT")
         .uri("/v1/publications/@anycreative/notes")
@@ -364,7 +340,6 @@ async fn only_apps_with_the_scope_can_register() {
         .body(Body::from(body.clone()))
         .unwrap();
     assert_eq!(h.send(req).await.0, StatusCode::UNAUTHORIZED);
-    // scope の無い product token は 403
     let t = h.token("creo-memories", &["register_resource"]).await;
     let (status, v) = h
         .publish(
@@ -398,7 +373,6 @@ async fn the_url_must_be_on_the_apps_own_host() {
             .await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{url}: {v}");
     }
-    // 1 つ上の domain は可 (creo-memories.in でも公開ページが開く)
     let (status, v) = h
         .publish(
             &t,
@@ -407,7 +381,6 @@ async fn the_url_must_be_on_the_apps_own_host() {
         )
         .await;
     assert_eq!(status, StatusCode::CREATED, "{v}");
-    // 保存と案内は正規化した形だけ。 読む側で host が変わる形 (`\@`、 改行) は残らない
     for (raw, stored) in [
         (
             "https://app.creo-memories.in\\@evil.example/x",
@@ -527,7 +500,6 @@ async fn slugs_follow_the_rules() {
 #[tokio::test]
 async fn another_apps_slug_cannot_be_taken_over() {
     let h = hub().await;
-    // GFP は pending (migration 011)。 このテストでだけ active にする
     h.db.conn()
         .query("UPDATE type::record('app', 'gfp') SET status = 'active'")
         .await
@@ -549,7 +521,6 @@ async fn another_apps_slug_cannot_be_taken_over() {
         h.unpublish(&gfp, "@anycreative/ship-log", MITO).await,
         StatusCode::CONFLICT
     );
-    // 名簿に host を持たないアプリ (vantage-point は CLI で home_url / login_url が無い) は案内先を持てない
     let vp = h.token("vantage-point", &["register_publication"]).await;
     let (status, _) = h
         .publish(
@@ -566,7 +537,6 @@ async fn apps_that_are_not_active_cannot_register() {
     let h = hub().await;
     let mito = h.usr_id(MITO).await;
     h.storage().add_member(ORG, &mito, "owner").await.unwrap();
-    // GFP は pending (migration 011)
     let gfp = h.token("gfp", &["register_publication"]).await;
     let (status, v) = h
         .publish(
@@ -593,14 +563,12 @@ async fn renamed_handles_guide_to_the_new_address() {
     let (status, headers, _) = h.get("/@mito/log", None).await;
     assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
     assert_eq!(headers["location"], "/@mito-2/log");
-    // 公開物は usr_id に付いているので、 新しい住所でそのまま開く
     let (status, headers, _) = h.get("/@mito-2/log", None).await;
     assert_eq!(status, StatusCode::FOUND);
     assert_eq!(headers["location"], url);
     let (status, headers, _) = h.get("/v1/users/@mito/publications", None).await;
     assert_eq!(status, StatusCode::MOVED_PERMANENTLY);
     assert_eq!(headers["location"], "/v1/users/@mito-2/publications");
-    // アプリが旧 handle のまま消しに来ても、 同じ名義のものとして消せる
     assert_eq!(
         h.unpublish(&t, "@mito/log", MITO).await,
         StatusCode::NO_CONTENT

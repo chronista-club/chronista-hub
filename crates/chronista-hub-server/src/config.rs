@@ -1,34 +1,21 @@
-//! 環境変数からの server config。
-
 #[derive(Debug, Clone)]
 pub struct Config {
     pub port: u16,
     pub namespace: String,
     pub database: String,
-    /// SurrealDB の接続先 URL (ADR-022)。 `rocksdb://<dir>` = embedded、
-    /// `ws://host:port` = remote。 `mem://` は揮発 (test 用)。
     pub db_url: String,
-    /// remote 接続時の signin 資格情報。 None なら signin しない (embedded は不要)。
     pub db_auth: Option<DbAuth>,
     pub auto_migrate: bool,
     pub migrations_dir: String,
-    /// DB の見張りの間隔 (秒)。 `CHRONISTA_HUB_DB_CHECK_SECS`、 既定 10、 最小 2
     pub db_check_secs: u64,
-    /// Unison (QUIC) surface の listen address (node registry/discovery channel)。
     pub unison_addr: String,
-    /// Unison surface の TLS cert source (ADR-020 §S1)。
     pub unison_cert: UnisonCert,
-    /// self-signed mode で生成 cert DER を書き出すパス (非 loopback client が
-    /// `TrustAnchors::Custom` に pin する用)。 None なら書き出さない。
     pub unison_cert_out: Option<String>,
-    /// federation discovery (nodes channel) の auth 強制 (ADR-020 §S3)。
-    /// `CHRONISTA_HUB_FEDERATION_AUTH=required` で true。 default false = permissive
-    /// (credential 提示なしも許容、 提示時のみ scope 検証 → 現 client を壊さず段階移行)。
     pub federation_auth_required: bool,
     pub auth: AuthConfig,
 }
 
-/// SurrealDB の signin 資格情報 (ADR-022)。 password は Debug に出さない。
+// 資格情報を Debug ログへ漏らさないよう、password は伏せる。
 #[derive(Clone, PartialEq, Eq)]
 pub struct DbAuth {
     pub level: DbAuthLevel,
@@ -46,7 +33,6 @@ impl std::fmt::Debug for DbAuth {
     }
 }
 
-/// signin する user の階層。 共有 instance (live storage) では最小権限の `Database` を使う。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DbAuthLevel {
     Root,
@@ -54,12 +40,6 @@ pub enum DbAuthLevel {
     Database,
 }
 
-/// Unison (QUIC) surface の TLS cert source (ADR-020 §S1)。
-///
-/// - `Dev`: dev_localhost (loopback のみ、 client は SkipVerification)。 default。
-/// - `SelfSigned`: 指定 SAN の self-signed (非 loopback = tailnet/scratch 解禁)。
-///   client は cert DER を `TrustAnchors::Custom` に pin する (hash でなく cert そのもの)。
-/// - `File`: cert + key をファイルから (proper PKI = live、 client は System trust)。
 #[derive(Debug, Clone)]
 pub enum UnisonCert {
     Dev,
@@ -67,36 +47,22 @@ pub enum UnisonCert {
     File { cert_path: String, key_path: String },
 }
 
-/// `/settings` の Creo ID ログイン (PKCE) に要る公開値。 secret は持たない。
 #[derive(Debug, Clone)]
 pub struct SettingsConfig {
-    /// Auth0 の SPA application の client_id (公開値)
     pub client_id: String,
-    /// Hub 自身の URL (redirect_uri = `{public_url}/settings`)
     pub public_url: String,
-    /// token の aud。 共通の aud `https://id.anycreative.tech` (ADR-023 Q2 の A)
     pub audience: String,
 }
 
-/// 認証設定。 default は ecosystem canonical Creo ID (ADR-002/010)。
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
-    /// OIDC issuer (`iss` claim 検証用)。
     pub issuer: String,
-    /// JWKS endpoint。 起動時に fetch して RS256 鍵を得る。
     pub jwks_url: String,
-    /// 許容 audience list。 token の `aud` がこのいずれかを含めば OK。
     pub audiences: Vec<String>,
-    /// dev/test: JWKS を使わず無署名 StubVerifier を許可 (本番禁止)。
     pub stub_auth_allowed: bool,
-    /// interim: JWKS mode でも無署名 app-token (暫定 product-token) を受理するか。
-    /// default false (fail-closed)。 署名なし token の dev 用 opt-in。
     pub allow_stub_app_token: bool,
-    /// 管理 API (token 発行/rotate/revoke) を守る admin key。 None なら管理 API 無効。
     pub admin_key: Option<String>,
-    /// JWKS background refetch 間隔 (秒)。 ADR-010: 5 分。
     pub jwks_refresh_secs: u64,
-    /// `/settings` のブラウザログイン用 (`HUB_CLIENT_ID`)。 None なら `/settings` は 503。
     pub settings: Option<SettingsConfig>,
 }
 
@@ -212,11 +178,6 @@ impl Config {
     }
 }
 
-/// DB 接続先 URL を決める (ADR-022)。
-///
-/// `CHRONISTA_HUB_DB_URL` が最優先。 未設定なら旧来の `CHRONISTA_HUB_DB_PATH` を
-/// embedded rocksdb として扱う (既存 deploy / e2e を壊さない)。 どちらも無ければ
-/// `./data/hub.rocksdb`。 空文字は未設定扱い。
 pub fn resolve_db_url(db_url: Option<&str>, db_path: Option<&str>) -> String {
     if let Some(url) = db_url.filter(|s| !s.is_empty()) {
         return url.to_string();
@@ -227,8 +188,7 @@ pub fn resolve_db_url(db_url: Option<&str>, db_path: Option<&str>) -> String {
     format!("rocksdb://{path}")
 }
 
-/// signin 資格情報を組み立てる (ADR-022)。 username / password は両方揃って初めて有効。
-/// 片方だけ・未知の level は設定ミスとして起動を止める。 level の default は `database`。
+// 片方だけの認証設定を無認証扱いにしないよう、不完全な資格情報は起動エラーにする。
 pub fn parse_db_auth(
     username: Option<&str>,
     password: Option<&str>,
@@ -256,7 +216,6 @@ pub fn parse_db_auth(
     }))
 }
 
-/// issuer に末尾 `/` を保証 (jwks_url 連結用)。
 fn trailing_slash(s: &str) -> String {
     if s.ends_with('/') {
         s.to_string()
