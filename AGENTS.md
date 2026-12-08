@@ -34,7 +34,7 @@ build には `protoc` と `clang` が要る（`README.md` 参照）。
 - **`handle_reserve` の `new_handle` は書き続ける。** Rust 側で読まなくても、`SCHEMAFULL` の `ASSERT $value != NONE` と旧版への downgrade 互換のために UPSERT が必ず書く。
 - **`VP_NODE_REST_GUARD` は旧 `'vp-world'` を含めたまま。** 外すと、未認証 REST から非 public な VP endpoint が漏れる。
 - **`STUB_AUTH_ALLOWED` / `STUB_APP_TOKEN_ALLOWED` はローカル・E2E・scratch 専用。** 本番は default `false`（fail-closed）のまま。
-- **`/settings` の inline JS を変えたら CSP も変わる。** `crates/chronista-hub-server/src/settings.rs` の inline script は `Content-Security-Policy` の `sha256` と直結している。`<script id="cfg">` の JSON は `</script>` 脱出を防ぐため `<` を `<` に逃がしている。
+- **`/settings` の inline JS を変えたら CSP も変わる。** `crates/chronista-hub-server/src/settings.rs` の inline script は `Content-Security-Policy` の `sha256` と直結している。`<script id="cfg">` の JSON は `</script>` 脱出を防ぐため `<` を `\u003c` に逃がしている。
 
 ## 進め方
 
