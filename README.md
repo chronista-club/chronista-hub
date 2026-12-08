@@ -155,56 +155,21 @@ curl -X POST http://localhost:3000/v1/events \
 
 > TS/Bun 版 (旧実装) は branch `feat/persistence-surrealdb` に参照保存。
 
-## Codegen / spec (Bun)
+## Layout
 
-```bash
-bun install
-bun test          # codegen pipeline の unit tests
-bun run gen:surql # spec → migrations/002_resource_types_from_spec.surql
-```
+純 Rust の単一 cargo workspace。
 
-## Workspace layout (monorepo)
+- `crates/chronista-hub-server` — Hub server（axum + SurrealDB SDK 4 + Unison/QUIC）。`examples/quic_probe.rs` は本番 image 同梱の死活監視
+- `migrations/` — SurrealQL migration（forward-only・冪等）
+- `scripts/` — `e2e.sh`（再起動永続化）/ `test-db-compat.sh`（SurrealDB 3.3.4 / 4.0.0）/ `smoke-image.sh` / `health.sh`
+- `docs/spec/` — Node Tree KDL spec v0.3、 `docs/adr/` — 設計判断の記録
+- `.fleetflow/` — live / scratch の配備定義
 
-**monorepo 一本化** + **polyglot** (cargo + bun)。 server (Rust) / spec / KDL codegen tool (TS) を 1 repo に同居。
-
-```
-chronista-hub/
-├── Cargo.toml                  (cargo workspace = crates/*)
-├── crates/
-│   └── chronista-hub-server/   (Rust: axum + embedded SurrealDB — ADR-016)
-├── package.json                (bun workspace = packages/*)
-├── packages/                   (KDL spec → multi-target codegen pipeline)
-│   ├── kdl-parser/             (kdljs wrapper + typed AST)
-│   ├── codegen-ts/             (AST → TypeScript interface)
-│   ├── codegen-zod/            (AST → Zod schema + inferred type)
-│   ├── codegen-surql/          (AST → SurrealQL DEFINE 文)
-│   ├── codegen-rust/           (AST → Rust struct + serde)
-│   └── cli/                    (unified `kdl-schema gen` command)
-├── migrations/                 (SurrealQL schema migration、 codegen-surql 自動生成可能)
-├── scripts/e2e.sh              (binary e2e: 永続化検証)
-└── docs/
-    ├── spec/                   (KDL spec v0.3 + README)
-    └── adr/                    (ADR-001..016)
-```
-
-## Codegen scripts
-
-`docs/spec/node-tree.kdl` を SSOT として 4 言語/層を自動生成:
-
-```bash
-bun run gen        # 全 4 target を generated/ に
-bun run gen:ts     # TypeScript interface → apps/chronista-hub-server/src/generated/
-bun run gen:zod    # Zod schema (runtime validation) → apps/chronista-hub-server/src/generated/
-bun run gen:surql  # SurrealQL DEFINE 文 → migrations/002_*.surql
-```
-
-CLI 単独実行も可能: `bun packages/cli/bin/kdl-schema.ts gen <input.kdl> --target <ts|zod|surql|rust|all> ...`
+開発規約と検証コマンドの正本は [`AGENTS.md`](./AGENTS.md)。常駐指示書のサイズと参照切れは `bash scripts/health.sh` で 1 秒以内に自己診断できる。
 
 ## Related
 
-- Linear Epic: [AC-10](https://linear.app/chronista/issue/AC-10) Chronista Hub — World Tree MVP service
 - Dependency: [`chronista-club/creo-id`](https://github.com/chronista-club/creo-id) — auth server (JWKS 提供元、 別 repo 維持)
-- Past separate repo: [`chronista-club/kdl-schema`](https://github.com/chronista-club/kdl-schema) — 2026-04-25 に本 repo へ absorb (archive 予定)
 
 ## License
 

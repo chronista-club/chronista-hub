@@ -4,7 +4,7 @@
 
 ## Why ADR
 
-spec 原典 (`docs/spec/world-tree.kdl`) は「何を作るか (what)」を宣言するが、ADR は「なぜその形にしたか (why)」を残す。 decision 当時の trade-off、 却下案、 前提条件を時系列で辿れるようにして、 将来の reviewer / contributor が context なしに spec の意図を再構築できるようにする。
+spec 原典 (`docs/spec/node-tree.kdl`) は「何を作るか (what)」を宣言するが、ADR は「なぜその形にしたか (why)」を残す。 decision 当時の trade-off、 却下案、 前提条件を時系列で辿れるようにして、 将来の reviewer / contributor が context なしに spec の意図を再構築できるようにする。
 
 ## Format
 
@@ -32,7 +32,7 @@ Michael Nygard 流の簡略版を採用:
 
 | レイヤー | 役割 | 場所 |
 |---|---|---|
-| spec (`world-tree.kdl`) | **what** — 宣言的な型 / API | repo committed |
+| spec (`docs/spec/node-tree.kdl`) | **what** — 宣言的な型 / API | repo committed |
 | ADR (`docs/adr/*`) | **why** — 決定の根拠と却下案 | repo committed |
 | memory (creo-memories) | **how / detail** — 議論過程 / drill-down / cross-ref | creo-memories atlas |
 
@@ -40,9 +40,11 @@ ADR は spec ↔ memory の橋。 spec を読んで "なぜ?" と思ったら AD
 
 ## Index
 
+ADR 本文の `world-tree.kdl` は v0.3 で改名された現 `docs/spec/node-tree.kdl` を指す（ADR は immutable なので本文は書き換えない）。
+
 | # | Title | Status | Date | Related |
 |---|---|---|---|---|
-| [ADR-001](./ADR-001-monorepo-strategy.md) | Monorepo strategy | Accepted | 2026-04-25 | — |
+| [ADR-001](./ADR-001-monorepo-strategy.md) | Monorepo strategy | Superseded（純 Rust 単一 workspace へ移行） | 2026-04-25 | — |
 | [ADR-002](./ADR-002-creo-id-identity-delegation.md) | Identity delegation to Creo ID (G1) | Accepted | 2026-04-25 | gap G1, G8 |
 | [ADR-003](./ADR-003-api-surface-rest-cursor.md) | REST API surface with cursor pagination (G2) | Accepted (target, MVP subset landed in AC-15) | 2026-04-25 | gap G2 |
 | [ADR-004](./ADR-004-event-sync-reliability.md) | Event sync reliability (G3) | Accepted | 2026-04-25 | gap G3 |
