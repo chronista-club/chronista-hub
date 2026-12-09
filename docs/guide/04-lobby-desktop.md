@@ -49,6 +49,7 @@ macOS と Windows ではネイティブウィンドウとトレイ（メニュ�
 
 ```bash
 # Terminal 1: ローカル Hub 起動
+CHRONISTA_HUB_UNISON_ADDR="127.0.0.1:7879" \
 STUB_AUTH_ALLOWED=true AUTO_MIGRATE_ENABLED=true CHRONISTA_HUB_DB_PATH=./data/hub.rocksdb \
   cargo run -p chronista-hub-server
 

@@ -129,17 +129,73 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const snapshot = createMemo(() => hostState().snapshot);
   const me = createMemo(() => snapshot().me);
   const myPresence = createMemo(() => snapshot().myPresence);
+  const validGroupIds = createMemo(
+    () =>
+      new Set<string>([
+        ...snapshot().orgs.map((o) => o.usrId),
+        ...snapshot().rooms.map((r) => r.roomId),
+      ]),
+  );
+
+  // Track last sent markRead per room to avoid duplicate commands
+  let lastMarkedRoom = "";
+  let lastMarkedSeq = 0;
+
+  // Reset all session drafts whenever leaving the loggedIn state
+  createEffect(
+    () => hostState().auth.status,
+    (status) => {
+      if (status !== "loggedIn") {
+        setHandleDraft("");
+        setEditingDisplayName(false);
+        setDisplayNameDraft("");
+        setStatusDraft("");
+        setAppDraft("");
+        setStatusEdited(false);
+        setSharedGroups([]);
+        setDoorPickerMode(null);
+        setShowNewOrg(false);
+        setOrgHandleDraft("");
+        setOrgNameDraft("");
+        setActiveOrgManage(null);
+        setOrgInviteUserDraft("");
+        setShowNewRoom(false);
+        setRoomNameDraft("");
+        setRoomOrgDraft("");
+        setMessageDraft("");
+        setTargetAgentWorld(false);
+        setCustomTargetDraft("");
+        setShowCustomTarget(false);
+        setShowRoomDrawer(false);
+        setRoomInviteDraft("");
+        setWorldNodeDraft("");
+        lastMarkedRoom = "";
+        lastMarkedSeq = 0;
+      }
+    },
+  );
+
+  // Prune stale group IDs whenever org/room membership changes
+  createEffect(
+    () => validGroupIds(),
+    (valid) => {
+      setSharedGroups((prev) => {
+        const pruned = prev.filter((g) => valid.has(g));
+        return pruned.length === prev.length ? prev : pruned;
+      });
+    },
+  );
 
   // Sync presence drafts when server myPresence changes and user isn't actively typing
   createEffect(
-    () => myPresence(),
-    (p) => {
+    () => ({ p: myPresence(), valid: validGroupIds() }),
+    ({ p, valid }) => {
       if (!statusEdited()) {
         setStatusDraft(p?.summary.statusText ?? "");
         setAppDraft(p?.summary.app ?? "");
       }
       if (p?.visibility === "shared" && p.audience?.groups) {
-        setSharedGroups(p.audience.groups);
+        setSharedGroups(p.audience.groups.filter((g) => valid.has(g)));
       }
       if (p) {
         setDoorPickerMode(null);
@@ -154,10 +210,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
     if (!p) return "off";
     return p.visibility;
   });
-
-  // Track last sent markRead per room to avoid duplicate commands
-  let lastMarkedRoom = "";
-  let lastMarkedSeq = 0;
 
   createEffect(
     () => {
@@ -188,7 +240,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
         info.highestDelivered > lastMarkedSeq
       ) {
         lastMarkedSeq = info.highestDelivered;
-        void props.bridge.send({ cmd: "markRead", seq: info.highestDelivered });
+        void props.bridge.send({
+          cmd: "markRead",
+          roomId: info.roomId,
+          seq: info.highestDelivered,
+        });
       }
     },
   );
@@ -291,11 +347,18 @@ export function LobbySurface(props: LobbySurfaceProps) {
       return;
     }
     if (mode === "shared") {
-      const existing = sharedGroups().filter((g) => g.length > 0);
+      const valid = validGroupIds();
+      const existing = sharedGroups().filter(
+        (g) => g.length > 0 && valid.has(g),
+      );
+      if (existing.length !== sharedGroups().length) {
+        setSharedGroups(existing);
+      }
       if (existing.length === 0) {
         // Default to active room or first available room/org if present; otherwise open chip selector
+        const activeId = snapshot().activeRoom?.roomId;
         const fallbackGroup =
-          snapshot().activeRoom?.roomId ??
+          (activeId && valid.has(activeId) ? activeId : undefined) ??
           snapshot().rooms[0]?.roomId ??
           snapshot().orgs[0]?.usrId;
         if (!fallbackGroup) {
@@ -343,10 +406,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
   };
 
   const toggleSharedGroup = async (groupId: string) => {
-    const current = new Set(sharedGroups());
+    const valid = validGroupIds();
+    const current = new Set(sharedGroups().filter((g) => valid.has(g)));
     if (current.has(groupId)) {
       current.delete(groupId);
-    } else {
+    } else if (valid.has(groupId)) {
       current.add(groupId);
     }
     const next = Array.from(current);
@@ -371,7 +435,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
     const door = currentDoor();
     const targetVisibility: Visibility = door === "off" ? "private" : door;
     const s = effectiveSummary();
-    if (targetVisibility === "shared" && sharedGroups().length === 0) {
+    const valid = validGroupIds();
+    const validShared = sharedGroups().filter((g) => valid.has(g));
+    if (validShared.length !== sharedGroups().length) {
+      setSharedGroups(validShared);
+    }
+    if (targetVisibility === "shared" && validShared.length === 0) {
       setNotice({
         tone: "info",
         text: "公開先の Organization または Room を 1 つ以上選んでください。",
@@ -384,7 +453,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
       statusText: s.statusText,
       app: s.app,
       audienceGroups:
-        targetVisibility === "shared" ? sharedGroups() : undefined,
+        targetVisibility === "shared" ? validShared : undefined,
     });
     if (res.ok) setStatusEdited(false);
   };
@@ -1744,19 +1813,21 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               class="lobby-btn lobby-btn-danger"
                               data-testid="leave-room-btn"
                               onClick={() => {
-                                setShowRoomDrawer(false);
                                 void props.bridge
                                   .send({
                                     cmd: "removeRoomMember",
                                     roomId: active.roomId,
                                     user: profile.usrId,
                                   })
-                                  .then(() =>
-                                    props.bridge.send({
-                                      cmd: "selectRoom",
-                                      roomId: null,
-                                    }),
-                                  );
+                                  .then((r) => {
+                                    if (r.ok) {
+                                      setShowRoomDrawer(false);
+                                      return props.bridge.send({
+                                        cmd: "selectRoom",
+                                        roomId: null,
+                                      });
+                                    }
+                                  });
                               }}
                             >
                               この Room から退出

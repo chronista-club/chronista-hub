@@ -80,6 +80,7 @@ export async function runDomTests() {
           await tick();
         };
 
+        let nextSendOutcome: { ok: boolean; error: string | null } | null = null;
         const bridge = {
           getState: () => state,
           subscribe: (fn: (push: any) => void) => {
@@ -88,6 +89,11 @@ export async function runDomTests() {
           },
           send: async (cmd: any) => {
             commands.push(cmd);
+            if (nextSendOutcome) {
+              const out = nextSendOutcome;
+              nextSendOutcome = null;
+              return out;
+            }
             return { ok: true, error: null };
           },
         };
@@ -442,8 +448,8 @@ export async function runDomTests() {
         });
 
         assert(
-          commands.some((c) => c.cmd === "markRead" && c.seq === 2),
-          "Opening room with delivered messages automatically calls markRead(2)",
+          commands.some((c) => c.cmd === "markRead" && c.roomId === "rm_1" && c.seq === 2),
+          "Opening room with delivered messages automatically calls markRead(rm_1, 2)",
         );
         assert(
           document.querySelector('[data-testid="msg-seq-2"]')?.getAttribute("data-sender-kind") === "vp-world",
@@ -498,8 +504,8 @@ export async function runDomTests() {
           "Target chip rendered on message #3",
         );
         assert(
-          commands.some((c) => c.cmd === "markRead" && c.seq === 3),
-          "markRead advances to seq 3",
+          commands.some((c) => c.cmd === "markRead" && c.roomId === "rm_1" && c.seq === 3),
+          "markRead advances to seq 3 with roomId rm_1",
         );
 
         // Delete message #3 -> tombstone replaces without body or target
@@ -530,7 +536,7 @@ export async function runDomTests() {
         assert(!msg3.textContent?.includes("テストを走らせて"), "Deleted body purged");
         assert(!document.querySelector('[data-testid="msg-target-3"]'), "Deleted target chip purged");
 
-        // Room details drawer -> quick enroll VP World
+        // Room details drawer -> quick enroll VP World & leave-room error guard
         click('[data-testid="room-drawer-toggle"]');
         await tick();
         assert(!!document.querySelector('[data-testid="room-drawer"]'), "Room drawer opened");
@@ -539,6 +545,18 @@ export async function runDomTests() {
         assert(
           commands.at(-1)?.cmd === "addWorld" && commands.at(-1)?.nodeId === "nd_world_1",
           "Quick enroll VP World sent addWorld",
+        );
+
+        // Regression (c): leave-room-btn keeps drawer open and does not deselect room on failure
+        nextSendOutcome = { ok: false, error: "最後の owner は退出できません" };
+        const countBeforeFailedLeave = commands.length;
+        click('[data-testid="leave-room-btn"]');
+        await tick();
+        assert(
+          commands.length === countBeforeFailedLeave + 1 &&
+            commands.at(-1)?.cmd === "removeRoomMember" &&
+            !!document.querySelector('[data-testid="room-drawer"]'),
+          "Failed removeRoomMember keeps room drawer open and skips selectRoom(null)",
         );
 
         // RoomRevoked -> returns to lobby quietly with notice
@@ -555,6 +573,67 @@ export async function runDomTests() {
         assert(
           document.querySelector('[data-testid="lobby-notice"]')?.textContent?.includes("rm_1"),
           "RoomRevoked gentle notice displayed",
+        );
+
+        // Regression (a): stale roomId rm_1 was pruned from sharedGroups when rooms became []
+        click('[data-testid="door-shared"]');
+        await tick();
+        const sharedAfterRevoke = commands.at(-1);
+        assert(
+          sharedAfterRevoke?.cmd === "setMyPresence" &&
+            sharedAfterRevoke?.visibility === "shared" &&
+            Array.isArray(sharedAfterRevoke?.audienceGroups) &&
+            sharedAfterRevoke.audienceGroups.includes("usr_org1") &&
+            !sharedAfterRevoke.audienceGroups.includes("rm_1"),
+          "Stale rm_1 pruned from sharedGroups after room revocation",
+        );
+
+        // Regression (a2): logging out resets sharedGroups & statusDraft so a subsequent user starts clean
+        setInput(
+          document.querySelector('[data-testid="presence-status-input"]') as HTMLInputElement,
+          "前のセッションの下書き",
+        );
+        await pushState({
+          auth: { status: "loggedOut", error: null },
+          snapshot: createEmptyHostState().snapshot,
+        });
+        await pushState({
+          auth: { status: "loggedIn", error: null },
+          snapshot: {
+            ...createEmptyHostState().snapshot,
+            connection: { state: "connected" },
+            me: {
+              usrId: "usr_carol",
+              handle: "carol",
+              displayName: "Carol",
+              canonicalPath: "/@carol",
+              creoSub: "auth0|carol",
+              handleChangedAt: null,
+              reservedHandle: null,
+            },
+            rooms: [
+              {
+                roomId: "rm_fresh",
+                name: "Fresh",
+                orgUser: null,
+                createdBy: "usr_carol",
+                createdAt: "2026-12-09T02:00:00Z",
+              },
+            ],
+          },
+        });
+        assert(
+          (document.querySelector('[data-testid="presence-status-input"]') as HTMLInputElement).value === "",
+          "statusDraft cleared across logout",
+        );
+        click('[data-testid="door-shared"]');
+        await tick();
+        const freshShared = commands.at(-1);
+        assert(
+          freshShared?.cmd === "setMyPresence" &&
+            JSON.stringify(freshShared?.audienceGroups) === JSON.stringify(["rm_fresh"]) &&
+            freshShared?.statusText === null,
+          "sharedGroups & statusText reset cleanly across logout",
         );
 
         dispose();

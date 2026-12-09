@@ -1,7 +1,7 @@
 # 05. デスクトップロビー（`apps/lobby-desktop`）
 
 > **Status**: Active
-> **Related**: [spec 03](../spec/03-unison-lobby.md)、[design 04](./04-unison-lobby-core.md)、[guide 04](../guide/04-lobby-desktop.md)、`mem_1ChrPATrqUdFeRTFWak1L3`
+> **Related**: [spec 03](../spec/03-unison-lobby.md)、[design 04](./04-unison-lobby-core.md)、[guide 04](../guide/04-lobby-desktop.md)
 > **対象**: `apps/lobby-desktop/ui`、`apps/lobby-desktop/native`（crate `chronista-hub-lobby-desktop`、bin `chronista-lobby`）
 
 ## 構成
@@ -26,17 +26,17 @@ flowchart LR
 ## OS 非依存ブリッジ（`LobbyBridgeHost`）
 
 - **状態と通知**: `LobbyHostState` は `auth`（`loggedOut` / `loggingIn` / `loggedIn` + `error`）、`hub`（Unison 接続先と公開 Web URL）、`theme`（`ui-prefs.json` に原子的保存）、`snapshot`（`LobbySnapshot`）、`activeRoomDetail`（`RoomDetail`）、`orgDetails`、`roomProgress`（Room ごとの既読・最新 seq）を 1 つの値にまとめる。出力は `HostPush`（`state` / `event` / `commandResult`）の `mpsc::UnboundedReceiver` に流すため、`wry` の `evaluate_script` とヘッドレス統合テスト（`tests/bridge_e2e.rs`）が同一の `LobbyBridgeHost` を駆動する。
-- **単発・キャンセル安全な PKCE ログイン**: `StartLogin` は `LoopbackCallback::bind(callback_port)`（既定 `32800`、テストは `0`）を開き、確定した `redirect_uri` で `Authenticator::begin_login()` を呼んで認可 URL を `BrowserOpener` に渡す。進行中の `StartLogin` 再送は二重 bind を避けるため既存の待機を維持する。`CancelLogin` は待機タスクを即座に中断して `LoopbackCallback` を drop し、ポートを解放して `loggedOut` に戻す。`attempt_id` によりキャンセル後の遅延完了は無視される。
-- **起動時の自動復元と失効時の降格**: 起動時に `tokens.json` が存在すれば `Authenticator::valid_tokens()` を試み、有効または一時的な通信断なら `LobbyEngine` を起動する。IdP が 4xx で拒否して `AuthError::LoginRequired` になった場合はトークンを消去して `loggedOut` に戻す。稼働中に `LobbyEvent::AuthenticationFailed` を受けた際も同様に `LoginRequired` を確認し、失効していればエンジンを止めてログイン画面へ戻す。
-- **非ブロッキング管理 RPC**: `ClaimInitialHandle`・`CreateOrg`・`CreateRoom`・`SelectRoom`・`SendMessage` などの Unison RPC は `Arc<LobbyEngine>` を複製して個別タスクで実行し、完了後に `CommandResult`（および選択中 Room の `RoomDetail` 更新）を actor に戻す。これにより通信遅延中でも `CancelLogin`・`Logout`・スナップショット反映が詰まらない。
+- **単発・キャンセル安全な PKCE ログイン**: `StartLogin` は `LoopbackCallback::bind(callback_port)`（既定 `32800`、テストは `0`）を開き、確定した `redirect_uri` と一時的な `MemoryTokenStore` で `Authenticator::begin_login()` を呼んで認可 URL を `BrowserOpener` に渡す。進行中の `StartLogin` 再送は二重 bind を避けるため既存の待機を維持する。`CancelLogin` は callback 待機とトークン交換の双方を含む待機タスクを中断して `LoopbackCallback` を drop し、ポートを解放して `loggedOut` に戻す。トークンの `FileTokenStore` への書き込みは actor 側で `attempt_id` の一致を確認した後にのみ行う。
+- **非ブロッキング起動と失効時の降格**: 起動時に `tokens.json` が存在すれば HTTP 検証を待たずに即座に `LobbyEngine` を起動し、オフライン時でもウィンドウ表示を妨げない。接続試行時の refresh で IdP が 4xx を返して `LobbyEvent::AuthenticationFailed` が届いた場合、別タスク（タイムアウト付き）で `AuthError::LoginRequired` を確認し、失効していればトークンを消去してエンジンを止め `loggedOut` に戻す。
+- **FIFO 管理 RPC ワーカー**: `ClaimInitialHandle`・`CreateOrg`・`CreateRoom`・`SelectRoom`・`SendMessage` などの Unison RPC はエンジン世代ごとの単一 FIFO ワーカーチャネルに流す。`SelectRoom` と `MarkRead`（対象 `roomId` 付き）の順序逆転を防ぎつつ、actor ループ自体は塞がないため通信遅延中でも `CancelLogin`・`Logout`・スナップショット反映が即応する。
 - **ログアウトと終了の区別**:
-  - `Logout`: `clear_my_presence()` で自分の在席カードを即座に閉じてから `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
-  - アプリ終了（メニュー Quit / `LoopDestroyed`）: `LobbyEngine::shutdown()` のみを呼び、`tokens.json` と `cursors.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
+  - `Logout`: 短時間のタイムアウト付きで `clear_my_presence()` と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
+  - アプリ終了（メニュー Quit / `LoopDestroyed`）: タイムアウト付きで `LobbyEngine::shutdown()` のみを呼び、`tokens.json` と `cursors.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
 
 ## セキュリティ境界
 
 - **外部ブラウザ起動の URL 検証（`validate_browser_url`）**: `BrowserOpener` を呼ぶ前に必ず `reqwest::Url` として解析し、制御文字を含む文字列を拒否した上で、`https://<host>` または `http://127.0.0.1` / `http://localhost` / `http://[::1]` だけを許可する。`file:`・`javascript:`・`data:`・外部ホストへの平文 `http:` はすべて拒否する。Windows の実ブラウザ起動は `cmd.exe` の `&` 解釈を避けるため `rundll32.exe url.dll,FileProtocolHandler` を使う。
-- **WebView 遷移ロック（`is_allowed_navigation_url`）**: HTML バンドルは custom protocol `lobby`（macOS は `lobby://localhost/`、Windows は `http://lobby.localhost/`）から配信し、WebView2 の `NavigateToString` 2 MB 上限を回避する。`with_navigation_handler` は `Url::parse` で scheme・host・port を検査し、自アプリの custom protocol origin への遷移だけを許可する（`http://lobby.localhost.evil.example/` のような前方一致偽装も拒否する）。
+- **WebView 遷移ロックとデータ分離（`is_allowed_navigation_url` / `WebContext`）**: HTML バンドルは custom protocol `lobby`（macOS は `lobby://localhost/`、Windows は `http://lobby.localhost/`）で `/` および `/index.html` にのみ `Content-Security-Policy` 付きで配信し（他パスは `404`）、WebView2 の `NavigateToString` 2 MB 上限を回避する。`WebContext` のデータ保存先は `<data_dir>/webview` に固定する。`with_navigation_handler` は `Url::parse` で scheme・host・port を検査し、自アプリの custom protocol origin への遷移だけを許可する（`http://lobby.localhost.evil.example/` のような前方一致偽装も拒否する）。
 - **スクリプト注入境界（`encode_host_push_script`）**: `evaluate_script` に渡す JSON 文字列は `U+2028`・`U+2029`・`</` をエスケープしてから `window.__LOBBY_PUSH__(...)` に渡す。
 
 ## UI とアクセシビリティ
@@ -48,6 +48,6 @@ flowchart LR
 
 ## ウィンドウとトレイ常駐（macOS / Windows）
 
-- ウィンドウの閉じる操作（`WindowEvent::CloseRequested`）はプロセスを終了せず `window.set_visible(false)` で隠し、Unison 接続と在席を維持する。
+- ウィンドウの閉じる操作（`WindowEvent::CloseRequested`）は、トレイアイコンが有効な場合はプロセスを終了せず `window.set_visible(false)` で隠して Unison 接続と在席を維持し、トレイの初期化に失敗している環境では孤立プロセスを残さずクリーンシャットダウンして終了する。
 - トレイ（メニューバー）アイコンは実行時の外部ファイル欠損を防ぐため、メモリ上で生成した 32×32 RGBA 画像を使う。メニュー項目「ロビーを表示 / 隠す」で表示を切り替え、「Chronista Lobby を終了」で `LobbyBridgeHost::shutdown()` を完了させてからイベントループを抜ける。
 - macOS では `WKWebView` 内のコピー＆ペースト（`Cmd+C/V/X/A`）を有効にするため、`muda::PredefinedMenuItem` による標準 `Edit` メニューを `init_for_nsapp()` で登録する。

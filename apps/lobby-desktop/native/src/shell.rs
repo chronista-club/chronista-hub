@@ -2,15 +2,18 @@
 
 use std::borrow::Cow;
 use std::sync::Arc;
+use std::time::Duration;
 
-use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem, Submenu};
+#[cfg(target_os = "macos")]
+use muda::Submenu;
+use muda::{Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
 use reqwest::Url;
 use tao::dpi::LogicalSize;
 use tao::event::{Event, StartCause, WindowEvent};
 use tao::event_loop::{ControlFlow, EventLoopBuilder};
 use tao::window::WindowBuilder;
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
-use wry::WebViewBuilder;
+use wry::{WebContext, WebViewBuilder};
 
 use crate::MAIN_HTML;
 use crate::bridge::{LobbyBridgeHost, SystemBrowserOpener, encode_host_push_script};
@@ -18,6 +21,9 @@ use crate::config::DesktopConfig;
 
 pub const APP_SCHEME: &str = "lobby";
 pub const INITIAL_URL: &str = "lobby://localhost/";
+pub const WEBVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'";
+
+const SHELL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
 
 const INIT_CONSOLE_BRIDGE_JS: &str = r#"
 (function () {
@@ -50,6 +56,32 @@ pub fn is_allowed_navigation_url(raw: &str) -> bool {
         (url.scheme(), url.host_str(), url.port()),
         ("lobby", Some("localhost"), None) | ("http" | "https", Some("lobby.localhost"), None)
     )
+}
+
+/// Builds the custom-protocol HTTP response: serves `MAIN_HTML` with strict CSP on `/` and
+/// `/index.html`, and returns `404` for all other asset paths (such as `/favicon.ico`).
+pub fn build_protocol_response(path: &str) -> wry::http::Response<Cow<'static, [u8]>> {
+    if matches!(path, "" | "/" | "/index.html") {
+        wry::http::Response::builder()
+            .status(200)
+            .header(wry::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
+            .header(wry::http::header::CACHE_CONTROL, "no-store")
+            .header("Content-Security-Policy", WEBVIEW_CSP)
+            .body(Cow::Borrowed(MAIN_HTML.as_bytes()))
+            .unwrap_or_else(|_| {
+                wry::http::Response::builder()
+                    .status(500)
+                    .body(Cow::Borrowed(&b"internal error"[..]))
+                    .unwrap()
+            })
+    } else {
+        wry::http::Response::builder()
+            .status(404)
+            .header(wry::http::header::CONTENT_TYPE, "text/plain; charset=utf-8")
+            .header(wry::http::header::CACHE_CONTROL, "no-store")
+            .body(Cow::Borrowed(&b"not found"[..]))
+            .unwrap()
+    }
 }
 
 /// Generates a 32x32 RGBA ambient lamp icon in memory so runtime tray setup
@@ -188,6 +220,7 @@ pub fn run() -> anyhow::Result<()> {
 
     crate::verify_baked_bundle()?;
     let config = DesktopConfig::from_env()?;
+    let webview_data_dir = config.data_dir.join("webview");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -242,21 +275,13 @@ pub fn run() -> anyhow::Result<()> {
         .with_min_inner_size(LogicalSize::new(360.0, 480.0))
         .build(&event_loop)?;
 
+    // Store WebView2 / WKWebView user data under `<data_dir>/webview` rather than beside the binary.
+    let mut web_context = WebContext::new(Some(webview_data_dir));
     let ipc_bridge = bridge_handle.clone();
-    let webview = WebViewBuilder::new()
+    let webview = WebViewBuilder::new_with_web_context(&mut web_context)
         .with_initialization_script(INIT_CONSOLE_BRIDGE_JS)
-        .with_custom_protocol(APP_SCHEME.to_string(), move |_webview_id, _request| {
-            wry::http::Response::builder()
-                .status(200)
-                .header(wry::http::header::CONTENT_TYPE, "text/html; charset=utf-8")
-                .header(wry::http::header::CACHE_CONTROL, "no-store")
-                .body(Cow::Borrowed(MAIN_HTML.as_bytes()))
-                .unwrap_or_else(|_| {
-                    wry::http::Response::builder()
-                        .status(500)
-                        .body(Cow::Borrowed(&b"internal error"[..]))
-                        .unwrap()
-                })
+        .with_custom_protocol(APP_SCHEME.to_string(), move |_webview_id, request| {
+            build_protocol_response(request.uri().path())
         })
         .with_navigation_handler(|url| {
             let allowed = is_allowed_navigation_url(&url);
@@ -275,6 +300,8 @@ pub fn run() -> anyhow::Result<()> {
     let mut shutting_down = false;
 
     event_loop.run(move |event, _, control_flow| {
+        // Keep WebContext alive for the full lifetime of the WebView.
+        let _ = &web_context;
         *control_flow = ControlFlow::Wait;
 
         match event {
@@ -290,8 +317,21 @@ pub fn run() -> anyhow::Result<()> {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
-                // Keep LobbyEngine & ambient presence alive in the tray when closing the window.
-                window.set_visible(false);
+                if tray_handles.is_some() {
+                    // Keep LobbyEngine & ambient presence alive in the tray when closing the window.
+                    window.set_visible(false);
+                } else {
+                    // Fallback when tray initialization failed: exit cleanly instead of stranding a hidden process.
+                    if !shutting_down {
+                        shutting_down = true;
+                        window.set_visible(false);
+                        let _ = runtime.block_on(tokio::time::timeout(
+                            SHELL_SHUTDOWN_TIMEOUT,
+                            bridge_handle.shutdown(),
+                        ));
+                    }
+                    *control_flow = ControlFlow::Exit;
+                }
             }
             Event::UserEvent(ShellEvent::EvalScript(script)) => {
                 if let Err(e) = webview.evaluate_script(&script) {
@@ -311,14 +351,20 @@ pub fn run() -> anyhow::Result<()> {
                     shutting_down = true;
                     window.set_visible(false);
                     tray_handles.take();
-                    runtime.block_on(bridge_handle.shutdown());
+                    let _ = runtime.block_on(tokio::time::timeout(
+                        SHELL_SHUTDOWN_TIMEOUT,
+                        bridge_handle.shutdown(),
+                    ));
                 }
                 *control_flow = ControlFlow::Exit;
             }
             Event::LoopDestroyed if !shutting_down => {
                 shutting_down = true;
                 tray_handles.take();
-                runtime.block_on(bridge_handle.shutdown());
+                let _ = runtime.block_on(tokio::time::timeout(
+                    SHELL_SHUTDOWN_TIMEOUT,
+                    bridge_handle.shutdown(),
+                ));
             }
             _ => {}
         }
@@ -352,6 +398,26 @@ mod tests {
                 !is_allowed_navigation_url(blocked),
                 "must block navigation to: {blocked}"
             );
+        }
+    }
+
+    #[test]
+    fn custom_protocol_serves_html_with_csp_for_index_and_404_for_other_paths() {
+        for index_path in ["", "/", "/index.html"] {
+            let resp = build_protocol_response(index_path);
+            assert_eq!(resp.status().as_u16(), 200);
+            assert_eq!(
+                resp.headers()
+                    .get("Content-Security-Policy")
+                    .and_then(|h| h.to_str().ok()),
+                Some(WEBVIEW_CSP)
+            );
+            assert_eq!(resp.body().len(), MAIN_HTML.len());
+        }
+
+        for miss in ["/favicon.ico", "/other.js", "/../Cargo.toml"] {
+            let resp = build_protocol_response(miss);
+            assert_eq!(resp.status().as_u16(), 404, "expected 404 for {miss}");
         }
     }
 

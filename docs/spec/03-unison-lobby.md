@@ -1,12 +1,12 @@
 # 03. Unison ロビー
 
 > **Status**: Active
-> **Related**: spec 01、spec 02、`mem_1ChrGL9eBVKgCicPsq64Lx`、`mem_1ChrPATrqUdFeRTFWak1L3`（Conception `mem_1ChrCzBSvKi5EHCxjxNNQx`）
+> **Related**: [spec 01](./01-presence-and-audience.md)、[spec 02](./02-rooms-and-mailbox.md)
 > **How**: [design 04](../design/04-unison-lobby-core.md) / [design 05](../design/05-lobby-desktop.md)、使い方は [guide 03](../guide/03-lobby-core.md) / [guide 04](../guide/04-lobby-desktop.md)
 
 ## Abstract
 
-ロビーアプリ（段 3-2 デスクトップ、段 3-3 Apple）の Hub 通信を Unison（QUIC）1 本にまとめる。
+ロビーアプリ（デスクトップおよび iOS / visionOS）の Hub 通信を Unison（QUIC）1 本にまとめる。
 HTTP を使うのは Creo ID の OAuth2 + PKCE によるトークン取得と更新だけ。
 Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネルの管理 RPC を HTTP
 `/v1/orgs/*`・`/v1/rooms/*` と同じ契約にする。その上に全 OS 共通の状態エンジン

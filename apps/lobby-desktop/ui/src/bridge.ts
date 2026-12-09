@@ -236,7 +236,7 @@ export type UiCommandPayload =
   | { cmd: "addWorld"; roomId: string; nodeId: string }
   | { cmd: "removeWorld"; roomId: string; nodeId: string }
   | { cmd: "selectRoom"; roomId: string | null }
-  | { cmd: "markRead"; seq: number }
+  | { cmd: "markRead"; roomId: string; seq: number }
   | {
       cmd: "sendMessage";
       roomId: string;

@@ -13,8 +13,8 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "bun scripts/test-dom.mjs",
-    "build": "node scripts/build.mjs",
-    "watch": "node scripts/build.mjs --watch"
+    "build": "bun scripts/build.mjs",
+    "watch": "bun scripts/build.mjs --watch"
   },
   "dependencies": {
     "@chronista-club/creo-ui": "^0.32.0",

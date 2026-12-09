@@ -10,7 +10,7 @@ use std::time::Duration;
 use anyhow::Result;
 use axum::{Form, Json, Router, extract::State, http::StatusCode, routing::post};
 use base64::Engine;
-use chronista_hub_lobby_core::auth::code_challenge_s256;
+use chronista_hub_lobby_core::auth::{FileTokenStore, TokenSet, TokenStore, code_challenge_s256};
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::{ConnectionStatus, ReconnectPolicy, TrustAnchors, Visibility};
 use chronista_hub_lobby_desktop::bridge::{
@@ -44,6 +44,9 @@ fn user_jwt(sub: &str) -> String {
 struct MockIdp {
     expected_challenge: Mutex<Option<String>>,
     expected_redirect: Mutex<Option<String>>,
+    hold_token_exchange: AtomicBool,
+    token_entered: tokio::sync::Notify,
+    release_token: tokio::sync::Notify,
 }
 
 async fn mock_token_endpoint(
@@ -56,6 +59,10 @@ async fn mock_token_endpoint(
     }
     match form.get("grant_type").map(String::as_str) {
         Some("authorization_code") => {
+            if idp.hold_token_exchange.load(Ordering::SeqCst) {
+                idp.token_entered.notify_waiters();
+                idp.release_token.notified().await;
+            }
             let verifier = form.get("code_verifier").cloned().unwrap_or_default();
             if idp.expected_challenge.lock().unwrap().as_deref()
                 != Some(&code_challenge_s256(&verifier))
@@ -78,6 +85,7 @@ async fn mock_token_endpoint(
                 })),
             )
         }
+        Some("refresh_token") => bad("invalid_grant"),
         _ => bad("unsupported_grant_type"),
     }
 }
@@ -258,7 +266,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         opened: Mutex::new(Vec::new()),
     });
 
-    let (bridge, rx) = LobbyBridgeHost::spawn(config, browser.clone()).await?;
+    let (bridge, rx) = LobbyBridgeHost::spawn(config.clone(), browser.clone()).await?;
     let mut drain = PushDrain::new(rx);
 
     // 4. Ready & SetTheme
@@ -298,6 +306,25 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
             s.auth.status == AuthStatus::LoggedOut
         })
         .await?;
+
+    // 5b. Regression: CancelLogin while `/oauth/token` HTTP exchange is in-flight must NEVER write tokens.json
+    idp.hold_token_exchange.store(true, Ordering::SeqCst);
+    browser.auto_complete.store(true, Ordering::SeqCst);
+    let entered_fut = idp.token_entered.notified();
+    drain
+        .send_cmd(&bridge, "r4b", UiCommand::StartLogin)
+        .await?;
+    timeout(WAIT, entered_fut).await?;
+    drain
+        .send_cmd(&bridge, "r4c", UiCommand::CancelLogin)
+        .await?;
+    idp.hold_token_exchange.store(false, Ordering::SeqCst);
+    idp.release_token.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !tokens_path.exists(),
+        "CancelLogin during token exchange must not leave tokens.json on disk"
+    );
 
     // 6. StartLogin -> mock browser callback -> automatic Unison LobbyEngine startup
     browser.auto_complete.store(true, Ordering::SeqCst);
@@ -451,7 +478,14 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
     let seq = delivered.seq;
 
     drain
-        .send_cmd(&bridge, "r13", UiCommand::MarkRead { seq })
+        .send_cmd(
+            &bridge,
+            "r13",
+            UiCommand::MarkRead {
+                room_id: room_id.clone(),
+                seq,
+            },
+        )
         .await?;
     drain
         .wait_state("read cursor advanced", |s| {
@@ -464,17 +498,121 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
     let reopened_cursors = FileCursorStore::open(&cursors_path)?;
     assert_eq!(reopened_cursors.get(&usr_id, &room_id)?, Some(seq));
 
-    // 10. Logout -> clear_my_presence + engine shutdown + token clear
-    drain.send_cmd(&bridge, "r14", UiCommand::Logout).await?;
+    // 9b. Regression: FIFO command queue & stale MarkRead.room_id guard across room switch
+    drain
+        .send_cmd(
+            &bridge,
+            "r13b",
+            UiCommand::CreateRoom {
+                name: "Second Room".into(),
+                org: Some("atelier-org".into()),
+            },
+        )
+        .await?;
     let st = drain
+        .wait_state("second room created", |s| {
+            s.snapshot.rooms.iter().any(|r| r.name == "Second Room")
+        })
+        .await?;
+    let second_room_id = st
+        .snapshot
+        .rooms
+        .iter()
+        .find(|r| r.name == "Second Room")
+        .unwrap()
+        .room_id
+        .clone();
+    drain
+        .send_cmd(
+            &bridge,
+            "r13c",
+            UiCommand::SendMessage {
+                room_id: second_room_id.clone(),
+                body: "second room message".into(),
+                target: None,
+            },
+        )
+        .await?;
+    // Pipeline SelectRoom(second_room_id) + stale MarkRead(room_id, 1) back-to-back without awaiting between them
+    bridge.dispatch(UiEnvelope {
+        request_id: Some("r13d".into()),
+        command: UiCommand::SelectRoom {
+            room_id: Some(second_room_id.clone()),
+        },
+    });
+    drain
+        .send_cmd(
+            &bridge,
+            "r13e",
+            UiCommand::MarkRead {
+                room_id: room_id.clone(),
+                seq: 1,
+            },
+        )
+        .await?;
+    let st = drain
+        .wait_state("second room active with unread preserved", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.room_id == second_room_id && a.messages.len() == 1)
+        })
+        .await?;
+    assert_eq!(
+        st.snapshot.active_room.unwrap().read_seq,
+        0,
+        "stale MarkRead for first room must not advance second room's cursor"
+    );
+
+    // 9c. Saved-token restoration & revoked refresh token demotion without blocking spawn()
+    bridge.shutdown().await;
+    assert!(tokens_path.is_file(), "shutdown keeps tokens.json");
+    let (bridge_restored, rx_restored) =
+        LobbyBridgeHost::spawn(config.clone(), browser.clone()).await?;
+    let mut drain_restored = PushDrain::new(rx_restored);
+    drain_restored
+        .wait_state("restored session reconnects on Unison", |s| {
+            s.auth.status == AuthStatus::LoggedIn
+                && s.snapshot.connection == ConnectionStatus::Connected
+                && s.snapshot.me.as_ref().and_then(|m| m.handle.as_deref()) == Some("mito")
+        })
+        .await?;
+
+    // Logout from the restored instance
+    drain_restored
+        .send_cmd(&bridge_restored, "r14", UiCommand::Logout)
+        .await?;
+    let st = drain_restored
         .wait_state("loggedOut after logout", |s| {
             s.auth.status == AuthStatus::LoggedOut
         })
         .await?;
     assert!(st.snapshot.me.is_none());
     assert!(!tokens_path.exists(), "tokens.json removed on logout");
+    bridge_restored.shutdown().await;
 
-    bridge.shutdown().await;
+    // Write an expired token with a revoked refresh token; spawn() returns immediately and demotes to LoggedOut
+    FileTokenStore::new(&tokens_path).save(&TokenSet {
+        access_token: user_jwt("alice-desktop-sub"),
+        refresh_token: Some("revoked-refresh".into()),
+        id_token: None,
+        token_type: "Bearer".into(),
+        scope: None,
+        expires_at: Some(1),
+    })?;
+    let (bridge_revoked, rx_revoked) = LobbyBridgeHost::spawn(config, browser).await?;
+    let mut drain_revoked = PushDrain::new(rx_revoked);
+    drain_revoked
+        .wait_state("revoked saved token demotes to LoggedOut", |s| {
+            s.auth.status == AuthStatus::LoggedOut && s.auth.error.is_some()
+        })
+        .await?;
+    assert!(
+        !tokens_path.exists(),
+        "revoked saved token cleared from disk"
+    );
+    bridge_revoked.shutdown().await;
+
     idp_task.abort();
     hub_server.shutdown().await?;
     let _ = std::fs::remove_dir_all(&data_dir);

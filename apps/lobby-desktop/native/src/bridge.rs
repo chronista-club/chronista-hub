@@ -7,9 +7,11 @@
 use std::collections::BTreeMap;
 use std::process::Command as ProcessCommand;
 use std::sync::Arc;
+use std::time::Duration;
 
 use chronista_hub_lobby_core::auth::{
-    AuthError, Authenticator, FileTokenStore, LoopbackCallback, TokenStore,
+    AuthError, Authenticator, FileTokenStore, LoopbackCallback, MemoryTokenStore, OidcConfig,
+    TokenSet, TokenStore,
 };
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::{
@@ -265,7 +267,9 @@ pub enum UiCommand {
     SelectRoom {
         room_id: Option<String>,
     },
+    #[serde(rename_all = "camelCase")]
     MarkRead {
+        room_id: String,
         seq: u64,
     },
     #[serde(rename_all = "camelCase")]
@@ -285,6 +289,11 @@ pub enum UiCommand {
     },
 }
 
+struct QueuedRpc {
+    request_id: Option<String>,
+    command: UiCommand,
+}
+
 enum ActorMsg {
     Ui(UiEnvelope),
     InvalidUiJson {
@@ -292,7 +301,8 @@ enum ActorMsg {
     },
     LoginFinished {
         attempt_id: u64,
-        result: Result<Arc<Authenticator>, AuthError>,
+        oidc: OidcConfig,
+        result: Result<TokenSet, AuthError>,
     },
     SnapshotChanged {
         generation: u64,
@@ -301,6 +311,11 @@ enum ActorMsg {
     EngineEvent {
         generation: u64,
         event: LobbyEvent,
+    },
+    AuthCheckFinished {
+        generation: u64,
+        message: String,
+        login_required: bool,
     },
     RoomDetailFetched {
         generation: u64,
@@ -313,6 +328,7 @@ enum ActorMsg {
         detail: OrganizationDetail,
     },
     RpcDone {
+        generation: u64,
         request_id: Option<String>,
         result: Result<(), String>,
     },
@@ -363,22 +379,33 @@ impl ActiveLogin {
     }
 }
 
+const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
 struct ActiveEngine {
     generation: u64,
     authenticator: Arc<Authenticator>,
     engine: Arc<LobbyEngine>,
+    cmd_tx: Option<mpsc::UnboundedSender<QueuedRpc>>,
+    stop_tx: tokio::sync::watch::Sender<bool>,
+    worker: tokio::task::JoinHandle<()>,
     watchers: Vec<AbortHandle>,
 }
 
 impl ActiveEngine {
-    async fn stop(self, clear_presence: bool) {
+    async fn stop(mut self, clear_presence: bool) {
         for w in self.watchers {
             w.abort();
         }
+        // Close the command queue and cancel any in-flight RPC so pending requestIds settle cleanly.
+        self.cmd_tx.take();
+        let _ = self.stop_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_millis(250), self.worker).await;
+
         if clear_presence {
-            let _ = self.engine.clear_my_presence().await;
+            let _ =
+                tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.clear_my_presence()).await;
         }
-        let _ = self.engine.shutdown().await;
+        let _ = tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.shutdown()).await;
     }
 }
 
@@ -443,13 +470,13 @@ impl LobbyBridgeHost {
             active_engine: None,
         };
 
-        host.restore_saved_session().await;
+        host.restore_saved_session();
         tokio::spawn(host.run());
 
         Ok((LobbyBridgeHandle { tx: self_tx }, out_rx))
     }
 
-    async fn restore_saved_session(&mut self) {
+    fn restore_saved_session(&mut self) {
         let has_saved = match self.token_store.load() {
             Ok(Some(_)) => true,
             Ok(None) => false,
@@ -461,28 +488,15 @@ impl LobbyBridgeHost {
         if !has_saved {
             return;
         }
+        // Start LobbyEngine immediately without blocking window startup on network HTTP;
+        // LobbyEngine refreshes in the background and emits AuthenticationFailed if revoked.
         let redirect = format!("http://127.0.0.1:{}/callback", self.config.callback_port);
         let oidc = self.config.oidc_config(redirect);
         let auth = Arc::new(Authenticator::new(
             oidc,
             Arc::clone(&self.token_store) as Arc<dyn TokenStore>,
         ));
-        match auth.valid_tokens().await {
-            Ok(_) => {
-                self.start_engine_with_auth(auth);
-            }
-            Err(AuthError::LoginRequired) => {
-                self.state.auth = AuthView {
-                    status: AuthStatus::LoggedOut,
-                    error: None,
-                };
-            }
-            Err(e) => {
-                // Keep session logged in on transient network outage at boot; LobbyEngine will retry.
-                tracing::info!(error = %e, "transient token refresh failure at startup; starting engine with retry");
-                self.start_engine_with_auth(auth);
-            }
-        }
+        self.start_engine_with_auth(auth);
     }
 
     fn start_engine_with_auth(&mut self, authenticator: Arc<Authenticator>) {
@@ -538,10 +552,64 @@ impl LobbyBridgeHost {
             }
         });
 
+        // Single FIFO command worker per engine generation prevents SelectRoom / MarkRead reordering.
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<QueuedRpc>();
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let worker_engine = Arc::clone(&engine);
+        let worker_actor_tx = self.self_tx.clone();
+        let worker_out_tx = self.out_tx.clone();
+        let worker = tokio::spawn(async move {
+            let cancel_reply = |out: &mpsc::UnboundedSender<HostPush>, req_id: Option<String>| {
+                if let Some(request_id) = req_id {
+                    let _ = out.send(HostPush::CommandResult {
+                        request_id,
+                        ok: false,
+                        error: None,
+                    });
+                }
+            };
+
+            while let Some(item) = cmd_rx.recv().await {
+                if *stop_rx.borrow() {
+                    cancel_reply(&worker_out_tx, item.request_id);
+                    continue;
+                }
+                let fut = execute_engine_command(
+                    &worker_engine,
+                    generation,
+                    &worker_actor_tx,
+                    item.command,
+                );
+                tokio::select! {
+                    biased;
+                    _ = stop_rx.changed() => {
+                        cancel_reply(&worker_out_tx, item.request_id);
+                    }
+                    result = fut => {
+                        if *stop_rx.borrow() {
+                            cancel_reply(&worker_out_tx, item.request_id);
+                        } else if let Err(mpsc::error::SendError(ActorMsg::RpcDone {
+                            request_id,
+                            ..
+                        })) = worker_actor_tx.send(ActorMsg::RpcDone {
+                            generation,
+                            request_id: item.request_id,
+                            result,
+                        }) {
+                            cancel_reply(&worker_out_tx, request_id);
+                        }
+                    }
+                }
+            }
+        });
+
         self.active_engine = Some(ActiveEngine {
             generation,
             authenticator,
             engine,
+            cmd_tx: Some(cmd_tx),
+            stop_tx,
+            worker,
             watchers: vec![snap_task.abort_handle(), ev_task.abort_handle()],
         });
 
@@ -626,6 +694,16 @@ impl LobbyBridgeHost {
         }
     }
 
+    fn reply_silent_cancel(&self, request_id: Option<String>) {
+        if let Some(request_id) = request_id {
+            let _ = self.out_tx.send(HostPush::CommandResult {
+                request_id,
+                ok: false,
+                error: None,
+            });
+        }
+    }
+
     async fn run(mut self) {
         while let Some(msg) = self.rx.recv().await {
             match msg {
@@ -634,7 +712,11 @@ impl LobbyBridgeHost {
                     tracing::warn!(target: "lobby_ipc", "{error}");
                     self.push_event(LobbyEvent::Error { message: error });
                 }
-                ActorMsg::LoginFinished { attempt_id, result } => {
+                ActorMsg::LoginFinished {
+                    attempt_id,
+                    oidc,
+                    result,
+                } => {
                     if self
                         .active_login
                         .as_ref()
@@ -644,9 +726,22 @@ impl LobbyBridgeHost {
                     }
                     self.active_login = None;
                     match result {
-                        Ok(auth) => {
-                            self.start_engine_with_auth(auth);
-                        }
+                        Ok(tokens) => match self.token_store.save(&tokens) {
+                            Ok(()) => {
+                                let persistent_auth = Arc::new(Authenticator::new(
+                                    oidc,
+                                    Arc::clone(&self.token_store) as Arc<dyn TokenStore>,
+                                ));
+                                self.start_engine_with_auth(persistent_auth);
+                            }
+                            Err(e) => {
+                                self.state.auth = AuthView {
+                                    status: AuthStatus::LoggedOut,
+                                    error: Some(e.to_string()),
+                                };
+                                self.push_state();
+                            }
+                        },
                         Err(e) => {
                             self.state.auth = AuthView {
                                 status: AuthStatus::LoggedOut,
@@ -677,7 +772,37 @@ impl LobbyBridgeHost {
                     {
                         continue;
                     }
-                    self.on_engine_event(generation, event).await;
+                    self.on_engine_event(generation, event);
+                }
+                ActorMsg::AuthCheckFinished {
+                    generation,
+                    message,
+                    login_required,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_none_or(|e| e.generation != generation)
+                    {
+                        continue;
+                    }
+                    if login_required {
+                        if let Some(active) = self.active_engine.take() {
+                            active.stop(false).await;
+                        }
+                        let _ = self.token_store.clear();
+                        self.state.auth = AuthView {
+                            status: AuthStatus::LoggedOut,
+                            error: Some(message),
+                        };
+                        self.state.snapshot = LobbySnapshot::default();
+                        self.state.active_room_detail = None;
+                        self.state.org_details.clear();
+                        self.state.room_progress.clear();
+                        self.push_state();
+                    } else {
+                        self.push_event(LobbyEvent::AuthenticationFailed { message });
+                    }
                 }
                 ActorMsg::RoomDetailFetched {
                     generation,
@@ -713,8 +838,20 @@ impl LobbyBridgeHost {
                         self.push_state();
                     }
                 }
-                ActorMsg::RpcDone { request_id, result } => {
-                    self.reply(request_id, result);
+                ActorMsg::RpcDone {
+                    generation,
+                    request_id,
+                    result,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_some_and(|e| e.generation == generation)
+                    {
+                        self.reply(request_id, result);
+                    } else {
+                        self.reply_silent_cancel(request_id);
+                    }
                 }
                 ActorMsg::Shutdown(done) => {
                     if let Some(login) = self.active_login.take() {
@@ -730,7 +867,7 @@ impl LobbyBridgeHost {
         }
     }
 
-    async fn on_engine_event(&mut self, generation: u64, event: LobbyEvent) {
+    fn on_engine_event(&mut self, generation: u64, event: LobbyEvent) {
         match &event {
             LobbyEvent::RoomRevoked { room_id } => {
                 if self
@@ -746,30 +883,27 @@ impl LobbyBridgeHost {
                 self.push_event(event);
             }
             LobbyEvent::AuthenticationFailed { message } => {
-                let login_required = match &self.active_engine {
-                    Some(active) if active.generation == generation => matches!(
-                        active.authenticator.valid_tokens().await,
-                        Err(AuthError::LoginRequired)
-                    ),
-                    _ => false,
+                let Some(active) = &self.active_engine else {
+                    return;
                 };
-                if login_required {
-                    let msg = message.clone();
-                    if let Some(active) = self.active_engine.take() {
-                        active.stop(false).await;
-                    }
-                    self.state.auth = AuthView {
-                        status: AuthStatus::LoggedOut,
-                        error: Some(msg),
-                    };
-                    self.state.snapshot = LobbySnapshot::default();
-                    self.state.active_room_detail = None;
-                    self.state.org_details.clear();
-                    self.state.room_progress.clear();
-                    self.push_state();
-                } else {
-                    self.push_event(event);
+                if active.generation != generation {
+                    return;
                 }
+                let authenticator = Arc::clone(&active.authenticator);
+                let timeout_dur = self.config.connect_timeout;
+                let tx = self.self_tx.clone();
+                let msg = message.clone();
+                tokio::spawn(async move {
+                    let login_required = matches!(
+                        tokio::time::timeout(timeout_dur, authenticator.valid_tokens()).await,
+                        Ok(Err(AuthError::LoginRequired))
+                    );
+                    let _ = tx.send(ActorMsg::AuthCheckFinished {
+                        generation,
+                        message: msg,
+                        login_required,
+                    });
+                });
             }
             LobbyEvent::MessageReceived { room_id, message } => {
                 let entry = self.state.room_progress.entry(room_id.clone()).or_default();
@@ -852,16 +986,19 @@ impl LobbyBridgeHost {
                     self.reply(req_id, Err("not logged in".into()));
                     return;
                 };
-                let engine = Arc::clone(&active.engine);
-                let generation = active.generation;
-                let tx = self.self_tx.clone();
-                tokio::spawn(async move {
-                    let result = execute_engine_command(&engine, generation, &tx, cmd).await;
-                    let _ = tx.send(ActorMsg::RpcDone {
-                        request_id: req_id,
-                        result,
-                    });
-                });
+                let Some(cmd_tx) = &active.cmd_tx else {
+                    self.reply_silent_cancel(req_id);
+                    return;
+                };
+                if cmd_tx
+                    .send(QueuedRpc {
+                        request_id: req_id.clone(),
+                        command: cmd,
+                    })
+                    .is_err()
+                {
+                    self.reply_silent_cancel(req_id);
+                }
             }
         }
     }
@@ -888,10 +1025,10 @@ impl LobbyBridgeHost {
             })?;
 
         let oidc = self.config.oidc_config(loopback.redirect_uri());
-        let auth = Arc::new(Authenticator::new(
-            oidc,
-            Arc::clone(&self.token_store) as Arc<dyn TokenStore>,
-        ));
+        // Use an ephemeral in-memory store inside the login task so CancelLogin / Logout
+        // can never race with an asynchronous write to disk `tokens.json`.
+        let temp_store: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::new());
+        let auth = Authenticator::new(oidc.clone(), temp_store);
         let flow = auth.begin_login();
         let authorize_url = flow.authorize_url().map_err(|e| e.to_string())?;
 
@@ -914,18 +1051,14 @@ impl LobbyBridgeHost {
         let task = tokio::spawn(async move {
             let outcome = tokio::select! {
                 _ = cancel_rx => return,
-                cb = loopback.wait(timeout) => {
-                    match cb {
-                        Ok(callback_url) => auth
-                            .complete_login(&flow, &callback_url)
-                            .await
-                            .map(|_| auth),
-                        Err(e) => Err(e),
-                    }
-                }
+                res = async {
+                    let callback_url = loopback.wait(timeout).await?;
+                    auth.complete_login(&flow, &callback_url).await
+                } => res,
             };
             let _ = tx.send(ActorMsg::LoginFinished {
                 attempt_id,
+                oidc,
                 result: outcome,
             });
         });
@@ -1118,11 +1251,22 @@ async fn execute_engine_command(
             }
             Ok(())
         }
-        UiCommand::MarkRead { seq } => engine
-            .mark_active_room_read(seq)
-            .await
-            .map(|_| ())
-            .map_err(map_err),
+        UiCommand::MarkRead { room_id, seq } => {
+            if engine
+                .snapshot()
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.room_id == room_id)
+            {
+                engine
+                    .mark_active_room_read(seq)
+                    .await
+                    .map(|_| ())
+                    .map_err(map_err)
+            } else {
+                Ok(())
+            }
+        }
         UiCommand::SendMessage {
             room_id,
             body,
