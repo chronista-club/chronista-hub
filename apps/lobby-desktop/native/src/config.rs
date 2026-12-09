@@ -1,0 +1,266 @@
+//! Configuration and persisted UI preferences for the native desktop Lobby shell.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use chronista_hub_lobby_core::auth::{DEFAULT_AUDIENCE, DEFAULT_ISSUER, OidcConfig};
+use chronista_hub_lobby_core::{ReconnectPolicy, TrustAnchors};
+use serde::{Deserialize, Serialize};
+
+pub const DEFAULT_UNISON_ENDPOINT: &str = "hub.chronista.club:12879";
+pub const DEFAULT_PUBLIC_WEB_URL: &str = "https://hub.chronista.club";
+/// Public native OIDC client ID registered with Creo ID (no client secret; PKCE S256).
+pub const DEFAULT_OIDC_CLIENT_ID: &str = "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm";
+/// Registered loopback port for native PKCE callback (`http://127.0.0.1:32800/callback`).
+pub const DEFAULT_CALLBACK_PORT: u16 = 32800;
+pub const DEFAULT_THEME: &str = "oldschool-dark";
+
+pub const ALLOWED_THEMES: &[&str] = &[
+    "oldschool-dark",
+    "oldschool-light",
+    "mint-dark",
+    "sora-dark",
+    "contrast-dark",
+];
+
+pub fn normalize_theme(theme: &str) -> &'static str {
+    ALLOWED_THEMES
+        .iter()
+        .copied()
+        .find(|allowed| *allowed == theme)
+        .unwrap_or(DEFAULT_THEME)
+}
+
+pub fn is_loopback_endpoint(endpoint: &str) -> bool {
+    let trimmed = endpoint.trim();
+    if trimmed.starts_with("[::1]:") || trimmed == "[::1]" {
+        return true;
+    }
+    let host = trimmed.rsplit_once(':').map(|(h, _)| h).unwrap_or(trimmed);
+    matches!(host, "127.0.0.1" | "localhost")
+}
+
+#[derive(Clone)]
+pub struct DesktopConfig {
+    pub unison_endpoint: String,
+    pub public_web_url: String,
+    pub oidc_issuer: String,
+    pub oidc_audience: String,
+    pub oidc_client_id: String,
+    pub callback_port: u16,
+    pub data_dir: PathBuf,
+    pub trust_anchors: TrustAnchors,
+    pub login_timeout: Duration,
+    pub connect_timeout: Duration,
+    pub reconnect: ReconnectPolicy,
+}
+
+impl Default for DesktopConfig {
+    fn default() -> Self {
+        let base_dir = dirs::data_local_dir().unwrap_or_else(std::env::temp_dir);
+        Self {
+            unison_endpoint: DEFAULT_UNISON_ENDPOINT.to_string(),
+            public_web_url: DEFAULT_PUBLIC_WEB_URL.to_string(),
+            oidc_issuer: DEFAULT_ISSUER.to_string(),
+            oidc_audience: DEFAULT_AUDIENCE.to_string(),
+            oidc_client_id: DEFAULT_OIDC_CLIENT_ID.to_string(),
+            callback_port: DEFAULT_CALLBACK_PORT,
+            data_dir: base_dir.join("chronista-lobby"),
+            trust_anchors: TrustAnchors::System,
+            login_timeout: Duration::from_secs(300),
+            connect_timeout: Duration::from_secs(15),
+            reconnect: ReconnectPolicy::default(),
+        }
+    }
+}
+
+impl DesktopConfig {
+    pub fn from_env() -> anyhow::Result<Self> {
+        let vars: HashMap<String, String> = std::env::vars().collect();
+        Self::from_map(&vars)
+    }
+
+    pub fn from_map(vars: &HashMap<String, String>) -> anyhow::Result<Self> {
+        let mut cfg = Self::default();
+        let non_empty = |key: &str| {
+            vars.get(key)
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+
+        if let Some(ep) = non_empty("CHRONISTA_HUB_UNISON_ENDPOINT") {
+            cfg.unison_endpoint = ep;
+        }
+        if let Some(url) = non_empty("CHRONISTA_HUB_PUBLIC_URL") {
+            cfg.public_web_url = url.trim_end_matches('/').to_string();
+        }
+        if let Some(iss) = non_empty("CREO_ID_ISSUER") {
+            cfg.oidc_issuer = iss;
+        }
+        if let Some(aud) = non_empty("CREO_ID_AUDIENCE") {
+            cfg.oidc_audience = aud;
+        }
+        if let Some(cid) = non_empty("CHRONISTA_HUB_CLIENT_ID") {
+            cfg.oidc_client_id = cid;
+        }
+        if let Some(port_raw) = non_empty("CHRONISTA_HUB_CALLBACK_PORT") {
+            cfg.callback_port = port_raw.parse::<u16>().map_err(|e| {
+                anyhow::anyhow!("invalid CHRONISTA_HUB_CALLBACK_PORT '{port_raw}': {e}")
+            })?;
+        }
+        if let Some(dir) = non_empty("CHRONISTA_LOBBY_DATA_DIR") {
+            cfg.data_dir = PathBuf::from(dir);
+        }
+        if non_empty("CHRONISTA_HUB_INSECURE_LOCAL_TLS")
+            .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+        {
+            anyhow::ensure!(
+                is_loopback_endpoint(&cfg.unison_endpoint),
+                "CHRONISTA_HUB_INSECURE_LOCAL_TLS is only permitted for loopback endpoints (got '{}')",
+                cfg.unison_endpoint
+            );
+            cfg.trust_anchors = TrustAnchors::SkipVerification;
+        }
+        Ok(cfg)
+    }
+
+    pub fn with_trust(mut self, trust: TrustAnchors) -> Self {
+        self.trust_anchors = trust;
+        self
+    }
+
+    pub fn tokens_path(&self) -> PathBuf {
+        self.data_dir.join("tokens.json")
+    }
+
+    pub fn cursors_path(&self) -> PathBuf {
+        self.data_dir.join("cursors.json")
+    }
+
+    pub fn ui_prefs_path(&self) -> PathBuf {
+        self.data_dir.join("ui-prefs.json")
+    }
+
+    pub fn oidc_config(&self, redirect_uri: impl Into<String>) -> OidcConfig {
+        let mut oidc = OidcConfig::new(self.oidc_client_id.clone(), redirect_uri);
+        oidc.issuer = self.oidc_issuer.clone();
+        oidc.audience = self.oidc_audience.clone();
+        oidc
+    }
+
+    pub fn settings_url(&self) -> String {
+        format!("{}/settings", self.public_web_url.trim_end_matches('/'))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UiPrefs {
+    pub theme: String,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        Self {
+            theme: DEFAULT_THEME.to_string(),
+        }
+    }
+}
+
+impl UiPrefs {
+    pub fn load(path: &Path) -> Self {
+        let Ok(bytes) = std::fs::read(path) else {
+            return Self::default();
+        };
+        let Ok(parsed) = serde_json::from_slice::<UiPrefs>(&bytes) else {
+            return Self::default();
+        };
+        Self {
+            theme: normalize_theme(&parsed.theme).to_string(),
+        }
+    }
+
+    pub fn save(&self, path: &Path) -> anyhow::Result<()> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let normalized = Self {
+            theme: normalize_theme(&self.theme).to_string(),
+        };
+        let bytes = serde_json::to_vec_pretty(&normalized)?;
+        let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
+        std::fs::write(&tmp, bytes)?;
+        std::fs::rename(&tmp, path)?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn defaults_match_production_hub_and_auth0_loopback() {
+        let cfg = DesktopConfig::default();
+        assert_eq!(cfg.unison_endpoint, "hub.chronista.club:12879");
+        assert_eq!(cfg.public_web_url, "https://hub.chronista.club");
+        assert_eq!(cfg.oidc_issuer, DEFAULT_ISSUER);
+        assert_eq!(cfg.oidc_audience, DEFAULT_AUDIENCE);
+        assert_eq!(cfg.oidc_client_id, "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm");
+        assert_eq!(cfg.callback_port, 32800);
+        assert_eq!(cfg.settings_url(), "https://hub.chronista.club/settings");
+    }
+
+    #[test]
+    fn env_overrides_and_insecure_tls_fail_closed_for_remote_hosts() {
+        let mut map = HashMap::new();
+        map.insert(
+            "CHRONISTA_HUB_UNISON_ENDPOINT".into(),
+            "hub.chronista.club:12879".into(),
+        );
+        map.insert("CHRONISTA_HUB_INSECURE_LOCAL_TLS".into(), "true".into());
+        assert!(
+            DesktopConfig::from_map(&map).is_err(),
+            "SkipVerification must never activate for non-loopback endpoints"
+        );
+
+        map.insert(
+            "CHRONISTA_HUB_UNISON_ENDPOINT".into(),
+            "127.0.0.1:12879".into(),
+        );
+        map.insert("CHRONISTA_HUB_CALLBACK_PORT".into(), "0".into());
+        let cfg = DesktopConfig::from_map(&map).unwrap();
+        assert_eq!(cfg.callback_port, 0);
+        assert_eq!(cfg.unison_endpoint, "127.0.0.1:12879");
+    }
+
+    #[test]
+    fn ui_prefs_normalizes_and_roundtrips_atomically() {
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-lobby-prefs-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let path = dir.join("ui-prefs.json");
+        assert_eq!(UiPrefs::load(&path).theme, "oldschool-dark");
+
+        UiPrefs {
+            theme: "sora-dark".into(),
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(UiPrefs::load(&path).theme, "sora-dark");
+
+        UiPrefs {
+            theme: "unknown-theme".into(),
+        }
+        .save(&path)
+        .unwrap();
+        assert_eq!(UiPrefs::load(&path).theme, "oldschool-dark");
+
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

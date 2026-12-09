@@ -1,0 +1,83 @@
+# 03. Unison ロビー
+
+> **Status**: Active
+> **Related**: [spec 01](./01-presence-and-audience.md)、[spec 02](./02-rooms-and-mailbox.md)
+> **How**: [design 04](../design/04-unison-lobby-core.md) / [design 05](../design/05-lobby-desktop.md)、使い方は [guide 03](../guide/03-lobby-core.md) / [guide 04](../guide/04-lobby-desktop.md)
+
+## Abstract
+
+ロビーアプリ（デスクトップおよび iOS / visionOS）の Hub 通信を Unison（QUIC）1 本にまとめる。
+HTTP を使うのは Creo ID の OAuth2 + PKCE によるトークン取得と更新だけ。
+Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネルの管理 RPC を HTTP
+`/v1/orgs/*`・`/v1/rooms/*` と同じ契約にする。その上に全 OS 共通の状態エンジン
+`crates/chronista-hub-lobby-core` を置く。
+
+## Motivation
+
+- 常時接続のアプリが HTTP / SSE / Unison を併用すると、再接続・認証・順序の扱いが経路ごとに分かれる。
+- 新規利用者がブラウザへ行かずに初回 `@handle` を取り、Organization 作成まで進めるようにする。
+- スリープ復帰や回線切替のあとも、自分の扉（在席）と未読がずれないようにする。
+
+## Scope
+
+- 対象: Unison `account` チャネル（本人プロフィール・呼び名・初回 handle）、`rooms` の Organization 7 RPC・
+  Room 管理 7 RPC、Rust SDK の型付き API、`chronista-hub-lobby-core`（PKCE 認証・既読カーソル・`LobbyEngine`）、
+  デスクトップ GUI 本体（`apps/lobby-desktop` — SolidJS 2 + Creo UI 埋め込みバンドル `<LobbySurface />` と macOS / Windows ネイティブシェル `chronista-lobby`）。
+- 対象外: SwiftUI アプリ本体（`apps/lobby-apple`）、Remote MCP `/mcp`、
+  handle の改名（30 日クールダウン・100 日取り置きは Web `/settings` に委ねる）。DB migration は追加しない。
+
+## Requirements
+
+### Unison protocol 0.10.0
+
+- `account` / `rooms` の全 RPC は認証済み user principal を要求する。未認証・App principal には `{ error }` を返す。
+- `account.GetMe` は HTTP `GET /v1/me` と同じ `MeProfile`
+  （`usrId` / `handle` / `displayName` / `canonicalPath` / `creoSub` / `handleChangedAt` / `reservedHandle`）を返す。
+- `account.UpdateDisplayName` は `display_name`（string か null）を必須とし、trim 後の空文字を「呼び名なし」、
+  80 Unicode scalar values 超を拒否する。HTTP `PATCH /v1/me` と同じ検証を通る。
+- `account.ClaimInitialHandle` は handle を持たない本人だけが成功する。同じ handle の再送は変更なしで成功
+  （再送に冪等）。別の handle は改名せず `handle already set; use /settings to rename` を返す。
+- `rooms` の既存 5 RPC（`ListRooms` / `SendMessage` / `ListMessages` / `DeleteMessage` / `SubscribeRoom`）は互換を保つ。
+- 追加 RPC は HTTP と同じ認可・入力検証・トランザクションを共有し、membership を変える操作
+  （Org 作成・招待承認・退出/除名・Room 作成・World 追加/除外）は membership 世代を進めて購読を再評価させる。
+  - Organization: `CreateOrg` / `ListOrgs` / `GetOrg` / `InviteOrgMember` / `AcceptOrgInvite` /
+    `CancelOrgInvite` / `RemoveOrgMember`。`GetOrg` は所属者だけ、招待一覧は owner / admin だけに返し member には空。
+  - Room: `CreateRoom` / `GetRoom` / `InviteRoomMember` / `AcceptRoomInvite` / `CancelRoomInvite` /
+    `RemoveRoomMember` / `AddWorld` / `RemoveWorld`。`GetRoom` は直接/Org の active member に加え、
+    その接続で検証済みかつ在籍中の World にも許す。
+- 未知のフィールド・未知のメソッドは拒否する。
+
+### lobby-core
+
+- **認証**: Creo ID（既定 issuer `https://id.creo-memories.in/`、audience `https://hub.chronista.club`、
+  scope `openid profile email offline_access`）に対し S256 の PKCE を使う。callback は redirect_uri と
+  scheme・host・port・path が一致し、`state` が一致したときだけ受け付ける。デスクトップは `127.0.0.1` の単発
+  loopback、Apple は custom scheme URL をそのまま渡す。期限の手前（既定 60 秒）で refresh し、IdP が拒否したら
+  保存トークンを消してログインからやり直す。ファイル保存は Unix で 0600、一時ファイル + rename で置き換える。
+- **既読カーソル**: `(usr_id, room_id)` ごとの `last_read_seq` は後退しない。Room の権限を失ったら消す。
+- **接続**: 切断を検知したら jitter 付き指数バックオフで再接続する。状態は
+  `Disconnected` / `Connecting` / `Connected` / `Reconnecting { attempt }`。一時停止（`suspend`）と即時再開
+  （`resume`）、停止（`shutdown`）を持つ。
+- **自己気配（扉）**: 利用者が望む状態（公開範囲 `private` / `shared` / `public` とサマリ）を保持し、接続中は即 Upsert、
+  再接続のたびに再送する。明示的に閉じた（Leave）あとは、再接続しても再点灯しない。未接続中に閉じた場合は、
+  再接続時に Leave を送って猶予中のカードも消す。
+- **気配ロスター**: Presence 購読の snapshot / upserted / removed を `humans` / `worlds` / `fields` の 3 セクションに分け、
+  更新で並びが揺れない順で保持する。再接続時は新しい snapshot で入れ替え、古いカードを残さない。
+- **Room 郵便受け**: アクティブ Room は保存済みカーソルを `after_seq` にして購読を開き、snapshot と後続の
+  catch-up / `message` / `message_deleted` を seq 昇順・重複なしで統合する。削除は同じ seq の tombstone で置き換える。
+  再接続時も同じカーソルで開き直し、切断中の投稿を欠落・重複なく回収する。
+- **失効**: `revoked`（購読中または再接続時の再購読で権限を失ったと分かったとき）を受けたら、同じ段で購読を閉じ、
+  メッセージキャッシュと当該 Room のカーソルを消し、Room 一覧を再同期して `RoomRevoked` を通知する。
+- **UI 境界**: 公開データ型は `Clone + Debug + PartialEq + Eq + Serialize + Deserialize` の値型。最新状態は
+  `watch::Receiver<LobbySnapshot>`、通知は `broadcast::Receiver<LobbyEvent>` で渡す。
+
+## Verification
+
+- Quint `formal/quint/lobby.qnt`: 扉の復元と Leave 後の非点灯、既読カーソルの単調性と再接続後の厳密な回収、
+  revoked での即時パージを、規則を 1 つずつ外した比較モードの反例とともに検査する（`formal/quint/README.md`）。
+- Rust: `crates/chronista-hub-server/tests/unison_lobby.rs`（0.10.0 の RPC 契約）、
+  `crates/chronista-hub-sdk/tests/unison_only_sdk.rs`（HTTP を使わない一連の流れ）、
+  `crates/chronista-hub-lobby-core/tests/lobby_engine.rs`（2 つの `LobbyEngine` による E2E）、
+  `crates/chronista-hub-lobby-core/tests/auth_flow.rs`（loopback callback・code 交換・refresh）、
+  `apps/lobby-desktop/native/tests/bridge_e2e.rs`（`LobbyBridgeHost` による PKCE ログイン → Unison ロビー操作 → ログアウト E2E）。
+- UI: `apps/lobby-desktop/ui/scripts/test-dom.mjs`（`happy-dom` での `<LobbySurface />` 操作・既読進行・tombstone・`RoomRevoked` 検証）。

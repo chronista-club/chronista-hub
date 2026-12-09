@@ -81,6 +81,17 @@ const models = [
   naiveMailbox: ["inv_contiguous_sequence", "inv_exact_catchup", "inv_tombstone_redacts",
     "inv_no_revoked_delivery", "inv_cursor_never_rewinds", "inv_no_cursor_skip", "allInvariants"],
  }},
+ { file: "lobby.qnt", scenarios: 9, invariants: [
+  "inv_presence_restored_after_reconnect", "inv_read_cursor_monotonic",
+  "inv_exact_catchup_after_reconnect", "inv_revoked_room_purged", "allInvariants"
+ ], modes: {
+  lobbyCurrent: [],
+  forgetPresenceOnReconnect: ["inv_presence_restored_after_reconnect", "allInvariants"],
+  // after_seq = 0 で作り直すと readSeq の巻き戻りと重複受信の両方が起きる。
+  resetCursorOnReconnect: ["inv_read_cursor_monotonic", "inv_exact_catchup_after_reconnect", "allInvariants"],
+  skipGapOnReconnect: ["inv_exact_catchup_after_reconnect", "allInvariants"],
+  retainRevokedRoomCache: ["inv_revoked_room_purged", "allInvariants"],
+ }},
 ];
 for (const model of models) {
   const MODEL = fileURLToPath(new URL(model.file, import.meta.url));

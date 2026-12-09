@@ -1,0 +1,360 @@
+//! UI（WebView IPC / SwiftUI）へ渡す値型。すべて `Clone + Debug + PartialEq + Eq + Serialize + Deserialize`。
+
+use std::collections::BTreeMap;
+
+use chronista_hub_sdk::{
+    Audience, ClubFieldSummary, HumanSummary, Invite, Liveness, MeProfile, Organization,
+    PresenceCard, PresenceKind, PresenceSummary, Room, RoomMessage, Visibility, VpWorldSummary,
+};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "camelCase")]
+pub enum ConnectionStatus {
+    Disconnected,
+    #[default]
+    Connecting,
+    Connected,
+    Reconnecting {
+        attempt: u32,
+    },
+}
+
+/// 利用者が望む自分の在席（扉）。接続中は即 Upsert、再接続のたびに再送する。`None` は扉を閉じた状態。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DesiredPresence {
+    pub summary: HumanSummary,
+    pub visibility: Visibility,
+    /// `Visibility::Shared` のときだけ使う。
+    pub audience: Option<Audience>,
+}
+
+macro_rules! roster_entry {
+    ($name:ident, $summary:ty) => {
+        #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $name {
+            pub id: String,
+            pub owner: String,
+            pub visibility: Visibility,
+            pub audience: Option<Audience>,
+            pub liveness: Liveness,
+            pub grace_until: Option<i64>,
+            pub updated_at: i64,
+            pub summary: $summary,
+        }
+    };
+}
+
+roster_entry!(HumanEntry, HumanSummary);
+roster_entry!(WorldEntry, VpWorldSummary);
+roster_entry!(FieldEntry, ClubFieldSummary);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ActiveRoom {
+    pub room_id: String,
+    /// seq 昇順・重複なし。削除は tombstone で置き換わる。
+    pub messages: Vec<RoomMessage>,
+    pub last_seq: u64,
+    pub read_seq: u64,
+    pub subscribed: bool,
+}
+
+impl ActiveRoom {
+    pub fn unread(&self) -> u64 {
+        self.last_seq.saturating_sub(self.read_seq)
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbySnapshot {
+    pub connection: ConnectionStatus,
+    pub me: Option<MeProfile>,
+    pub orgs: Vec<Organization>,
+    pub org_invites: Vec<Invite>,
+    pub rooms: Vec<Room>,
+    pub room_invites: Vec<Invite>,
+    pub humans: Vec<HumanEntry>,
+    pub worlds: Vec<WorldEntry>,
+    pub fields: Vec<FieldEntry>,
+    pub my_presence: Option<DesiredPresence>,
+    pub active_room: Option<ActiveRoom>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum LobbyEvent {
+    Connected,
+    Reconnected,
+    Disconnected {
+        reason: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    MessageReceived {
+        room_id: String,
+        message: RoomMessage,
+    },
+    #[serde(rename_all = "camelCase")]
+    MessageDeleted {
+        room_id: String,
+        message: RoomMessage,
+    },
+    #[serde(rename_all = "camelCase")]
+    RoomRevoked {
+        room_id: String,
+    },
+    AuthenticationFailed {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+/// Presence の 3 セクション。キーは (表示名の小文字, id) で、更新で並びが揺れない。
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Roster {
+    humans: BTreeMap<String, HumanEntry>,
+    worlds: BTreeMap<String, WorldEntry>,
+    fields: BTreeMap<String, FieldEntry>,
+}
+
+fn sort_key(label: Option<&str>, id: &str) -> String {
+    format!("{}\u{0}{id}", label.unwrap_or("").to_lowercase())
+}
+
+impl Roster {
+    pub(crate) fn replace(&mut self, cards: Vec<PresenceCard>) {
+        *self = Self::default();
+        for card in cards {
+            self.upsert(card);
+        }
+    }
+
+    pub(crate) fn upsert(&mut self, card: PresenceCard) {
+        self.remove(card.kind, &card.id);
+        let PresenceCard {
+            id,
+            owner,
+            visibility,
+            audience,
+            summary,
+            liveness,
+            grace_until,
+            updated_at,
+            ..
+        } = card;
+        macro_rules! entry {
+            ($ty:ident, $s:expr) => {
+                $ty {
+                    id,
+                    owner,
+                    visibility,
+                    audience,
+                    liveness,
+                    grace_until,
+                    updated_at,
+                    summary: $s,
+                }
+            };
+        }
+        match summary {
+            PresenceSummary::Human(s) => {
+                // Human の summary には名前が無いため、id 順で固定する。
+                let key = sort_key(None, &id);
+                self.humans.insert(key, entry!(HumanEntry, s));
+            }
+            PresenceSummary::VpWorld(s) => {
+                let key = sort_key(s.name.as_deref(), &id);
+                self.worlds.insert(key, entry!(WorldEntry, s));
+            }
+            PresenceSummary::ClubField(s) => {
+                let key = sort_key(s.title.as_deref(), &id);
+                self.fields.insert(key, entry!(FieldEntry, s));
+            }
+        }
+    }
+
+    pub(crate) fn remove(&mut self, kind: PresenceKind, id: &str) {
+        match kind {
+            PresenceKind::Human => self.humans.retain(|_, e| e.id != id),
+            PresenceKind::VpWorld => self.worlds.retain(|_, e| e.id != id),
+            PresenceKind::ClubField => self.fields.retain(|_, e| e.id != id),
+        }
+    }
+
+    pub(crate) fn humans(&self) -> Vec<HumanEntry> {
+        self.humans.values().cloned().collect()
+    }
+    pub(crate) fn worlds(&self) -> Vec<WorldEntry> {
+        self.worlds.values().cloned().collect()
+    }
+    pub(crate) fn fields(&self) -> Vec<FieldEntry> {
+        self.fields.values().cloned().collect()
+    }
+}
+
+/// アクティブ Room の受信バッファ。seq をキーにして重複を落とし、同じ seq は新しい内容（tombstone）で置き換える。
+#[derive(Debug, Clone)]
+pub(crate) struct RoomBuffer {
+    pub(crate) room_id: String,
+    pub(crate) messages: BTreeMap<u64, RoomMessage>,
+    pub(crate) last_seq: u64,
+    pub(crate) read_seq: u64,
+    pub(crate) subscribed: bool,
+}
+
+impl RoomBuffer {
+    pub(crate) fn new(room_id: String, read_seq: u64) -> Self {
+        Self {
+            room_id,
+            messages: BTreeMap::new(),
+            last_seq: read_seq,
+            read_seq,
+            subscribed: false,
+        }
+    }
+
+    pub(crate) fn merge(&mut self, message: RoomMessage) {
+        self.last_seq = self.last_seq.max(message.seq);
+        self.messages.insert(message.seq, message);
+    }
+
+    pub(crate) fn observe_last_seq(&mut self, last_seq: u64) {
+        self.last_seq = self.last_seq.max(last_seq);
+    }
+
+    pub(crate) fn view(&self) -> ActiveRoom {
+        ActiveRoom {
+            room_id: self.room_id.clone(),
+            messages: self.messages.values().cloned().collect(),
+            last_seq: self.last_seq,
+            read_seq: self.read_seq,
+            subscribed: self.subscribed,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use chronista_hub_sdk::SenderKind;
+
+    fn card(kind: PresenceKind, id: &str, summary: PresenceSummary) -> PresenceCard {
+        PresenceCard {
+            kind,
+            id: id.into(),
+            owner: "usr_o".into(),
+            visibility: Visibility::Public,
+            audience: None,
+            summary,
+            liveness: Liveness::Connected,
+            grace_until: None,
+            updated_at: 1,
+        }
+    }
+
+    fn world(id: &str, name: &str) -> PresenceCard {
+        card(
+            PresenceKind::VpWorld,
+            id,
+            PresenceSummary::VpWorld(VpWorldSummary {
+                name: Some(name.into()),
+                ..Default::default()
+            }),
+        )
+    }
+
+    fn human(id: &str, status: &str) -> PresenceCard {
+        card(
+            PresenceKind::Human,
+            id,
+            PresenceSummary::Human(HumanSummary {
+                status_text: Some(status.into()),
+                app: None,
+            }),
+        )
+    }
+
+    #[test]
+    fn roster_classifies_sorts_stably_and_replaces_without_ghosts() {
+        let mut roster = Roster::default();
+        roster.replace(vec![
+            world("nd_b", "beta"),
+            human("usr_2", "zzz"),
+            world("nd_a", "Alpha"),
+            human("usr_1", "aaa"),
+            card(
+                PresenceKind::ClubField,
+                "cf_1",
+                PresenceSummary::ClubField(ClubFieldSummary {
+                    title: Some("Stage".into()),
+                    ..Default::default()
+                }),
+            ),
+        ]);
+        let ids = |v: Vec<String>| v;
+        assert_eq!(
+            ids(roster.worlds().into_iter().map(|w| w.id).collect()),
+            vec!["nd_a", "nd_b"]
+        );
+        assert_eq!(
+            ids(roster.humans().into_iter().map(|h| h.id).collect()),
+            vec!["usr_1", "usr_2"],
+            "humans are ordered by id, independent of status text"
+        );
+        assert_eq!(roster.fields().len(), 1);
+        roster.upsert(human("usr_1", "changed status"));
+        assert_eq!(roster.humans()[0].id, "usr_1", "update keeps position");
+        assert_eq!(roster.humans().len(), 2);
+        roster.upsert(world("nd_a", "zeta"));
+        assert_eq!(
+            ids(roster.worlds().into_iter().map(|w| w.id).collect()),
+            vec!["nd_b", "nd_a"],
+            "renaming re-sorts without duplicating"
+        );
+        roster.remove(PresenceKind::VpWorld, "nd_b");
+        assert_eq!(roster.worlds().len(), 1);
+        roster.replace(vec![human("usr_3", "x")]);
+        assert!(roster.worlds().is_empty() && roster.fields().is_empty());
+        assert_eq!(roster.humans()[0].id, "usr_3");
+    }
+
+    fn msg(seq: u64, body: Option<&str>) -> RoomMessage {
+        RoomMessage {
+            msg_id: format!("msg_{seq}"),
+            room_id: "rm_1".into(),
+            seq,
+            sender_kind: SenderKind::Human,
+            sender_id: "usr_1".into(),
+            body: body.map(str::to_string),
+            target: None,
+            deleted: body.is_none(),
+            created_at: "t".into(),
+            deleted_at: body.is_none().then(|| "t2".into()),
+        }
+    }
+
+    #[test]
+    fn buffer_is_ascending_unique_and_tombstones_replace() {
+        let mut b = RoomBuffer::new("rm_1".into(), 2);
+        for m in [msg(5, Some("e")), msg(3, Some("c")), msg(4, Some("d"))] {
+            b.merge(m);
+        }
+        b.merge(msg(4, Some("d")));
+        b.merge(msg(4, None));
+        let view = b.view();
+        assert_eq!(
+            view.messages.iter().map(|m| m.seq).collect::<Vec<_>>(),
+            vec![3, 4, 5]
+        );
+        assert!(view.messages[1].deleted && view.messages[1].body.is_none());
+        assert_eq!(view.last_seq, 5);
+        assert_eq!(view.unread(), 3);
+        b.observe_last_seq(9);
+        b.observe_last_seq(1);
+        assert_eq!(b.view().last_seq, 9);
+    }
+}

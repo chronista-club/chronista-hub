@@ -1,0 +1,1218 @@
+//! Unison（QUIC）1 本で Hub と話すロビーの状態エンジン。
+//!
+//! actor 1 つが接続・購読・自己気配・アクティブ Room を持ち、UI には
+//! `watch::Receiver<LobbySnapshot>`（最新状態）と `broadcast::Receiver<LobbyEvent>`（通知）を渡す。
+//! 管理系 RPC（Org / Room / World）は接続中のセッションを呼び出し側のタスクで直接使い、終わったら一覧を再同期する。
+//! Quint `formal/quint/lobby.qnt` の `run_connection`（再接続ごとの自己気配再送と after_seq 再購読）と
+//! `RoomRevoked` の即時パージに対応する。Related: `mem_1ChrGL9eBVKgCicPsq64Lx`。
+
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use chronista_hub_sdk::{
+    Audience, HumanSummary, MeProfile, Organization, OrganizationDetail, PresenceDelta,
+    PresenceKind, PresenceUpsertRequest, Room, RoomDetail, RoomMessage, RoomStreamEvent, SdkError,
+    UnisonAccountSession, UnisonPresenceSession, UnisonPresenceSubscription,
+    UnisonRoomSubscription, UnisonRoomsSession, Visibility,
+};
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+use unison::ProtocolClient;
+use unison::network::{
+    ClientConnectionEvent, ClientConnectionEventReceiver, QuicClient, TrustAnchors,
+};
+
+use crate::auth::{AccessTokenSource, AuthError};
+use crate::cursor::{CursorStore, MemoryCursorStore};
+use crate::persist::StoreError;
+use crate::snapshot::{
+    ConnectionStatus, DesiredPresence, LobbyEvent, LobbySnapshot, RoomBuffer, Roster,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LobbyError {
+    /// 未接続（再接続待ち・一時停止中）。
+    Offline,
+    /// エンジンが停止している。
+    Closed,
+    /// Hub が要求を拒否した（`{ error }` 応答）。
+    Hub(String),
+    Transport(String),
+    Auth(AuthError),
+    Store(StoreError),
+    RoomRevoked {
+        room_id: String,
+    },
+    InvalidInput(String),
+}
+
+impl std::fmt::Display for LobbyError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Offline => f.write_str("not connected to the hub"),
+            Self::Closed => f.write_str("lobby engine is shut down"),
+            Self::Hub(m) => write!(f, "hub: {m}"),
+            Self::Transport(m) => write!(f, "transport: {m}"),
+            Self::Auth(e) => write!(f, "{e}"),
+            Self::Store(e) => write!(f, "{e}"),
+            Self::RoomRevoked { room_id } => write!(f, "access to room {room_id} was revoked"),
+            Self::InvalidInput(m) => write!(f, "invalid input: {m}"),
+        }
+    }
+}
+
+impl std::error::Error for LobbyError {}
+
+impl From<SdkError> for LobbyError {
+    fn from(e: SdkError) -> Self {
+        match e {
+            SdkError::Transport(m) => Self::Transport(m),
+            SdkError::Protocol(m) => Self::Hub(m),
+            SdkError::Http { message, .. } => Self::Hub(message),
+        }
+    }
+}
+
+impl From<StoreError> for LobbyError {
+    fn from(e: StoreError) -> Self {
+        Self::Store(e)
+    }
+}
+
+/// jitter 付き指数バックオフ。`attempt` は 1 始まり。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ReconnectPolicy {
+    pub initial: Duration,
+    pub max: Duration,
+    /// 0.0..=1.0。遅延に ±jitter の比率で乱数を掛ける。
+    pub jitter: f64,
+}
+
+impl Default for ReconnectPolicy {
+    fn default() -> Self {
+        Self {
+            initial: Duration::from_millis(500),
+            max: Duration::from_secs(30),
+            jitter: 0.2,
+        }
+    }
+}
+
+impl ReconnectPolicy {
+    pub fn delay(&self, attempt: u32) -> Duration {
+        let exp = attempt.saturating_sub(1).min(20);
+        let base = self.initial.saturating_mul(1u32 << exp).min(self.max);
+        let jitter = self.jitter.clamp(0.0, 1.0);
+        let factor = 1.0 + jitter * (rand::random::<f64>() * 2.0 - 1.0);
+        base.mul_f64(factor.max(0.0)).min(self.max)
+    }
+}
+
+/// エンドポイント・TLS の信頼点・トークン・カーソル保存先・バックオフを注入する。
+#[derive(Clone)]
+pub struct LobbyConfig {
+    /// `host:port`（例 `[::1]:4433`）。
+    pub endpoint: String,
+    pub trust: TrustAnchors,
+    pub tokens: Arc<dyn AccessTokenSource>,
+    pub cursors: Arc<dyn CursorStore>,
+    pub reconnect: ReconnectPolicy,
+    /// 1 回の接続試行（トークン取得・接続・初期同期）の上限。
+    pub connect_timeout: Duration,
+    /// 保存済み既読カーソルがあるとき、その手前に表示する既読履歴の件数（0..=200）。
+    pub history_page: usize,
+}
+
+impl LobbyConfig {
+    pub fn new(endpoint: impl Into<String>, tokens: Arc<dyn AccessTokenSource>) -> Self {
+        Self {
+            endpoint: endpoint.into(),
+            trust: TrustAnchors::System,
+            tokens,
+            cursors: Arc::new(MemoryCursorStore::new()),
+            reconnect: ReconnectPolicy::default(),
+            connect_timeout: Duration::from_secs(15),
+            history_page: 50,
+        }
+    }
+
+    pub fn with_trust(mut self, trust: TrustAnchors) -> Self {
+        self.trust = trust;
+        self
+    }
+
+    pub fn with_cursors(mut self, cursors: Arc<dyn CursorStore>) -> Self {
+        self.cursors = cursors;
+        self
+    }
+
+    pub fn with_reconnect(mut self, policy: ReconnectPolicy) -> Self {
+        self.reconnect = policy;
+        self
+    }
+
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = timeout;
+        self
+    }
+
+    pub fn with_history_page(mut self, n: usize) -> Self {
+        self.history_page = n.min(200);
+        self
+    }
+}
+
+struct Link {
+    client: ProtocolClient,
+    account: UnisonAccountSession,
+    rooms: UnisonRoomsSession,
+    presence: UnisonPresenceSession,
+}
+
+type Reply<T> = oneshot::Sender<Result<T, LobbyError>>;
+
+enum Command {
+    Refresh(Reply<()>),
+    SetMe(Box<MeProfile>, Reply<()>),
+    SetPresence(Option<DesiredPresence>, Reply<()>),
+    SelectRoom(Option<String>, Reply<()>),
+    MarkRead(u64, Reply<u64>),
+    Suspend(Reply<()>),
+    Resume(Reply<()>),
+    Shutdown(Reply<()>),
+}
+
+pub struct LobbyEngine {
+    commands: mpsc::Sender<Command>,
+    snapshot: watch::Receiver<LobbySnapshot>,
+    events: broadcast::Sender<LobbyEvent>,
+    link: Arc<RwLock<Option<Arc<Link>>>>,
+    task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl LobbyEngine {
+    /// tokio runtime の中で呼ぶ。接続は背景で始まり、`snapshot().connection` で状態が見える。
+    pub fn start(config: LobbyConfig) -> Self {
+        let (commands, rx) = mpsc::channel(64);
+        let (snapshot_tx, snapshot) = watch::channel(LobbySnapshot::default());
+        let (events, _) = broadcast::channel(256);
+        let link = Arc::new(RwLock::new(None));
+        let actor = Actor {
+            cfg: config,
+            commands: rx,
+            snapshot: snapshot_tx,
+            events: events.clone(),
+            link_slot: Arc::clone(&link),
+            link: None,
+            conn_events: None,
+            presence_sub: None,
+            room_sub: None,
+            state: State::default(),
+            phase: Phase::Waiting {
+                at: Instant::now(),
+                attempt: 0,
+            },
+            ever_connected: false,
+        };
+        let task = tokio::spawn(actor.run());
+        Self {
+            commands,
+            snapshot,
+            events,
+            link,
+            task: Mutex::new(Some(task)),
+        }
+    }
+
+    pub fn snapshot(&self) -> LobbySnapshot {
+        self.snapshot.borrow().clone()
+    }
+
+    pub fn subscribe(&self) -> watch::Receiver<LobbySnapshot> {
+        self.snapshot.clone()
+    }
+
+    pub fn events(&self) -> broadcast::Receiver<LobbyEvent> {
+        self.events.subscribe()
+    }
+
+    async fn request<T>(&self, make: impl FnOnce(Reply<T>) -> Command) -> Result<T, LobbyError> {
+        let (tx, rx) = oneshot::channel();
+        self.commands
+            .send(make(tx))
+            .await
+            .map_err(|_| LobbyError::Closed)?;
+        rx.await.map_err(|_| LobbyError::Closed)?
+    }
+
+    fn link(&self) -> Result<Arc<Link>, LobbyError> {
+        self.link
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+            .ok_or(LobbyError::Offline)
+    }
+
+    /// Org / Room 一覧と自分のプロフィールを Hub から取り直す（招待の着信確認など）。
+    pub async fn refresh(&self) -> Result<(), LobbyError> {
+        self.request(Command::Refresh).await
+    }
+
+    async fn after_admin<T>(&self, value: T) -> Result<T, LobbyError> {
+        self.refresh().await?;
+        Ok(value)
+    }
+
+    pub async fn claim_initial_handle(&self, handle: &str) -> Result<MeProfile, LobbyError> {
+        let me = self.link()?.account.claim_initial_handle(handle).await?;
+        self.request(|r| Command::SetMe(Box::new(me.clone()), r))
+            .await?;
+        Ok(me)
+    }
+
+    pub async fn update_display_name(
+        &self,
+        display_name: Option<&str>,
+    ) -> Result<MeProfile, LobbyError> {
+        let me = self
+            .link()?
+            .account
+            .update_display_name(display_name)
+            .await?;
+        self.request(|r| Command::SetMe(Box::new(me.clone()), r))
+            .await?;
+        Ok(me)
+    }
+
+    pub async fn create_organization(
+        &self,
+        handle: &str,
+        display_name: Option<&str>,
+    ) -> Result<Organization, LobbyError> {
+        let org = self
+            .link()?
+            .rooms
+            .create_organization(handle, display_name)
+            .await?;
+        self.after_admin(org).await
+    }
+
+    pub async fn organization(&self, handle: &str) -> Result<OrganizationDetail, LobbyError> {
+        Ok(self.link()?.rooms.organization(handle).await?)
+    }
+
+    pub async fn invite_org_member(
+        &self,
+        handle: &str,
+        user: &str,
+        role: &str,
+    ) -> Result<(), LobbyError> {
+        self.link()?
+            .rooms
+            .invite_organization_member(handle, user, role)
+            .await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn accept_org_invite(&self, handle: &str) -> Result<(), LobbyError> {
+        self.link()?
+            .rooms
+            .accept_organization_invite(handle)
+            .await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn cancel_org_invite(&self, handle: &str, user: &str) -> Result<(), LobbyError> {
+        self.link()?
+            .rooms
+            .cancel_organization_invite(handle, user)
+            .await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn remove_org_member(&self, handle: &str, user: &str) -> Result<(), LobbyError> {
+        self.link()?
+            .rooms
+            .remove_organization_member(handle, user)
+            .await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn create_room(&self, name: &str, org: Option<&str>) -> Result<Room, LobbyError> {
+        let room = self.link()?.rooms.create_room(name, org).await?;
+        self.after_admin(room).await
+    }
+
+    pub async fn room_detail(&self, room_id: &str) -> Result<RoomDetail, LobbyError> {
+        Ok(self.link()?.rooms.room(room_id).await?)
+    }
+
+    pub async fn invite_room_member(&self, room_id: &str, user: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.invite_room_member(room_id, user).await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn accept_room_invite(&self, room_id: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.accept_room_invite(room_id).await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn cancel_room_invite(&self, room_id: &str, user: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.cancel_room_invite(room_id, user).await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn remove_room_member(&self, room_id: &str, user: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.remove_room_member(room_id, user).await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn add_world(&self, room_id: &str, node_id: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.add_world(room_id, node_id).await?;
+        self.after_admin(()).await
+    }
+
+    pub async fn remove_world(&self, room_id: &str, node_id: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.remove_world(room_id, node_id).await?;
+        self.after_admin(()).await
+    }
+
+    /// 自分の扉を開ける。接続中なら即 Upsert し、以後は再接続のたびに自動で再送する。
+    pub async fn set_my_presence(
+        &self,
+        summary: HumanSummary,
+        visibility: Visibility,
+        audience: Option<Audience>,
+    ) -> Result<(), LobbyError> {
+        let audience = match visibility {
+            Visibility::Shared => Some(audience.ok_or_else(|| {
+                LobbyError::InvalidInput("shared presence needs an audience".into())
+            })?),
+            Visibility::Public | Visibility::Private => None,
+        };
+        let desired = DesiredPresence {
+            summary,
+            visibility,
+            audience,
+        };
+        self.request(|r| Command::SetPresence(Some(desired), r))
+            .await
+    }
+
+    /// 扉を閉じる（猶予なしの Leave）。再接続しても勝手に再点灯しない。
+    pub async fn clear_my_presence(&self) -> Result<(), LobbyError> {
+        self.request(|r| Command::SetPresence(None, r)).await
+    }
+
+    /// `Some(room_id)` で保存済み既読カーソルから購読を開き、`None` で閉じる。
+    pub async fn select_room(&self, room_id: Option<&str>) -> Result<(), LobbyError> {
+        let room = room_id.map(str::to_string);
+        self.request(|r| Command::SelectRoom(room, r)).await
+    }
+
+    /// 既読カーソルを進める（後退しない）。進めた後の既読 seq を返す。
+    pub async fn mark_active_room_read(&self, seq: u64) -> Result<u64, LobbyError> {
+        self.request(|r| Command::MarkRead(seq, r)).await
+    }
+
+    pub async fn send_message(
+        &self,
+        room_id: &str,
+        body: &str,
+        target: Option<&str>,
+    ) -> Result<RoomMessage, LobbyError> {
+        Ok(self
+            .link()?
+            .rooms
+            .send_message(room_id, body, target, None)
+            .await?)
+    }
+
+    pub async fn delete_message(
+        &self,
+        room_id: &str,
+        msg_id: &str,
+    ) -> Result<RoomMessage, LobbyError> {
+        Ok(self
+            .link()?
+            .rooms
+            .delete_message(room_id, msg_id, None)
+            .await?)
+    }
+
+    /// 接続を切って自動再接続も止める（OS のバックグラウンド移行など）。状態とカーソルは保持する。
+    pub async fn suspend(&self) -> Result<(), LobbyError> {
+        self.request(Command::Suspend).await
+    }
+
+    /// 一時停止または再接続待ちから、すぐに接続を試みる。
+    pub async fn resume(&self) -> Result<(), LobbyError> {
+        self.request(Command::Resume).await
+    }
+
+    /// 接続を閉じてエンジンを止める。自分の在席は Hub 側で猶予に入る（扉を閉じるなら先に `clear_my_presence`）。
+    pub async fn shutdown(&self) -> Result<(), LobbyError> {
+        let result = self.request(Command::Shutdown).await;
+        let task = self.task.lock().unwrap_or_else(|p| p.into_inner()).take();
+        if let Some(task) = task {
+            let _ = task.await;
+        }
+        match result {
+            Err(LobbyError::Closed) | Ok(()) => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+enum Phase {
+    Online,
+    Waiting { at: Instant, attempt: u32 },
+    Suspended,
+}
+
+#[derive(Default)]
+struct State {
+    connection: ConnectionStatus,
+    me: Option<MeProfile>,
+    orgs: Vec<Organization>,
+    org_invites: Vec<chronista_hub_sdk::Invite>,
+    rooms: Vec<Room>,
+    room_invites: Vec<chronista_hub_sdk::Invite>,
+    roster: Roster,
+    desired: Option<DesiredPresence>,
+    /// 未接続中に扉を閉じた。再接続時に Leave を送って猶予中のカードも消す。
+    pending_leave: bool,
+    selected: Option<String>,
+    buffer: Option<RoomBuffer>,
+}
+
+enum Step {
+    Command(Option<Command>),
+    Presence(Result<Option<PresenceDelta>, SdkError>),
+    Room(Result<Option<RoomStreamEvent>, SdkError>),
+    Connection(Option<ClientConnectionEvent>),
+    Connect,
+}
+
+enum Flow {
+    Continue,
+    Stop,
+}
+
+struct Actor {
+    cfg: LobbyConfig,
+    commands: mpsc::Receiver<Command>,
+    snapshot: watch::Sender<LobbySnapshot>,
+    events: broadcast::Sender<LobbyEvent>,
+    link_slot: Arc<RwLock<Option<Arc<Link>>>>,
+    link: Option<Arc<Link>>,
+    conn_events: Option<ClientConnectionEventReceiver>,
+    presence_sub: Option<UnisonPresenceSubscription>,
+    room_sub: Option<UnisonRoomSubscription>,
+    state: State,
+    phase: Phase,
+    ever_connected: bool,
+}
+
+async fn next_presence(
+    sub: &mut Option<UnisonPresenceSubscription>,
+) -> Result<Option<PresenceDelta>, SdkError> {
+    match sub {
+        Some(s) => s.next_event().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_room(
+    sub: &mut Option<UnisonRoomSubscription>,
+) -> Result<Option<RoomStreamEvent>, SdkError> {
+    match sub {
+        Some(s) => s.next_event().await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn next_connection(
+    rx: &mut Option<ClientConnectionEventReceiver>,
+) -> Option<ClientConnectionEvent> {
+    match rx {
+        Some(r) => r.recv_skip_lagged().await.ok(),
+        None => std::future::pending().await,
+    }
+}
+
+/// 購読を開けない理由のうち、権限の喪失（退出・除名・Room 削除）を見分ける。
+fn is_revocation(e: &LobbyError) -> bool {
+    matches!(e, LobbyError::Hub(m)
+        if m == "forbidden" || m == "not found" || m.contains("revoked before snapshot"))
+}
+
+fn presence_request(d: &DesiredPresence) -> PresenceUpsertRequest {
+    let req = PresenceUpsertRequest::human(d.summary.clone());
+    match d.visibility {
+        Visibility::Public => req.public(),
+        Visibility::Private => req.private(),
+        Visibility::Shared => req.shared_with(d.audience.clone().unwrap_or_default()),
+    }
+}
+
+impl Actor {
+    async fn run(mut self) {
+        self.publish();
+        loop {
+            let step = match self.phase {
+                Phase::Online => tokio::select! {
+                    c = self.commands.recv() => Step::Command(c),
+                    e = next_presence(&mut self.presence_sub) => Step::Presence(e),
+                    e = next_room(&mut self.room_sub) => Step::Room(e),
+                    e = next_connection(&mut self.conn_events) => Step::Connection(e),
+                },
+                Phase::Waiting { at, .. } => tokio::select! {
+                    c = self.commands.recv() => Step::Command(c),
+                    _ = tokio::time::sleep_until(at) => Step::Connect,
+                },
+                Phase::Suspended => Step::Command(self.commands.recv().await),
+            };
+            let flow = match step {
+                Step::Command(None) => Flow::Stop,
+                Step::Command(Some(cmd)) => self.on_command(cmd).await,
+                Step::Presence(r) => {
+                    self.on_presence(r).await;
+                    Flow::Continue
+                }
+                Step::Room(r) => {
+                    self.on_room(r).await;
+                    Flow::Continue
+                }
+                Step::Connection(Some(ClientConnectionEvent::Disconnected { reason })) => {
+                    self.link_lost(reason).await;
+                    Flow::Continue
+                }
+                Step::Connection(Some(ClientConnectionEvent::Connected { .. })) => Flow::Continue,
+                Step::Connection(None) => {
+                    self.link_lost("connection events closed".into()).await;
+                    Flow::Continue
+                }
+                Step::Connect => {
+                    self.try_connect().await;
+                    Flow::Continue
+                }
+            };
+            if matches!(flow, Flow::Stop) {
+                self.drop_link().await;
+                self.state.connection = ConnectionStatus::Disconnected;
+                self.publish();
+                return;
+            }
+        }
+    }
+
+    fn publish(&self) {
+        let s = &self.state;
+        self.snapshot.send_replace(LobbySnapshot {
+            connection: s.connection,
+            me: s.me.clone(),
+            orgs: s.orgs.clone(),
+            org_invites: s.org_invites.clone(),
+            rooms: s.rooms.clone(),
+            room_invites: s.room_invites.clone(),
+            humans: s.roster.humans(),
+            worlds: s.roster.worlds(),
+            fields: s.roster.fields(),
+            my_presence: s.desired.clone(),
+            active_room: s.buffer.as_ref().map(RoomBuffer::view),
+        });
+    }
+
+    fn emit(&self, event: LobbyEvent) {
+        let _ = self.events.send(event);
+    }
+
+    fn online_link(&self) -> Option<Arc<Link>> {
+        match self.phase {
+            Phase::Online => self.link.clone(),
+            _ => None,
+        }
+    }
+
+    fn usr_id(&self) -> Option<String> {
+        self.state.me.as_ref().map(|m| m.usr_id.clone())
+    }
+
+    async fn drop_link(&mut self) {
+        *self.link_slot.write().unwrap_or_else(|p| p.into_inner()) = None;
+        self.presence_sub = None;
+        self.room_sub = None;
+        self.conn_events = None;
+        if let Some(b) = self.state.buffer.as_mut() {
+            b.subscribed = false;
+        }
+        if let Some(link) = self.link.take() {
+            let _ = link.client.disconnect().await;
+        }
+    }
+
+    fn schedule_reconnect(&mut self, attempt: u32) {
+        self.phase = Phase::Waiting {
+            at: Instant::now() + self.cfg.reconnect.delay(attempt),
+            attempt,
+        };
+        self.state.connection = ConnectionStatus::Reconnecting { attempt };
+    }
+
+    async fn link_lost(&mut self, reason: String) {
+        if !matches!(self.phase, Phase::Online) {
+            return;
+        }
+        tracing::info!(%reason, "lobby link lost; reconnecting");
+        self.drop_link().await;
+        self.schedule_reconnect(1);
+        self.publish();
+        self.emit(LobbyEvent::Disconnected { reason });
+    }
+
+    async fn try_connect(&mut self) {
+        let Phase::Waiting { attempt, .. } = self.phase else {
+            return;
+        };
+        let result =
+            match tokio::time::timeout(self.cfg.connect_timeout, self.run_connection()).await {
+                Ok(r) => r,
+                Err(_) => Err(LobbyError::Transport("connect timed out".into())),
+            };
+        match result {
+            Ok(()) => {
+                let event = if self.ever_connected {
+                    LobbyEvent::Reconnected
+                } else {
+                    LobbyEvent::Connected
+                };
+                self.ever_connected = true;
+                self.publish();
+                self.emit(event);
+            }
+            Err(e) => {
+                tracing::debug!(error = %e, attempt, "lobby connect attempt failed");
+                self.drop_link().await;
+                if let LobbyError::Auth(a) = &e {
+                    self.emit(LobbyEvent::AuthenticationFailed {
+                        message: a.to_string(),
+                    });
+                } else if matches!(&e, LobbyError::Transport(m) if m.contains("authentication denied"))
+                {
+                    self.emit(LobbyEvent::AuthenticationFailed {
+                        message: e.to_string(),
+                    });
+                }
+                self.schedule_reconnect(attempt.saturating_add(1));
+                self.publish();
+            }
+        }
+    }
+
+    /// 接続 → セッション → 本人・一覧 → 気配の購読 → 自己気配の復元 → アクティブ Room の after_seq 再購読。
+    async fn run_connection(&mut self) -> Result<(), LobbyError> {
+        let token = self
+            .cfg
+            .tokens
+            .access_token()
+            .await
+            .map_err(LobbyError::Auth)?;
+        let transport = QuicClient::builder()
+            .trust_anchors(self.cfg.trust.clone())
+            .build()
+            .map_err(|e| LobbyError::Transport(e.to_string()))?;
+        let client = ProtocolClient::new(transport);
+        let conn_events = client.subscribe_connection_events();
+        client
+            .connect_with_credential(&self.cfg.endpoint, token.as_bytes())
+            .await
+            .map_err(|e| LobbyError::Transport(e.to_string()))?;
+        let opened = async {
+            Ok::<_, SdkError>((
+                UnisonAccountSession::open(&client).await?,
+                UnisonRoomsSession::open(&client).await?,
+                UnisonPresenceSession::open(&client).await?,
+            ))
+        }
+        .await;
+        let (account, rooms, presence) = match opened {
+            Ok(sessions) => sessions,
+            Err(e) => {
+                let _ = client.disconnect().await;
+                return Err(e.into());
+            }
+        };
+        let link = Arc::new(Link {
+            client,
+            account,
+            rooms,
+            presence,
+        });
+        self.link = Some(Arc::clone(&link));
+        self.conn_events = Some(conn_events);
+
+        self.state.me = Some(link.account.get_me().await?);
+        self.sync_lists(&link).await?;
+        let (snapshot, sub) = UnisonPresenceSubscription::subscribe(&link.client, None).await?;
+        self.state.roster.replace(snapshot);
+        self.presence_sub = Some(sub);
+        self.restore_presence(&link).await?;
+        if let Some(room) = self.state.selected.clone() {
+            match self.subscribe_room(&link, &room).await {
+                Ok(()) => {}
+                Err(e) if is_revocation(&e) => self.purge_room(&room, false).await,
+                Err(e @ LobbyError::Transport(_)) => return Err(e),
+                Err(e) => self.emit(LobbyEvent::Error {
+                    message: e.to_string(),
+                }),
+            }
+        }
+        *self.link_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(link);
+        self.phase = Phase::Online;
+        self.state.connection = ConnectionStatus::Connected;
+        Ok(())
+    }
+
+    async fn sync_lists(&mut self, link: &Link) -> Result<(), LobbyError> {
+        let orgs = link.rooms.list_organizations().await?;
+        let rooms = link.rooms.list_rooms().await?;
+        let next_ids: std::collections::BTreeSet<&str> =
+            rooms.rooms.iter().map(|r| r.room_id.as_str()).collect();
+        if let Some(usr) = self.usr_id() {
+            for old in &self.state.rooms {
+                if !next_ids.contains(old.room_id.as_str())
+                    && let Err(e) = self.cfg.cursors.remove_room(&usr, &old.room_id)
+                {
+                    self.emit(LobbyEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
+            }
+        }
+        self.state.orgs = orgs.orgs;
+        self.state.org_invites = orgs.invites;
+        self.state.rooms = rooms.rooms;
+        self.state.room_invites = rooms.invites;
+        Ok(())
+    }
+
+    /// 望む扉の状態を Hub に合わせる。Hub が拒否した場合は通知だけして接続は続ける。
+    async fn restore_presence(&mut self, link: &Link) -> Result<(), LobbyError> {
+        let result = match &self.state.desired {
+            Some(d) => link.presence.upsert(&presence_request(d)).await.map(|_| ()),
+            None if self.state.pending_leave => link
+                .presence
+                .leave(PresenceKind::Human, None)
+                .await
+                .map(|_| ()),
+            None => return Ok(()),
+        };
+        match result.map_err(LobbyError::from) {
+            Ok(()) => {
+                self.state.pending_leave = false;
+                Ok(())
+            }
+            Err(e @ LobbyError::Transport(_)) => Err(e),
+            Err(e) => {
+                self.emit(LobbyEvent::Error {
+                    message: format!("presence restore: {e}"),
+                });
+                Ok(())
+            }
+        }
+    }
+
+    /// 保存済み既読カーソルを after_seq にして購読を開く。既存バッファは保ったまま重複なく統合する。
+    async fn subscribe_room(&mut self, link: &Link, room: &str) -> Result<(), LobbyError> {
+        let usr = self.usr_id().ok_or(LobbyError::Offline)?;
+        let cursor = self.cfg.cursors.get(&usr, room)?.unwrap_or(0);
+        let mut buffer = match self.state.buffer.take() {
+            Some(b) if b.room_id == room => b,
+            _ => RoomBuffer::new(room.to_string(), cursor),
+        };
+        buffer.read_seq = buffer.read_seq.max(cursor);
+        buffer.subscribed = false;
+        let fresh = buffer.messages.is_empty();
+        self.state.buffer = Some(buffer);
+        self.room_sub = None;
+        if fresh && cursor > 0 && self.cfg.history_page > 0 {
+            let history = self.cfg.history_page;
+            let page = link
+                .rooms
+                .list_messages(room, cursor.saturating_sub(history as u64), history)
+                .await?;
+            if let Some(b) = self.state.buffer.as_mut() {
+                page.messages.into_iter().for_each(|m| b.merge(m));
+            }
+        }
+        let (snapshot, sub) =
+            UnisonRoomSubscription::subscribe(&link.client, room, Some(cursor)).await?;
+        if let Some(b) = self.state.buffer.as_mut() {
+            snapshot.messages.into_iter().for_each(|m| b.merge(m));
+            b.observe_last_seq(snapshot.last_seq);
+            b.subscribed = true;
+        }
+        self.room_sub = Some(sub);
+        Ok(())
+    }
+
+    /// revoked の当該 Room について、購読・メッセージキャッシュ・既読カーソルを同じ段で捨てる。
+    async fn purge_room(&mut self, room: &str, resync: bool) {
+        if self.state.selected.as_deref() == Some(room) {
+            self.state.selected = None;
+            self.room_sub = None;
+        }
+        if self
+            .state
+            .buffer
+            .as_ref()
+            .is_some_and(|b| b.room_id == room)
+        {
+            self.state.buffer = None;
+        }
+        if let Some(usr) = self.usr_id()
+            && let Err(e) = self.cfg.cursors.remove_room(&usr, room)
+        {
+            self.emit(LobbyEvent::Error {
+                message: e.to_string(),
+            });
+        }
+        self.state.rooms.retain(|r| r.room_id != room);
+        self.publish();
+        if resync && let Some(link) = self.online_link() {
+            match self.sync_lists(&link).await {
+                Ok(()) => self.publish(),
+                Err(e @ LobbyError::Transport(_)) => self.link_lost(e.to_string()).await,
+                Err(e) => self.emit(LobbyEvent::Error {
+                    message: e.to_string(),
+                }),
+            }
+        }
+        self.emit(LobbyEvent::RoomRevoked {
+            room_id: room.to_string(),
+        });
+    }
+
+    async fn on_presence(&mut self, event: Result<Option<PresenceDelta>, SdkError>) {
+        match event {
+            Ok(Some(PresenceDelta::Upserted(card))) => {
+                self.state.roster.upsert(*card);
+                self.publish();
+            }
+            Ok(Some(PresenceDelta::Removed { kind, id })) => {
+                self.state.roster.remove(kind, &id);
+                self.publish();
+            }
+            Ok(None) => self.link_lost("presence stream closed".into()).await,
+            Err(e) => self.link_lost(e.to_string()).await,
+        }
+    }
+
+    async fn on_room(&mut self, event: Result<Option<RoomStreamEvent>, SdkError>) {
+        match event {
+            Ok(Some(RoomStreamEvent::Snapshot(s))) => {
+                if let Some(b) = self.state.buffer.as_mut() {
+                    s.messages.into_iter().for_each(|m| b.merge(m));
+                    b.observe_last_seq(s.last_seq);
+                }
+                self.publish();
+            }
+            Ok(Some(RoomStreamEvent::Message(m))) => {
+                if let Some(b) = self.state.buffer.as_mut() {
+                    b.merge((*m).clone());
+                }
+                self.publish();
+                self.emit(LobbyEvent::MessageReceived {
+                    room_id: m.room_id.clone(),
+                    message: *m,
+                });
+            }
+            Ok(Some(RoomStreamEvent::MessageDeleted(m))) => {
+                if let Some(b) = self.state.buffer.as_mut() {
+                    b.merge((*m).clone());
+                }
+                self.publish();
+                self.emit(LobbyEvent::MessageDeleted {
+                    room_id: m.room_id.clone(),
+                    message: *m,
+                });
+            }
+            Ok(Some(RoomStreamEvent::Revoked { room_id })) => {
+                self.purge_room(&room_id, true).await;
+            }
+            Ok(None) => {
+                // revoked 以外で閉じた（Hub 側の一時的な失敗など）場合は接続喪失扱いに倒し、バックオフ再接続に乗せる。
+                self.link_lost("room subscription closed unexpectedly".into())
+                    .await;
+            }
+            Err(SdkError::Transport(m)) => self.link_lost(m).await,
+            Err(e) => {
+                self.room_sub = None;
+                if let Some(b) = self.state.buffer.as_mut() {
+                    b.subscribed = false;
+                }
+                self.publish();
+                self.emit(LobbyEvent::Error {
+                    message: e.to_string(),
+                });
+            }
+        }
+    }
+
+    async fn on_command(&mut self, cmd: Command) -> Flow {
+        match cmd {
+            Command::Refresh(reply) => {
+                let result = match self.online_link() {
+                    None => Err(LobbyError::Offline),
+                    Some(link) => self.refresh(&link).await,
+                };
+                self.publish();
+                let _ = reply.send(result);
+            }
+            Command::SetMe(me, reply) => {
+                self.state.me = Some(*me);
+                self.publish();
+                let _ = reply.send(Ok(()));
+            }
+            Command::SetPresence(desired, reply) => {
+                let result = self.set_presence(desired).await;
+                self.publish();
+                let _ = reply.send(result);
+            }
+            Command::SelectRoom(room, reply) => {
+                let result = self.select_room(room).await;
+                self.publish();
+                let _ = reply.send(result);
+            }
+            Command::MarkRead(seq, reply) => {
+                let result = self.mark_read(seq);
+                self.publish();
+                let _ = reply.send(result);
+            }
+            Command::Suspend(reply) => {
+                if !matches!(self.phase, Phase::Suspended) {
+                    self.drop_link().await;
+                    self.phase = Phase::Suspended;
+                    self.state.connection = ConnectionStatus::Disconnected;
+                    self.publish();
+                    self.emit(LobbyEvent::Disconnected {
+                        reason: "suspended".into(),
+                    });
+                }
+                let _ = reply.send(Ok(()));
+            }
+            Command::Resume(reply) => {
+                match self.phase {
+                    Phase::Online => {}
+                    Phase::Suspended => {
+                        self.phase = Phase::Waiting {
+                            at: Instant::now(),
+                            attempt: 0,
+                        };
+                        self.state.connection = ConnectionStatus::Connecting;
+                    }
+                    Phase::Waiting { attempt, .. } => {
+                        self.phase = Phase::Waiting {
+                            at: Instant::now(),
+                            attempt,
+                        };
+                    }
+                }
+                self.publish();
+                let _ = reply.send(Ok(()));
+            }
+            Command::Shutdown(reply) => {
+                let _ = reply.send(Ok(()));
+                return Flow::Stop;
+            }
+        }
+        Flow::Continue
+    }
+
+    async fn refresh(&mut self, link: &Link) -> Result<(), LobbyError> {
+        let result = async {
+            self.state.me = Some(link.account.get_me().await?);
+            self.sync_lists(link).await
+        }
+        .await;
+        if let Err(LobbyError::Transport(m)) = &result {
+            self.link_lost(m.clone()).await;
+        }
+        result
+    }
+
+    async fn set_presence(&mut self, desired: Option<DesiredPresence>) -> Result<(), LobbyError> {
+        let previous = self.state.desired.clone();
+        self.state.desired = desired.clone();
+        let Some(link) = self.online_link() else {
+            // 未接続: 次の接続で restore_presence が反映する。
+            self.state.pending_leave = desired.is_none();
+            return Ok(());
+        };
+        let result = match &desired {
+            Some(d) => link.presence.upsert(&presence_request(d)).await.map(|_| ()),
+            None => link
+                .presence
+                .leave(PresenceKind::Human, None)
+                .await
+                .map(|_| ()),
+        };
+        match result.map_err(LobbyError::from) {
+            Ok(()) => {
+                self.state.pending_leave = false;
+                Ok(())
+            }
+            Err(LobbyError::Transport(m)) => {
+                self.state.pending_leave = desired.is_none();
+                self.link_lost(m).await;
+                Ok(())
+            }
+            Err(e) => {
+                self.state.desired = previous;
+                Err(e)
+            }
+        }
+    }
+
+    async fn select_room(&mut self, room: Option<String>) -> Result<(), LobbyError> {
+        self.room_sub = None;
+        self.state.buffer = None;
+        self.state.selected = room.clone();
+        let Some(room) = room else {
+            return Ok(());
+        };
+        let Some(link) = self.online_link() else {
+            // 未接続: カーソルだけ読んでおき、次の接続で run_connection が購読を開く。
+            let read = match self.usr_id() {
+                Some(usr) => self.cfg.cursors.get(&usr, &room)?.unwrap_or(0),
+                None => 0,
+            };
+            self.state.buffer = Some(RoomBuffer::new(room, read));
+            return Ok(());
+        };
+        match self.subscribe_room(&link, &room).await {
+            Ok(()) => Ok(()),
+            Err(e) if is_revocation(&e) => {
+                self.purge_room(&room, true).await;
+                Err(LobbyError::RoomRevoked { room_id: room })
+            }
+            Err(LobbyError::Transport(m)) => {
+                self.link_lost(m).await;
+                Ok(())
+            }
+            Err(e) => {
+                self.state.selected = None;
+                self.state.buffer = None;
+                Err(e)
+            }
+        }
+    }
+
+    fn mark_read(&mut self, seq: u64) -> Result<u64, LobbyError> {
+        let usr = self.usr_id().ok_or(LobbyError::Offline)?;
+        let buffer = self
+            .state
+            .buffer
+            .as_mut()
+            .ok_or_else(|| LobbyError::InvalidInput("no active room".into()))?;
+        let seq = seq.min(delivered_seq_cap(buffer));
+        let stored = self.cfg.cursors.advance(&usr, &buffer.room_id, seq)?;
+        buffer.read_seq = buffer.read_seq.max(stored);
+        Ok(buffer.read_seq)
+    }
+}
+
+fn delivered_seq_cap(buffer: &RoomBuffer) -> u64 {
+    buffer
+        .messages
+        .last_key_value()
+        .map(|(&s, _)| s)
+        .unwrap_or(0)
+        .max(buffer.read_seq)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn backoff_grows_exponentially_with_bounded_jitter() {
+        let p = ReconnectPolicy {
+            initial: Duration::from_millis(100),
+            max: Duration::from_secs(2),
+            jitter: 0.0,
+        };
+        assert_eq!(p.delay(1), Duration::from_millis(100));
+        assert_eq!(p.delay(2), Duration::from_millis(200));
+        assert_eq!(p.delay(4), Duration::from_millis(800));
+        assert_eq!(p.delay(10), Duration::from_secs(2));
+        assert_eq!(p.delay(u32::MAX), Duration::from_secs(2));
+        let j = ReconnectPolicy { jitter: 0.5, ..p };
+        for _ in 0..200 {
+            let d = j.delay(3);
+            assert!(
+                d >= Duration::from_millis(200) && d <= Duration::from_millis(600),
+                "{d:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn revocation_is_told_apart_from_other_refusals() {
+        assert!(is_revocation(&LobbyError::Hub("forbidden".into())));
+        assert!(is_revocation(&LobbyError::Hub("not found".into())));
+        assert!(is_revocation(&LobbyError::Hub(
+            "room subscription revoked before snapshot".into()
+        )));
+        assert!(!is_revocation(&LobbyError::Hub(
+            "database unavailable".into()
+        )));
+        assert!(!is_revocation(&LobbyError::Transport("forbidden".into())));
+    }
+
+    #[test]
+    fn presence_request_maps_visibility() {
+        let d = DesiredPresence {
+            summary: HumanSummary::default(),
+            visibility: Visibility::Shared,
+            audience: Some(Audience {
+                groups: vec!["rm_1".into()],
+                ..Default::default()
+            }),
+        };
+        let r = presence_request(&d);
+        assert_eq!(r.visibility, Visibility::Shared);
+        assert_eq!(r.audience.unwrap().groups, vec!["rm_1"]);
+        let p = presence_request(&DesiredPresence {
+            visibility: Visibility::Public,
+            audience: None,
+            ..d
+        });
+        assert_eq!(p.visibility, Visibility::Public);
+        assert!(p.audience.is_none());
+    }
+
+    #[test]
+    fn delivered_cap_does_not_outrun_bounded_snapshot() {
+        let mut b = RoomBuffer::new("rm_1".into(), 10);
+        // 500 件未読のうち初回 snapshot で 11..=210 のみ届き lastSeq=500 が通知された状態
+        b.observe_last_seq(500);
+        assert_eq!(delivered_seq_cap(&b), 10);
+        b.merge(RoomMessage {
+            msg_id: "msg_210".into(),
+            room_id: "rm_1".into(),
+            seq: 210,
+            sender_kind: chronista_hub_sdk::SenderKind::Human,
+            sender_id: "usr_1".into(),
+            body: Some("hi".into()),
+            target: None,
+            deleted: false,
+            created_at: "t".into(),
+            deleted_at: None,
+        });
+        assert_eq!(delivered_seq_cap(&b), 210);
+    }
+}
