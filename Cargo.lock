@@ -707,7 +707,7 @@ dependencies = [
 
 [[package]]
 name = "chronista-hub-sdk"
-version = "0.11.3"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "axum",
@@ -723,7 +723,7 @@ dependencies = [
 
 [[package]]
 name = "chronista-hub-server"
-version = "0.11.3"
+version = "0.12.0"
 dependencies = [
  "anyhow",
  "axum",
