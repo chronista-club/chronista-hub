@@ -53,3 +53,39 @@ bun formal/quint/check.ts
 - groups（団体 membership）による共有はこのモデルでは扱わず、Lean の `shared_exact_audience` が純粋関数として保証する。
 - 複数エントリ間の干渉、`(kind, id)` のオーナー乗っ取り防止、DB 永続化（`hub_resource`）、ネットワーク上の順序・再送は捨象している。オーナー防御は Rust のテスト（`crates/chronista-hub-server/tests/presence.rs`）で確かめる。
 - HTTP lease は「lease 期限 = セッション終了時刻」として `AbruptDisconnect` に写している（`docs/design/01-presence-hub.md` の lease 規則）。
+
+## Room / Organization 状態機械
+
+`rooms.qnt`（Related: `mem_1ChqdipcHPGHz7NodRjagE`）を同じ runner で追加検査する。
+合計 10 モード、65 シナリオ、50 不変条件検査を要求する。
+
+| モード | 外す規則 | ng になる不変条件（ほかは ok） |
+|---|---|---|
+| `roomsCurrent` | なし | なし |
+| `inviteGrantsAccess` | `REQUIRE_INVITE_ACCEPT` | `inv_no_access_without_accept` |
+| `enrollForeignWorld` | `ENFORCE_WORLD_OWNER_ON_ENROLL` | `inv_only_owner_enrolls_world` |
+| `staleMembership` | `IMMEDIATE_REVOKE_ON_LEAVE` | `inv_removed_member_loses_access` |
+| `unlimitedOrgCreation` | `ENFORCE_ORG_CAP_AND_HANDLE` | `inv_org_creation_respects_cap_and_handle` |
+
+全比較モードで `allInvariants` も ng。全モード共通の 4 シナリオは承認・退出・World 除外・
+3 個目の Org 作成を確かめる。前提フラグでなく、実際の所属・アクセス結果・追加 actor・
+所有数が不変条件の検査対象。`accepted` は承認済みだった履歴を記録する ghost で、
+未承認者への初回アクセスと、承認済みだった人の失効漏れを別々に検査する。
+招待だけではキャッシュを更新しない。任意の pending 状態でアクセスしない純粋法則は Lean が扱う。
+
+実装との対応:
+
+| モデル | `crates/chronista-hub-server/src/` の実装 |
+|---|---|
+| `CreateOrganization` | `storage/rooms.rs::Storage::create_organization`（個人行の競合検出と上限検査） |
+| `Invite` / `Accept` / `LeaveOrRemove` | `Storage::invite_member` / `accept_invite` / `remove_member` |
+| `EnrollWorld` / `RemoveWorld` | `Storage::change_room_world` |
+| `cachedAccess` と即時更新 | `presence.rs::PresenceHub::bump_memberships` / `refresh_memberships`、`app.rs::presence_events`、`unison_server.rs::serve_presence` |
+
+
+退出後は最新 membership の再解決で失効し、招待の受信だけで権限は増えない。
+
+信頼境界: 3 人・2 種の場・2 World・所有数最大 4 の有限モデルを乱数探索する。
+World の owner 代理権は固定 ownership に抽象化する。招待取消・owner 最後の 1 人・
+DB 同時書き込み・通信順序・メールボックスの seq は対象外。これらのうち PR 2-1 の境界は
+Rust 統合テスト、seq は PR 2-2 で扱う。純粋な Room アクセスの和は Lean が扱う。

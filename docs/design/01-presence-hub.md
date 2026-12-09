@@ -61,7 +61,7 @@ flowchart LR
 ### `Audience` の正規化
 
 - `users`: `usr_...`（`account_type = user` の実在行）または `@handle` / `handle` → `usr_id`。
-- `groups`: `usr_...` または `@handle` / `handle` で、`account_type = organization` の `usr_id`。
+- `groups`: `usr_...` または `@handle` / `handle` で、`account_type = organization` の `usr_id`、またはアクセス権を持つ Room の `rm_...`（[design 02](./02-rooms-and-orgs.md)）。
 - `worlds`: `node_id` をそのまま（実在確認はしない。共有の成立は接続側の検証に任せる）。
 - 重複は除く。`shared` 以外で空でない `audience` は 400（黙って捨てると共有できたと誤認させるため）。
 
@@ -75,7 +75,7 @@ flowchart LR
 |---|---|---|
 | `usr_id` | Bearer の `sub` を `ensure_user` で解決。無ければ匿名 | 接続 principal の `sub` を `ensure_user` で解決 |
 | `legacy_sub` | 生の `sub` | 同左 |
-| `groups` | `orgs_of(usr_id)` の団体 `usr_id` | 同左（`List` / `Subscribe` 時点） |
+| `groups` | `orgs_of(usr_id)` の団体 `usr_id` + `room_groups` の Room ID | 同左 + 検証済み World が所属する Room。membership 世代または World 検証変更時に再取得 |
 | `verified_worlds` | 常に空 | この接続でオーナー検証済みの `node_id` |
 
 `legacy_sub` は、旧版の `nodes.Register` が `hub_resource.owner` に生の `sub` を書いた行のためだけにある。オーナー判定は `owner == usr_id || owner == legacy_sub`。新しい登録は `usr_id` を書き、旧行は同じ人の再登録で `usr_id` に書き換わる。
@@ -146,3 +146,4 @@ now < end + grace                                → Grace { until: end + grace 
 
 - 2026-12-09: Draft（PR 1-1: formal + docs + サーバー実装）
 - 2026-12-09: Active（PR #83 nightly マージ・PR 1-2 `chronista-hub-sdk` 追加）
+- 2026-12-09: spec 02 の Room group と membership 世代による購読再評価を追加。送信済みイベントだけを可視状態に反映し、再評価中の未送信撤回を保持する。

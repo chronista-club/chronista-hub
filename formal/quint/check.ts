@@ -22,24 +22,6 @@ const steps = positiveInteger("STEPS", 20);
 const seed = process.env.SEED ?? "20261209";
 if (!/^(0x[0-9a-f]+|[0-9]+)$/i.test(seed)) throw new Error("SEED must be an integer");
 
-const MODEL = fileURLToPath(new URL("./presence.qnt", import.meta.url));
-const SCENARIOS = 9;
-const INVARIANTS = [
-  "inv_explicit_leave_immediately_offline",
-  "inv_no_flap_within_grace",
-  "inv_downgrade_revokes_immediately",
-  "inv_no_unverified_world_spoof",
-  "allInvariants",
-] as const;
-// 規則を 1 つ外したモードでは、対応する不変条件（と集約）だけが ng になる。
-const EXPECTED_NG: Record<string, readonly string[]> = {
-  presenceCurrent: [],
-  leaveEntersGrace: ["inv_explicit_leave_immediately_offline", "allInvariants"],
-  noGraceOnDisconnect: ["inv_no_flap_within_grace", "allInvariants"],
-  cachedAuthzOnRead: ["inv_downgrade_revokes_immediately", "allInvariants"],
-  trustClaimedWorld: ["inv_no_unverified_world_spoof", "allInvariants"],
-};
-
 const logs = mkdtempSync(join(tmpdir(), "chronista-hub-quint-"));
 
 function quint(label: string, args: string[]) {
@@ -67,58 +49,85 @@ let failed = 0;
 let scenarioCount = 0;
 let checks = 0;
 
-for (const main of Object.keys(EXPECTED_NG)) {
-  const r = quint(`${main}-tests`, ["test", MODEL, `--main=${main}`, `--seed=${seed}`]);
-  const count = r.output.match(/\b([0-9]+) passing\b/);
-  const passing = Number(count?.[1] ?? 0);
-  const ok =
-    r.status === 0 &&
-    !r.error &&
-    !r.signal &&
-    passing === SCENARIOS &&
-    !/\b(?:failed|failing)\b|Error \[QNT/.test(r.output);
-  scenarioCount += passing;
-  console.log(`${ok ? "OK" : "NG"} ${main} scenarios: ${passing}/${SCENARIOS} passing`);
-  if (!ok) {
-    failed++;
-    console.error(r.output);
-  }
-}
-
-console.log(`\n${"module".padEnd(22)} ${"invariant".padEnd(40)} expected actual`);
-for (const [main, broken] of Object.entries(EXPECTED_NG)) {
-  for (const invariant of INVARIANTS) {
-    checks++;
-    const expected = broken.includes(invariant) ? "ng" : "ok";
-    const r = quint(`${main}-${invariant}`, [
-      "run",
-      MODEL,
-      `--main=${main}`,
-      `--invariant=${invariant}`,
-      `--max-samples=${samples}`,
-      `--max-steps=${steps}`,
-      `--seed=${seed}`,
-    ]);
-    // 構文・型・実行時エラーやタイムアウトを反例として数えない。終了コードも合わせて見る。
-    const clean = !r.error && !r.signal && !/Error \[QNT/.test(r.output);
-    const success = r.output.includes("No violation found");
-    const violation = r.output.includes("Invariant violated");
-    const actual =
-      clean && r.status === 0 && success && !violation
-        ? "ok"
-        : clean && r.status === 1 && violation && !success
-          ? "ng"
-          : "error";
-    const ok = actual === expected;
-    console.log(`${ok ? "OK" : "NG"} ${main.padEnd(22)} ${invariant.padEnd(40)} ${expected.padEnd(8)} ${actual}`);
+const models = [
+ { file: "presence.qnt", scenarios: 9, invariants: [
+  "inv_explicit_leave_immediately_offline", "inv_no_flap_within_grace",
+  "inv_downgrade_revokes_immediately", "inv_no_unverified_world_spoof", "allInvariants"
+ ], modes: {
+  presenceCurrent: [], leaveEntersGrace: ["inv_explicit_leave_immediately_offline", "allInvariants"],
+  noGraceOnDisconnect: ["inv_no_flap_within_grace", "allInvariants"],
+  cachedAuthzOnRead: ["inv_downgrade_revokes_immediately", "allInvariants"],
+  trustClaimedWorld: ["inv_no_unverified_world_spoof", "allInvariants"],
+ }},
+ { file: "rooms.qnt", scenarios: 4, invariants: [
+  "inv_no_access_without_accept", "inv_only_owner_enrolls_world",
+  "inv_removed_member_loses_access", "inv_org_creation_respects_cap_and_handle", "allInvariants"
+ ], modes: {
+  roomsCurrent: [], inviteGrantsAccess: ["inv_no_access_without_accept", "allInvariants"],
+  enrollForeignWorld: ["inv_only_owner_enrolls_world", "allInvariants"],
+  staleMembership: ["inv_removed_member_loses_access", "allInvariants"],
+  unlimitedOrgCreation: ["inv_org_creation_respects_cap_and_handle", "allInvariants"],
+ }},
+];
+for (const model of models) {
+  const MODEL = fileURLToPath(new URL(model.file, import.meta.url));
+  const SCENARIOS = model.scenarios;
+  const INVARIANTS = model.invariants;
+  const EXPECTED_NG = model.modes as Record<string, string[]>;
+  for (const main of Object.keys(EXPECTED_NG)) {
+    const r = quint(`${main}-tests`, ["test", MODEL, `--main=${main}`, `--seed=${seed}`]);
+    const count = r.output.match(/\b([0-9]+) passing\b/);
+    const passing = Number(count?.[1] ?? 0);
+    const ok =
+      r.status === 0 &&
+      !r.error &&
+      !r.signal &&
+      passing === SCENARIOS &&
+      !/\b(?:failed|failing)\b|Error \[QNT/.test(r.output);
+    scenarioCount += passing;
+    console.log(`${ok ? "OK" : "NG"} ${main} scenarios: ${passing}/${SCENARIOS} passing`);
     if (!ok) {
       failed++;
       console.error(r.output);
     }
   }
+
+  console.log(`\n${"module".padEnd(22)} ${"invariant".padEnd(40)} expected actual`);
+  for (const [main, broken] of Object.entries(EXPECTED_NG)) {
+    for (const invariant of INVARIANTS) {
+      checks++;
+      const expected = broken.includes(invariant) ? "ng" : "ok";
+      const r = quint(`${main}-${invariant}`, [
+        "run",
+        MODEL,
+        `--main=${main}`,
+        `--invariant=${invariant}`,
+        `--max-samples=${samples}`,
+        `--max-steps=${steps}`,
+        `--seed=${seed}`,
+      ]);
+      // 構文・型・実行時エラーやタイムアウトを反例として数えない。終了コードも合わせて見る。
+      const clean = !r.error && !r.signal && !/Error \[QNT/.test(r.output);
+      const success = r.output.includes("No violation found");
+      const violation = r.output.includes("Invariant violated");
+      const actual =
+        clean && r.status === 0 && success && !violation
+          ? "ok"
+          : clean && r.status === 1 && violation && !success
+            ? "ng"
+            : "error";
+      const ok = actual === expected;
+      console.log(`${ok ? "OK" : "NG"} ${main.padEnd(22)} ${invariant.padEnd(40)} ${expected.padEnd(8)} ${actual}`);
+      if (!ok) {
+        failed++;
+        console.error(r.output);
+      }
+    }
+  }
+
 }
 
 console.log(
-  `\n${failed === 0 ? "PASS" : `FAIL (${failed})`}: ${Object.keys(EXPECTED_NG).length} modules / ${scenarioCount} scenarios / ${checks} invariant checks. Logs: ${logs}`,
+  `\n${failed === 0 ? "PASS" : `FAIL (${failed})`}: ${models.reduce((n, m) => n + Object.keys(m.modes).length, 0)} modules / ${scenarioCount} scenarios / ${checks} invariant checks. Logs: ${logs}`,
 );
 process.exitCode = failed === 0 ? 0 : 1;

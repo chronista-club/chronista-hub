@@ -394,11 +394,11 @@ enum PresenceStep {
     ConnChanged,
 }
 
-type ActiveSubscription = Option<(PresenceSubscription, ViewerContext)>;
+type ActiveSubscription = Option<(PresenceSubscription, ViewerContext, u64)>;
 
 async fn wait_subscription(sub: &mut ActiveSubscription) {
     match sub {
-        Some((s, _)) => s.changed().await,
+        Some((s, _, _)) => s.changed().await,
         None => std::future::pending().await,
     }
 }
@@ -417,13 +417,20 @@ async fn serve_presence(
     let mut conn_rx = conn.changed.subscribe();
     let mut sub: ActiveSubscription = None;
     let result = 'serve: loop {
-        let step = tokio::select! {
-            m = channel.recv() => PresenceStep::Msg(m),
-            _ = wait_subscription(&mut sub) => PresenceStep::HubChanged,
-            r = conn_rx.changed() => match r {
-                Ok(()) => PresenceStep::ConnChanged,
-                Err(_) => std::future::pending().await,
-            },
+        let stale = sub
+            .as_ref()
+            .is_some_and(|(_, _, v)| *v != hub.membership_version());
+        let step = if stale {
+            PresenceStep::HubChanged
+        } else {
+            tokio::select! {
+                m = channel.recv() => PresenceStep::Msg(m),
+                _ = wait_subscription(&mut sub) => PresenceStep::HubChanged,
+                r = conn_rx.changed() => match r {
+                    Ok(()) => PresenceStep::ConnChanged,
+                    Err(_) => std::future::pending().await,
+                },
+            }
         };
         match step {
             PresenceStep::Msg(Ok(msg)) if msg.msg_type == MessageType::Request => {
@@ -452,16 +459,31 @@ async fn serve_presence(
             PresenceStep::Msg(Err(e)) if e.is_normal_close() => break Ok(()),
             PresenceStep::Msg(Err(e)) => break Err(e),
             step @ (PresenceStep::HubChanged | PresenceStep::ConnChanged) => {
-                let Some((s, viewer)) = sub.as_mut() else {
+                let Some((s, viewer, version)) = sub.as_mut() else {
                     continue;
                 };
                 if matches!(step, PresenceStep::ConnChanged) {
                     viewer.verified_worlds = conn.verified();
+                    *version = hub.membership_version();
+                    if let Err(e) = crate::presence::refresh_viewer_groups(&storage, viewer).await {
+                        tracing::warn!(error = %e, "closing presence subscription after group refresh failure");
+                        break 'serve Ok(());
+                    }
                 }
-                for e in s.reconcile(viewer) {
+                if let Err(e) =
+                    crate::presence::refresh_memberships(&storage, &hub, viewer, version).await
+                {
+                    tracing::warn!(error = %e, "closing presence subscription after membership refresh failure");
+                    break 'serve Ok(());
+                }
+                for e in s.pending_events(viewer) {
+                    if *version != hub.membership_version() {
+                        break;
+                    }
                     if channel.send_event(e.name(), &e.payload()).await.is_err() {
                         break 'serve Ok(());
                     }
+                    s.event_sent(&e);
                 }
             }
         }
@@ -529,7 +551,7 @@ async fn handle_presence(
             }
             let req: PresenceRequest = serde_json::from_value(payload)
                 .map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
-            let input = resolve_upsert(cx.storage, &caller, req)
+            let input = resolve_upsert(cx.storage, &caller, req, &cx.conn.verified())
                 .await?
                 .map_err(presence_err)?;
             let owns_node = check_vp_world_owner(cx.storage, &caller, &input)
@@ -548,16 +570,20 @@ async fn handle_presence(
         "List" | "Subscribe" => {
             authorize_federation(principal, "federation.read", cx.auth_required)?;
             let kind = kind_filter(&payload)?;
-            let viewer = match principal_caller(cx.storage, principal).await? {
+            let mut version = cx.hub.membership_version();
+            let mut viewer = match principal_caller(cx.storage, principal).await? {
                 Some(c) => c.viewer(cx.conn.verified()),
                 None => ViewerContext::anonymous(),
             };
+            crate::presence::refresh_viewer_groups(cx.storage, &mut viewer).await?;
+            crate::presence::refresh_memberships(cx.storage, cx.hub, &mut viewer, &mut version)
+                .await?;
             if method == "List" {
                 return Ok(json!({ "presence": cx.hub.list_visible(&viewer, kind) }));
             }
             let mut s = cx.hub.subscribe(kind);
             let snapshot = s.snapshot(&viewer);
-            *sub = Some((s, viewer));
+            *sub = Some((s, viewer, version));
             Ok(json!({ "event": "snapshot", "presence": snapshot }))
         }
         other => Err(anyhow::anyhow!(
@@ -671,7 +697,12 @@ async fn handle_nodes(
                 .map(|v| serde_json::from_value(v.clone()))
                 .transpose()
                 .map_err(|e| anyhow::anyhow!("invalid audience: {e}"))?;
-            let audience = resolve_audience(storage, visibility, audience_input)
+            let mut viewer = caller
+                .as_ref()
+                .map(|c| c.viewer(verified_worlds.clone()))
+                .unwrap_or_default();
+            crate::presence::refresh_viewer_groups(storage, &mut viewer).await?;
+            let audience = resolve_audience(storage, visibility, audience_input, Some(&viewer))
                 .await?
                 .map_err(presence_err)?;
             let aliases = caller.as_ref().map(Caller::aliases).unwrap_or_default();
@@ -708,10 +739,11 @@ async fn handle_nodes(
         }
         "Discover" => {
             authorize_federation(principal, "federation.read", auth_required)?;
-            let viewer = match principal_caller(storage, principal).await? {
+            let mut viewer = match principal_caller(storage, principal).await? {
                 Some(c) => c.viewer(verified_worlds.clone()),
                 None => ViewerContext::anonymous(),
             };
+            crate::presence::refresh_viewer_groups(storage, &mut viewer).await?;
             let nodes = storage.list_nodes_for(&viewer).await?;
             let list: Vec<Value> = nodes
                 .iter()

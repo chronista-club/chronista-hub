@@ -36,7 +36,7 @@ Hub が「いま誰が・どの VP world が・どの Club field が居るか」
 
 - `public` は匿名を含む全員に見える。
 - `private` はオーナー本人だけに見える。
-- `shared` はオーナー本人と、`audience.users` に含まれる人、`audience.worlds` のいずれかを **接続でオーナー検証済み** の viewer、`audience.groups` のいずれかの団体の membership を持つ人に見える。
+- `shared` はオーナー本人と、`audience.users` に含まれる人、`audience.worlds` のいずれかを **接続でオーナー検証済み** の viewer、`audience.groups` のいずれかの団体の membership を持つ人に見える。Room ID と招待・承認・退出時の失効は [spec 02](./02-rooms-and-mailbox.md) で拡張する。
 - 匿名に見えるのは `public` だけ。
 - 判定は Lean の `canView`（`formal/lean/PresenceCore.lean`）と一致する。
 
@@ -64,3 +64,7 @@ Hub が「いま誰が・どの VP world が・どの Club field が居るか」
 
 - サマリーの文字列は 256 文字、配列は 32 要素まで。`audience` の各リストも 32 要素まで。`id` は 128 文字までの `[A-Za-z0-9_.:-]`。
 - `audience` の handle（`@handle` / `handle`）は `usr_id` に解決して保存し、存在しない・種別が違う場合は拒否する。`shared` 以外で空でない `audience` は拒否する。
+
+## Status log
+
+- 2026-12-09: spec 02 に Room group・招待・承認・退出による即時再評価を追加。段 1 の Org group 共有（guest を含む）は維持する。

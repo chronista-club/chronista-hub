@@ -283,6 +283,7 @@ pub struct Caller {
     pub usr_id: String,
     pub sub: String,
     pub memberships: Vec<(String, String)>,
+    pub rooms: BTreeSet<String>,
 }
 
 impl Caller {
@@ -294,6 +295,7 @@ impl Caller {
                 .memberships
                 .iter()
                 .map(|(org, _)| org.clone())
+                .chain(self.rooms.iter().cloned())
                 .collect(),
             verified_worlds,
         }
@@ -320,11 +322,48 @@ pub async fn resolve_caller(storage: &Storage, sub: &str) -> anyhow::Result<Call
         .into_iter()
         .map(|(org, role)| (org.usr_id, role))
         .collect();
+    let rooms = storage.room_groups(&me.usr_id, &BTreeSet::new()).await?;
     Ok(Caller {
+        rooms,
         usr_id: me.usr_id,
         sub: sub.to_string(),
         memberships,
     })
+}
+
+pub async fn refresh_viewer_groups(
+    storage: &Storage,
+    viewer: &mut ViewerContext,
+) -> anyhow::Result<()> {
+    let Some(user) = viewer.usr_id.as_deref() else {
+        viewer.groups.clear();
+        return Ok(());
+    };
+    let mut groups: BTreeSet<String> = storage
+        .orgs_of(user)
+        .await?
+        .into_iter()
+        .map(|(org, _)| org.usr_id)
+        .collect();
+    groups.extend(storage.room_groups(user, &viewer.verified_worlds).await?);
+    viewer.groups = groups;
+    Ok(())
+}
+
+pub async fn refresh_memberships(
+    storage: &Storage,
+    hub: &PresenceHub,
+    viewer: &mut ViewerContext,
+    version: &mut u64,
+) -> anyhow::Result<()> {
+    loop {
+        let current = hub.membership_version();
+        if current == *version {
+            return Ok(());
+        }
+        refresh_viewer_groups(storage, viewer).await?;
+        *version = current;
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -358,6 +397,7 @@ pub async fn resolve_audience(
     storage: &Storage,
     visibility: Visibility,
     input: Option<Audience>,
+    viewer: Option<&ViewerContext>,
 ) -> anyhow::Result<Result<Audience, PresenceError>> {
     let input = input.unwrap_or_default();
     if visibility != Visibility::Shared {
@@ -387,6 +427,16 @@ pub async fn resolve_audience(
         }
     }
     for g in &input.groups {
+        if g.starts_with("rm_") {
+            if storage.get_room(g).await?.is_none() {
+                return Ok(Err(bad("audience.groups: unknown room")));
+            }
+            if !viewer.is_some_and(|v| v.usr_id.is_some() && v.groups.contains(g)) {
+                return Ok(Err(forbidden("audience.groups: room access required")));
+            }
+            push_unique(&mut out.groups, g.clone());
+            continue;
+        }
         match resolve_account(storage, g, true).await? {
             Some(id) => push_unique(&mut out.groups, id),
             None => {
@@ -435,6 +485,7 @@ pub async fn resolve_upsert(
     storage: &Storage,
     caller: &Caller,
     req: PresenceRequest,
+    verified_worlds: &BTreeSet<String>,
 ) -> anyhow::Result<Result<PresenceUpsert, PresenceError>> {
     let Some(kind) = PresenceKind::parse(&req.kind) else {
         return Ok(Err(bad("kind must be 'human', 'vp-world' or 'club-field'")));
@@ -469,7 +520,11 @@ pub async fn resolve_upsert(
         }
         (id, owner)
     };
-    let audience = match resolve_audience(storage, visibility, req.audience).await? {
+    let mut viewer = caller.viewer(verified_worlds.clone());
+    if !verified_worlds.is_empty() {
+        refresh_viewer_groups(storage, &mut viewer).await?;
+    }
+    let audience = match resolve_audience(storage, visibility, req.audience, Some(&viewer)).await? {
         Ok(a) => a,
         Err(e) => return Ok(Err(e)),
     };
@@ -594,6 +649,7 @@ struct HubInner {
     entries: Mutex<HashMap<Key, Entry>>,
     version: watch::Sender<u64>,
     next_session: AtomicU64,
+    membership_version: AtomicU64,
     anchor: (Instant, SystemTime),
 }
 
@@ -616,9 +672,19 @@ impl PresenceHub {
                 entries: Mutex::new(HashMap::new()),
                 version: watch::channel(0).0,
                 next_session: AtomicU64::new(1),
+                membership_version: AtomicU64::new(0),
                 anchor: (Instant::now(), SystemTime::now()),
             }),
         }
+    }
+
+    pub fn membership_version(&self) -> u64 {
+        self.inner.membership_version.load(Ordering::SeqCst)
+    }
+
+    pub fn bump_memberships(&self) {
+        self.inner.membership_version.fetch_add(1, Ordering::SeqCst);
+        self.bump();
     }
 
     pub fn config(&self) -> PresenceConfig {
@@ -895,15 +961,23 @@ pub struct PresenceSubscription {
 
 impl PresenceSubscription {
     pub fn snapshot(&mut self, viewer: &ViewerContext) -> Vec<Value> {
-        self.visible = self.hub.visible_map(viewer, self.kind);
         self.rx.borrow_and_update();
+        self.visible = self.hub.visible_map(viewer, self.kind);
         self.visible.values().cloned().collect()
     }
 
     // 降格・猶予切れ・退出・verified_worlds の変化を、種別ごとの特別扱いなしに差分で拾う。
     pub fn reconcile(&mut self, viewer: &ViewerContext) -> Vec<PresenceEvent> {
-        let next = self.hub.visible_map(viewer, self.kind);
+        let events = self.pending_events(viewer);
+        for event in &events {
+            self.event_sent(event);
+        }
+        events
+    }
+
+    pub(crate) fn pending_events(&mut self, viewer: &ViewerContext) -> Vec<PresenceEvent> {
         self.rx.borrow_and_update();
+        let next = self.hub.visible_map(viewer, self.kind);
         let mut events: Vec<PresenceEvent> = self
             .visible
             .keys()
@@ -918,8 +992,24 @@ impl PresenceSubscription {
                 .filter(|(k, v)| self.visible.get(*k) != Some(*v))
                 .map(|(_, v)| PresenceEvent::Upserted(v.clone())),
         );
-        self.visible = next;
         events
+    }
+
+    // 権限変更で未送信キューを作り直しても、未送信の removed を見失わない。
+    pub(crate) fn event_sent(&mut self, event: &PresenceEvent) {
+        match event {
+            PresenceEvent::Removed { kind, id } => {
+                self.visible.remove(&(*kind, id.clone()));
+            }
+            PresenceEvent::Upserted(card) => {
+                if let (Some(kind), Some(id)) = (
+                    card["kind"].as_str().and_then(PresenceKind::parse),
+                    card["id"].as_str(),
+                ) {
+                    self.visible.insert((kind, id.to_string()), card.clone());
+                }
+            }
+        }
     }
 
     // Hub の変更か、次の期限（lease 切れ・猶予切れ）まで待つ。

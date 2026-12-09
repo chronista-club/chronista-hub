@@ -131,7 +131,7 @@ pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Rou
         )
         .with_state(PresenceState {
             app: state.clone(),
-            hub: presence,
+            hub: presence.clone(),
         });
     Router::new()
         .route("/", get(root))
@@ -169,6 +169,7 @@ pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Rou
         .route("/{at}/{slug}", get(crate::profile::publication))
         .route("/{at}/{slug}/", get(crate::profile::publication_slash))
         .merge(presence_routes)
+        .merge(crate::rooms::router(state.clone(), presence))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             guard_db,
@@ -572,7 +573,10 @@ fn is_https_url(s: &str) -> bool {
     !host.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-async fn require_user(st: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
+pub(crate) async fn require_user(
+    st: &AppState,
+    headers: &HeaderMap,
+) -> Result<String, Box<Response>> {
     let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
     match authenticate(
         st.verifier.as_ref(),
@@ -1178,7 +1182,14 @@ async fn put_presence(
         }
     };
     let caller = resolve_caller(&st.storage, &sub).await?;
-    let input = match resolve_upsert(&st.storage, &caller, req).await? {
+    let input = match resolve_upsert(
+        &st.storage,
+        &caller,
+        req,
+        &std::collections::BTreeSet::new(),
+    )
+    .await?
+    {
         Ok(i) => i,
         Err(e) => return Ok(presence_error(e)),
     };
@@ -1241,6 +1252,7 @@ async fn presence_events(
         Ok(k) => k,
         Err(resp) => return Ok(*resp),
     };
+    let version = ps.hub.membership_version();
     let viewer = match presence_viewer(&ps.app, &headers).await? {
         Ok(v) => v,
         Err(resp) => return Ok(resp),
@@ -1251,25 +1263,59 @@ async fn presence_events(
             .json_data(data)
             .unwrap_or_else(|_| Event::default().event(name))
     };
-    let mut sub = ps.hub.subscribe(kind);
-    let mut pending: VecDeque<Event> = VecDeque::new();
-    pending.push_back(event(
-        "snapshot",
-        json!({ "presence": sub.snapshot(&viewer) }),
-    ));
+    let sub = ps.hub.subscribe(kind);
     let stream = futures_util::stream::unfold(
-        (sub, viewer, pending),
-        move |(mut sub, viewer, mut pending)| async move {
-            loop {
-                if let Some(ev) = pending.pop_front() {
-                    return Some((
-                        Ok::<_, std::convert::Infallible>(ev),
-                        (sub, viewer, pending),
-                    ));
-                }
-                sub.changed().await;
-                for e in sub.reconcile(&viewer) {
-                    pending.push_back(event(e.name(), e.payload()));
+        (sub, viewer, version, VecDeque::new(), false),
+        move |(mut sub, mut viewer, mut version, mut pending, mut started)| {
+            let ps = ps.clone();
+            async move {
+                loop {
+                    if version != ps.hub.membership_version() {
+                        if crate::presence::refresh_memberships(
+                            &ps.app.storage,
+                            &ps.hub,
+                            &mut viewer,
+                            &mut version,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return None;
+                        }
+                        pending.clear();
+                        if started {
+                            pending.extend(sub.pending_events(&viewer));
+                        }
+                    }
+                    if !started {
+                        let ev = event("snapshot", json!({"presence":sub.snapshot(&viewer)}));
+                        started = true;
+                        return Some((
+                            Ok::<_, std::convert::Infallible>(ev),
+                            (sub, viewer, version, pending, started),
+                        ));
+                    }
+                    if let Some(e) = pending.pop_front() {
+                        let ev = event(e.name(), e.payload());
+                        sub.event_sent(&e);
+                        return Some((
+                            Ok::<_, std::convert::Infallible>(ev),
+                            (sub, viewer, version, pending, started),
+                        ));
+                    }
+                    sub.changed().await;
+                    if crate::presence::refresh_memberships(
+                        &ps.app.storage,
+                        &ps.hub,
+                        &mut viewer,
+                        &mut version,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return None;
+                    }
+                    pending.extend(sub.pending_events(&viewer));
                 }
             }
         },

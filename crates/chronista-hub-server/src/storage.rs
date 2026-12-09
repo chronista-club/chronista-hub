@@ -1,3 +1,6 @@
+mod rooms;
+pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault};
+
 // SurrealDB の id は予約名なので、product の resource id は rid に保持する。
 
 use serde::{Deserialize, Serialize};
