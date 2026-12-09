@@ -2,6 +2,10 @@
 /target/
 # (Cargo.lock は binary crate を含むため commit する)
 
+# Desktop UI (Bun / esbuild output)
+apps/lobby-desktop/ui/node_modules/
+apps/lobby-desktop/ui/dist/
+
 # IDE
 .vscode/
 .idea/

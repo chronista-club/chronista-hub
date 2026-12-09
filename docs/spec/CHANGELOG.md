@@ -22,6 +22,7 @@ DB migration は追加しない（既存 `001..016` で表現できる）。
   気配 3 セクション、after_seq 再購読、revoked での即時パージ）。[design 04](../design/04-unison-lobby-core.md)、
   [guide 03](../guide/03-lobby-core.md)。
 - Quint `formal/quint/lobby.qnt`（現行 + 比較 4 モード）。
+- `apps/lobby-desktop`: SolidJS 2 + `@chronista-club/creo-ui` の再利用可能コンポーネント `<LobbySurface />`（`apps/lobby-desktop/ui`、単一 HTML バンドル）と macOS / Windows ネイティブデスクトップアプリ `chronista-lobby`（`apps/lobby-desktop/native`、`wry` custom protocol WebView + トレイ常駐 + OS 非依存 `LobbyBridgeHost`）。[design 05](../design/05-lobby-desktop.md)、[guide 04](../guide/04-lobby-desktop.md)。
 
 ### Changed（non-breaking）
 

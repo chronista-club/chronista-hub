@@ -27,6 +27,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: oven-sh/setup-bun@v2
+
+      - name: lobby-desktop UI (typecheck / test / build)
+        run: cd apps/lobby-desktop/ui && bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
+
       - name: fmt
         run: cargo fmt --all -- --check
 
@@ -44,3 +49,41 @@ jobs:
 
       - name: Embedded process restart persistence
         run: bash scripts/e2e.sh
+
+  lobby-desktop:
+    name: lobby-desktop (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install protoc (macOS)
+        if: runner.os == 'macOS'
+        run: command -v protoc || brew install protobuf
+
+      - name: Install protoc (Windows)
+        if: runner.os == 'Windows'
+        run: choco install protoc --no-progress -y
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: lobby-desktop UI (typecheck / test / build)
+        run: cd apps/lobby-desktop/ui && bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
+
+      - name: clippy (native shell)
+        run: cargo clippy -p chronista-hub-lobby-desktop --lib --bins -- -D warnings
+
+      - name: unit tests (native shell)
+        run: cargo test -p chronista-hub-lobby-desktop --lib --bins --locked
+
+      - name: bundle smoke check
+        run: cargo run -p chronista-hub-lobby-desktop -- --check-bundle
