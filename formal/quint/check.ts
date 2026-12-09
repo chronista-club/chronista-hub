@@ -68,6 +68,19 @@ const models = [
   staleMembership: ["inv_removed_member_loses_access", "allInvariants"],
   unlimitedOrgCreation: ["inv_org_creation_respects_cap_and_handle", "allInvariants"],
  }},
+ { file: "mailbox.qnt", scenarios: 9, invariants: [
+  "inv_contiguous_sequence", "inv_exact_catchup", "inv_tombstone_redacts",
+  "inv_no_revoked_delivery", "inv_cursor_never_rewinds", "inv_no_cursor_skip", "allInvariants"
+ ], modes: {
+  mailboxCurrent: [], staleSequence: ["inv_contiguous_sequence", "allInvariants"],
+  inclusiveCursor: ["inv_exact_catchup", "allInvariants"],
+  retainedPayload: ["inv_tombstone_redacts", "allInvariants"],
+  cachedRoomAccess: ["inv_no_revoked_delivery", "allInvariants"],
+  rewindFutureCursor: ["inv_cursor_never_rewinds", "allInvariants"],
+  skipUnreadBatch: ["inv_no_cursor_skip", "allInvariants"],
+  naiveMailbox: ["inv_contiguous_sequence", "inv_exact_catchup", "inv_tombstone_redacts",
+    "inv_no_revoked_delivery", "inv_cursor_never_rewinds", "inv_no_cursor_skip", "allInvariants"],
+ }},
 ];
 for (const model of models) {
   const MODEL = fileURLToPath(new URL(model.file, import.meta.url));

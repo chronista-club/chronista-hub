@@ -13,7 +13,7 @@ Chronista Hub（`hub.chronista.club`）の **Node Tree** — identity + stateful
 | [`node-tree.kdl`](./node-tree.kdl) | meta / path schema / resource shape / sync / auth / products / resource-types / implementation binding |
 | [`CHANGELOG.md`](./CHANGELOG.md) | spec の版ごとの変更（SemVer、 pre-1.0 minor-breaking — ADR-011） |
 | [`01-presence-and-audience.md`](./01-presence-and-audience.md) | Presence（揮発する在席カード）と `shared` の audience（What & Why）。How は [design 01](../design/01-presence-hub.md) |
-| [`02-rooms-and-mailbox.md`](./02-rooms-and-mailbox.md) | Organization / Room と永続郵便受けの段階的契約。How は [design 02](../design/02-rooms-and-orgs.md) |
+| [`02-rooms-and-mailbox.md`](./02-rooms-and-mailbox.md) | Organization / Room と永続郵便受けの段階的契約。How は [design 02](../design/02-rooms-and-orgs.md) / [design 03](../design/03-room-mailbox.md)、SDK は [guide 02](../guide/02-rooms-and-mailbox-sdk.md) |
 
 ## 実装との関係
 

@@ -11,8 +11,8 @@ bun formal/lean/check.ts
 - ツールチェーンは `lean-toolchain`（`leanprover/lean4:v4.36.0`）で固定。`check.ts` は `formal/lean/` を cwd にして `lean -DwarningAsError=true PresenceCore.lean` を走らせる（elan の toolchain 解決が cwd 基準のため）。
 - 合格条件:
   1. コメント除去後のソースに禁止トークン（`sorry` / `admit` / `axiom` / `native_decide` / `@[implemented_by` / `@[extern` / `@[csimp` / `run_cmd` / `by_elab` / `elab` / `macro` / `initialize` / `builtin_initialize` / `unsafe` / `Classical` / `propext` / `Quot.sound`）が無い。
-  2. 宣言された `theorem` と `check.ts` の `EXPECTED_THEOREMS`（Presence 19 本、Room 9 本）が完全一致し、各定理の直後に `#print axioms` がある。
-  3. `lean` が exit 0 で、出力が各 namespace の合計 28 行の `'<namespace>.<name>' does not depend on any axioms` だけである（空公理の完全ホワイトリスト。警告・他の出力は FAIL）。
+  2. 宣言された `theorem` と `check.ts` の `EXPECTED_THEOREMS`（Presence 19 本、Room 9 本、Mailbox 23 本）が完全一致し、各定理の直後に `#print axioms` がある。
+  3. `lean` が exit 0 で、出力が各 namespace の合計 51 行の `'<namespace>.<name>' does not depend on any axioms` だけである（空公理の完全ホワイトリスト。警告・他の出力は FAIL）。
 
 ## 定理一覧
 
@@ -53,7 +53,7 @@ bun formal/lean/check.ts
 ## Room / Organization 認可核
 
 `RoomAuthzCore.lean`（Related: `mem_1ChqdipcHPGHz7NodRjagE`）も同じ検査で実行する。
-既存 19 本 + 追加 9 本の全定理に空公理出力を要求する。共有補題は一時ディレクトリへ
+Presence 19 本 + Room 9 本の全定理に空公理出力を要求する。共有補題は一時ディレクトリへ
 コンパイルし、ソースを毎回検証する。
 
 | 定理 | 主張 |
@@ -79,3 +79,57 @@ bun formal/lean/check.ts
 
 `orgMember` は対象 Org に束縛済みの lookup。ID・DB トランザクション・通知の配送は
 抽象化しており、Rust の抽出証明ではない。
+
+## Mailbox 認可・tombstone
+
+`MailboxCore.lean` は Room のアクセスを投稿・読取へ適用し、削除主体と tombstone を検査する。
+
+- `world_only_cannot_post_as_human`
+- `anonymous_cannot_delete_message`
+- `ordinary_delete_requires_sender_or_manager`
+- `world_owner_or_delegate_can_delete`
+- `verified_world_alone_cannot_delete_without_as_world`
+- `as_world_cannot_delete_human_message`
+- `as_world_cannot_delete_other_world`
+- `as_world_requires_verification`
+- `matching_verified_world_can_delete`
+- `anonymous_cannot_read_or_post`
+- `inactive_cannot_read_or_post`
+- `pending_invite_cannot_read_or_post`
+- `departed_member_cannot_read_or_post`
+- `unverified_world_cannot_post`
+- `unenrolled_world_cannot_post`
+- `deletion_requires_current_access`
+- `foreign_human_cannot_delete`
+- `sender_can_delete`
+- `manager_can_delete`
+- `tombstone_preserves_seq`
+- `tombstone_erases_storage`
+- `tombstone_hides_payload`
+- `naive_deleted_flag_leaks_payload`
+
+実装との対応:
+
+| モデル | `crates/chronista-hub-server/src/` の実装 |
+|---|---|
+| `canRead` | `storage/mailbox.rs::Storage::authorize_room` / `list_room_messages` の `mailbox_transaction` と `ACCESS`。Human 直接/Org 所属または接続の検証済み Room World |
+| `canPostHuman` | `Storage::send_room_message` の `$kind = 'human'` 分岐の `$active`。verified Worlds を Human 投稿権限には含めない |
+| `canPostWorld` | `Storage::send_room_message` の `worlds.contains` と同一 transaction 内 `room_world` 検査。`unison_server.rs::handle_rooms` は `ConnState::verified()` を渡す |
+| `deleteMessage` / `ownedSender` | `Storage::delete_room_message`。`as_world=None` は Human ID 一致 / World owner・Org 代理権 / Room 管理者の和。`as_world=Some` は検証済み World と sender kind/ID の厳密一致 |
+| `erase` / `project` | `Storage::delete_room_message` の `body = ''`, `target = NONE` と同ファイル `FIELDS` の削除済み JSON null 変換 |
+
+`inactive_cannot_read_or_post` は direct/org のいずれも active でなく、検証済み World と
+Room 所属 World の共通要素もない任意の入力を拒否する。pending・退出/除名の定理は
+その具体例。World だけが除外されても Human 自身が所属していれば読取権は残る。
+`world_only_cannot_post_as_human` は World 経由だけの読取権を Human 投稿へ転用できないことを示す。
+削除の `access` は現在の `canAccessRoom` の結果、`manager` は現在の Room owner または
+Org owner/admin の結果、`ownsWorld(w)` はその World の永続 owner / active Presence owner と
+Human usr_id・legacy sub・現在 active な Org membership の照合結果を入力する。
+HTTP では `asWorld=none`、Unison でも省略時は同じ経路である。指定時は管理者でも
+他 World / Human のメッセージを削除できない。World 所有情報の由来・Org 代理権の再検査、
+接続の verification gate と DB transaction の同期は Rust 統合テストの対象とする。
+
+保証範囲: ID は Nat、本文は List Char、target は Option (List Char) として抽象化する。
+JSON の null と DB の空文字/NONE は `project` と `erase` の別の型で表す。
+DB のトランザクション分離・リトライ、JWT 検証、文字数制限、ネットワーク配送は証明対象外。
+全 51 定理に 0 axioms と禁止 17 トークンのプリフライトを要求する。Rust の抽出証明ではない。

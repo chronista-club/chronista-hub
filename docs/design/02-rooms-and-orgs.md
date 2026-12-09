@@ -1,6 +1,6 @@
 # 02. Organization と Room
 
-> **Status**: Draft
+> **Status**: Active
 > **Related**: spec 02、`mem_1ChqdipcHPGHz7NodRjagE`
 > **対象**: `crates/chronista-hub-server/src/rooms.rs`, `crates/chronista-hub-server/src/storage/rooms.rs`, `crates/chronista-hub-server/src/presence.rs`, `crates/chronista-hub-server/src/unison_server.rs`, `migrations/015_orgs_and_rooms.surql`
 
@@ -38,7 +38,7 @@ Org 作成は個人行を、Org membership 変更は Org 行を、Room 変更は
   `{roomId, name, orgUser, createdBy, createdAt, members, worlds, invites}` を返す。
 - Room の invite/accept/delete は Org と同じ path 構造。招待は active メンバー、取消は
   本人または直接 owner。除名は直接 owner または Org owner/admin。
-- 最後の Room owner は他の直接メンバーを残して抜けられない。自分だけなら Room 自体を削除する。
+- 最後の Room owner は他の直接メンバーを残して抜けられない。自分だけなら Room 自体と mailbox メッセージを同一トランザクションで削除する。
   Org 経由のアクセスは独立した権限源であり、直接 membership の削除では消えない。
 - `POST .../worlds`: `{nodeId}`。Room 側許可と `hub_resource` / active Presence の owner 検査を
   両方通す。Org 代理権も現在の membership で検査する。削除は `DELETE .../worlds/{nodeId}`。
@@ -60,3 +60,4 @@ Org 作成は個人行を、Org membership 変更は Org 行を、Room 変更は
 ## Status log
 
 - 2026-12-09: PR 2-1 の認可・同時変更・購読失効の設計。
+- 2026-12-09: PR 2-2 で mailbox の削除を Room 削除へ統合。[design 03](03-room-mailbox.md) を追加。

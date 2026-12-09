@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.8.0" {
+protocol "chronista-hub" version="0.9.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -91,6 +91,70 @@ protocol "chronista-hub" version="0.8.0" {
             returns "Snapshot" {
                 field "event" type="string" required=#true
                 field "presence" type="json" required=#true
+            }
+        }
+    }
+
+    channel "rooms" from="client" lifetime="persistent" {
+        request "ListRooms" description="Authenticated human memberships plus rooms containing Worlds verified on this connection." {
+            returns "Rooms" {
+                field "rooms" type="json" required=#true
+                field "invites" type="json" required=#true
+            }
+        }
+        request "SendMessage" description="Persist text with an atomic per-room seq. as_world requires a verified, enrolled World; absent means current Human membership." {
+            field "room_id" type="string" required=#true
+            field "body" type="string" required=#true
+            field "target" type="string"
+            field "as_world" type="string"
+            returns "RoomMessage" {
+                field "msgId" type="string" required=#true
+                field "roomId" type="string" required=#true
+                field "seq" type="json" required=#true
+                field "senderKind" type="string" required=#true
+                field "senderId" type="string" required=#true
+                field "body" type="json" required=#true
+                field "target" type="json"
+                field "deleted" type="json" required=#true
+                field "createdAt" type="string" required=#true
+                field "deletedAt" type="json"
+            }
+        }
+        request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100." {
+            field "room_id" type="string" required=#true
+            field "after_seq" type="json"
+            field "limit" type="json"
+            returns "MessagePage" {
+                field "messages" type="json" required=#true
+                field "hasMore" type="json" required=#true
+                field "lastSeq" type="json" required=#true
+            }
+        }
+        request "DeleteMessage" description="Sender or room manager only. Erases body and target; idempotent tombstone keeps seq." {
+            field "room_id" type="string" required=#true
+            field "msg_id" type="string" required=#true
+            field "as_world" type="string"
+            returns "RoomMessage" {
+                field "msgId" type="string" required=#true
+                field "roomId" type="string" required=#true
+                field "seq" type="json" required=#true
+                field "senderKind" type="string" required=#true
+                field "senderId" type="string" required=#true
+                field "body" type="json"
+                field "target" type="json"
+                field "deleted" type="json" required=#true
+                field "createdAt" type="string" required=#true
+                field "deletedAt" type="json"
+            }
+        }
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or World verification." {
+            field "room_id" type="string" required=#true
+            field "after_seq" type="json"
+            returns "RoomSnapshot" {
+                field "event" type="string" required=#true
+                field "roomId" type="string" required=#true
+                field "lastSeq" type="json" required=#true
+                field "messages" type="json" required=#true
             }
         }
     }

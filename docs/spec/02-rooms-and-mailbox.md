@@ -1,6 +1,6 @@
 # 02. 場と郵便受け
 
-> **Status**: Draft
+> **Status**: Active
 > **Related**: spec 01、`mem_1ChqdipcHPGHz7NodRjagE`
 
 ## Abstract
@@ -39,6 +39,58 @@ Room に招き入れる VP World も所有者の意思を必要とする。
   現在のアクセス権が必要。退出・除名・World 除外後、開いている購読も最新の権限で再評価し、
   見えなくなったカードは内容を含まない `removed` として通知する。
 
+## Mailbox
+
+Room はテキストを永続保存し、Room ごとに 1 から連続する `seq` を割り当てる。
+採番・認可・保存は同一トランザクション。失敗した投稿は seq を消費しない。
+本文は trim 後 1..=4000 Unicode scalar values。任意の `target` は trim 後 1..=128 scalar values、
+制御文字不可。target は `agent@world` 等の宛先ヒントであり、配信対象やアクセス権を変えない。
+
+`RoomMessage` の JSON は camelCase:
+`msgId`, `roomId`, `seq`, `senderKind` (`human` / `vp-world`), `senderId`,
+`body`, `target`, `deleted`, `createdAt`, `deletedAt`。
+Human の senderId は `usr_...`、World は所有者検証済みの `nd_...`。
+削除は tombstone を残し、seq・送信者・作成時刻を維持する。
+DB 本文は空文字、target は NONE に消し、JSON body/target は null、deleted は true とする。
+再削除は同じ tombstone を返す。単独最後の Room owner 退出による Room 削除はメッセージも同時に消す。
+
+| HTTP（全て user-jwt） | 応答 |
+|---|---|
+| `POST /v1/rooms/{room}/messages` `{body,target?}` | Human として投稿。201 + RoomMessage |
+| `GET /v1/rooms/{room}/messages?after_seq=0&limit=100` | seq > after_seq の昇順。`{messages,hasMore,lastSeq}` |
+| `DELETE /v1/rooms/{room}/messages/{msg_id}` | 200 + tombstone |
+| `GET /v1/rooms/{room}/events?after_seq=N` | SSE snapshot、message、message_deleted、revoked |
+
+limit は 1..=200。範囲外や不正な入力は 400、未認証は 401、現在アクセス権なしは 403、
+Room/メッセージ不在は 404。lastSeq は Room の最新採番でありページ末尾とは異なる。
+次ページは返された最後のメッセージの seq を使う。
+
+削除は現在の Room アクセスを前提に、Human 送信者本人、World 所有者/現在の代理人、
+Room owner、Org owner/admin が可能。一般メンバーが他人のメッセージを消すことはできない。
+
+SSE の初回 snapshot は `{roomId,lastSeq,messages}`。
+after_seq 指定時の snapshot は未読を最大200件（削除済みは tombstone）、省略時は空 messages と現在 lastSeq。
+残りの未読は同じ購読上で seq 昇順の message / message_deleted として配信する。
+lastSeq は Room 最新値を示す。cursor は snapshot に含めた末尾 seq（空なら指定 after_seq）、
+after_seq 未指定時だけ lastSeq とする。各バッチ間と各イベント送信前に現在権限を再検査する。
+以降の `message` は新規 RoomMessage、`message_deleted` は tombstone。
+通知合流後も DB から未配信分を読み直す。購読中の既存 seq の削除も通知する。
+オフライン中に既読 seq が削除されたかを再確認する場合は、その seq より前の after_seq から読み直す。
+
+Unison protocol 0.9.0 の `rooms` チャネルは認証済み user principal を必要とする。
+`ListRooms` は Human membership と同一接続で検証済み World の Room 在籍の和。
+`ListMessages` / `SubscribeRoom` も同じアクセス規則を使う。
+`SendMessage` の as_world 省略時は Human 直接/Org membership、指定時はその World が
+接続で検証済みかつ Room に在籍していることを要求する。
+`DeleteMessage` の as_world 指定時は検証済み World と元の senderKind/senderId の一致を要求する。
+
+Unison の入力は snake_case（room_id、after_seq、msg_id、as_world）、応答は HTTP と同じ camelCase。
+`SubscribeRoom` は専用チャネルで snapshot 応答後、message / message_deleted Event を受け取る。
+HTTP/Unison とも、退出・除名・World 除外・検証喪失・Room 削除後は配送前に現在権限を再検査し、
+`revoked` `{roomId}` を送って終了する。DB 障害時も古い権限を使わず接続を閉じる。
+コミット後の購読再評価を保証し、既にソケットへ渡したデータの到着時刻は保証しない。
+
 ## Status log
 
 - 2026-12-09: PR 2-1 の境界と PR 2-2 の範囲を定義。
+- 2026-12-09: PR 2-2 の永続郵便受け、HTTP/SSE・Unison、共通 Rust SDK を Active 化。

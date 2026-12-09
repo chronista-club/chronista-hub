@@ -40,6 +40,32 @@ const ROOM_THEOREMS = [
   "naive_enroll_steals_foreign_world",
 ];
 
+const MAILBOX_THEOREMS = [
+  "world_only_cannot_post_as_human",
+  "anonymous_cannot_delete_message",
+  "ordinary_delete_requires_sender_or_manager",
+  "world_owner_or_delegate_can_delete",
+  "verified_world_alone_cannot_delete_without_as_world",
+  "as_world_cannot_delete_human_message",
+  "as_world_cannot_delete_other_world",
+  "as_world_requires_verification",
+  "matching_verified_world_can_delete",
+  "anonymous_cannot_read_or_post",
+  "inactive_cannot_read_or_post",
+  "pending_invite_cannot_read_or_post",
+  "departed_member_cannot_read_or_post",
+  "unverified_world_cannot_post",
+  "unenrolled_world_cannot_post",
+  "deletion_requires_current_access",
+  "foreign_human_cannot_delete",
+  "sender_can_delete",
+  "manager_can_delete",
+  "tombstone_preserves_seq",
+  "tombstone_erases_storage",
+  "tombstone_hides_payload",
+  "naive_deleted_flag_leaks_payload",
+];
+
 // #print axioms だけではすり抜ける kernel / elaborator の抜け道を、コメント除去後のソースで拒否する。
 const FORBIDDEN: ReadonlyArray<[string, RegExp]> = [
   ["sorry", /\bsorry\b/],
@@ -92,7 +118,7 @@ const failures: string[] = [];
 const fail = (msg: string) => failures.push(msg);
 
 for (const [NAMESPACE, theorems] of [
-  ["PresenceCore", EXPECTED_THEOREMS], ["RoomAuthzCore", ROOM_THEOREMS],
+  ["PresenceCore", EXPECTED_THEOREMS], ["RoomAuthzCore", ROOM_THEOREMS], ["MailboxCore", MAILBOX_THEOREMS],
 ] as const) {
   const LEAN_FILE = join(LEAN_DIR, `${NAMESPACE}.lean`);
   const stripped = stripComments(readFileSync(LEAN_FILE, "utf8"));
@@ -144,5 +170,5 @@ if (failures.length > 0) {
   process.exit(1);
 }
 console.log(
-  `PASS Lean 4: ${EXPECTED_THEOREMS.length + ROOM_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
+  `PASS Lean 4: ${EXPECTED_THEOREMS.length + ROOM_THEOREMS.length + MAILBOX_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
 );

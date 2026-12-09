@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 
 use axum::{
     Json, Router,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
     routing::{delete, get, post},
@@ -14,7 +14,7 @@ use crate::{
     app::{AppError, AppState, require_user},
     model::UserEntry,
     presence::{Caller, PresenceHub, PresenceKind, is_presence_id, resolve_caller},
-    storage::{MembershipScope, RoomFault},
+    storage::{MembershipScope, MessageDeletion, MessageInput, RoomFault},
 };
 
 #[derive(Clone)]
@@ -69,6 +69,12 @@ pub fn router(app: AppState, hub: PresenceHub) -> Router<AppState> {
         .route("/v1/orgs/{handle}/members/{user}", delete(org_remove))
         .route("/v1/rooms", get(list_rooms).post(create_room))
         .route("/v1/rooms/{room}", get(room_detail))
+        .route(
+            "/v1/rooms/{room}/messages",
+            get(messages).post(send_message),
+        )
+        .route("/v1/rooms/{room}/messages/{msg}", delete(delete_message))
+        .route("/v1/rooms/{room}/events", get(events))
         .route("/v1/rooms/{room}/invites", post(room_invite))
         .route("/v1/rooms/{room}/invites/accept", post(room_accept))
         .route("/v1/rooms/{room}/invites/{user}", delete(room_cancel))
@@ -388,4 +394,138 @@ async fn remove_world(
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
     change_world(&st, &c, &room, &node, false).await
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewMessage {
+    body: String,
+    target: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+struct MessageQuery {
+    after_seq: Option<u64>,
+    limit: Option<usize>,
+}
+
+async fn send_message(
+    State(st): State<RoomsState>,
+    Path(room): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<NewMessage>,
+) -> ApiResult {
+    let c = caller(&st, &headers).await?;
+    let message = st
+        .app
+        .storage
+        .send_room_message(
+            &room,
+            &c,
+            &BTreeSet::new(),
+            &MessageInput {
+                body: req.body,
+                target: req.target,
+                as_world: None,
+            },
+        )
+        .await?;
+    st.hub.notify_mailbox();
+    Ok((StatusCode::CREATED, Json(message)).into_response())
+}
+
+async fn messages(
+    State(st): State<RoomsState>,
+    Path(room): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<MessageQuery>,
+) -> ApiResult {
+    let c = caller(&st, &headers).await?;
+    Ok(Json(
+        st.app
+            .storage
+            .list_room_messages(
+                &room,
+                &c,
+                &BTreeSet::new(),
+                q.after_seq.unwrap_or(0),
+                q.limit.unwrap_or(100),
+            )
+            .await?,
+    )
+    .into_response())
+}
+
+async fn delete_message(
+    State(st): State<RoomsState>,
+    Path((room, msg)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> ApiResult {
+    let c = caller(&st, &headers).await?;
+    let worlds = BTreeSet::new();
+    let current = st
+        .app
+        .storage
+        .room_message(&room, &c, &worlds, &msg)
+        .await?;
+    let owner = st.hub.owner_of(PresenceKind::VpWorld, &current.sender_id);
+    let message = st
+        .app
+        .storage
+        .delete_room_message(
+            &room,
+            &c,
+            &worlds,
+            MessageDeletion {
+                msg_id: &msg,
+                as_world: None,
+                active_owner: owner.as_deref(),
+            },
+        )
+        .await?;
+    st.hub.notify_mailbox();
+    Ok(Json(message).into_response())
+}
+
+async fn events(
+    State(st): State<RoomsState>,
+    Path(room): Path<String>,
+    headers: HeaderMap,
+    Query(q): Query<MessageQuery>,
+) -> ApiResult {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    let c = caller(&st, &headers).await?;
+    if q.after_seq.is_some_and(|s| s > i64::MAX as u64) {
+        return Err(RoomFault::BadRequest.into());
+    }
+    let sub = crate::mailbox::RoomSubscription::open(
+        st.app.storage.clone(),
+        st.hub.clone(),
+        room,
+        c,
+        &BTreeSet::new(),
+        q.after_seq,
+    )
+    .await?;
+    let stream = futures_util::stream::unfold(sub, |mut sub| async move {
+        match sub.next_event(&BTreeSet::new()).await {
+            Ok(Some(event)) => Some((
+                Ok::<_, std::convert::Infallible>(
+                    Event::default()
+                        .event(event.name)
+                        .json_data(event.data)
+                        .expect("JSON value"),
+                ),
+                sub,
+            )),
+            Ok(None) => None,
+            Err(e) => {
+                tracing::warn!(error = %e, "closing mailbox subscription");
+                None
+            }
+        }
+    });
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response())
 }

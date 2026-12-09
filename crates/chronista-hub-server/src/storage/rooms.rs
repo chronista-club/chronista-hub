@@ -74,7 +74,7 @@ LET $manager = $actor_role IN ['owner', 'admin'];
 LET $active = $actor_role IN ['owner', 'admin', 'member'];
 ";
 
-const ROOM_CONTEXT: &str = "
+pub(super) const ROOM_CONTEXT: &str = "
 LET $room = (SELECT * FROM ONLY type::record('room', $scope));
 IF $room = NONE { THROW 'rooms:not_found' };
 IF $room.org_user != NONE {
@@ -371,6 +371,7 @@ impl Storage {
                     IF array::len((SELECT VALUE member_user FROM room_member WHERE room_id = $scope)) > 1 { THROW 'rooms:conflict' };
                     DELETE room_invite WHERE room_id = $scope;
                     DELETE room_world WHERE room_id = $scope;
+                    DELETE room_message WHERE room_id = $scope;
                     DELETE type::record('room', $scope);
                 };",
         };
