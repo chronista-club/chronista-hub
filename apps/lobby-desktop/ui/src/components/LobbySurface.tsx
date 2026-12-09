@@ -1,0 +1,1779 @@
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  onCleanup,
+  Show,
+} from "solid-js";
+import type {
+  ActiveRoom,
+  ConnectionStatus,
+  FieldEntry,
+  HumanEntry,
+  Invite,
+  LobbyBridge,
+  LobbyHostState,
+  Organization,
+  Room,
+  RoomMessage,
+  Visibility,
+  WorldEntry,
+} from "../bridge";
+import {
+  applyDocumentTheme,
+  LOBBY_THEMES,
+  normalizeTheme,
+} from "../theme";
+
+export interface LobbySurfaceProps {
+  bridge: LobbyBridge;
+  class?: string;
+  /** When true, applies theme only on `.lobby-surface` instead of `document.documentElement`. */
+  embedded?: boolean;
+}
+
+type DoorMode = "off" | Visibility;
+
+function connectionLabel(conn: ConnectionStatus): string {
+  switch (conn.state) {
+    case "connected":
+      return "接続中";
+    case "connecting":
+      return "接続しています…";
+    case "reconnecting":
+      return `再接続中 (${conn.attempt})`;
+    case "disconnected":
+      return "未接続";
+  }
+}
+
+export function LobbySurface(props: LobbySurfaceProps) {
+  const [hostState, setHostState] = createSignal<LobbyHostState>(
+    props.bridge.getState(),
+  );
+  const [notice, setNotice] = createSignal<{
+    tone: "info" | "error";
+    text: string;
+  } | null>(null);
+
+  // Profile / handle claim drafts
+  const [handleDraft, setHandleDraft] = createSignal("");
+  const [editingDisplayName, setEditingDisplayName] = createSignal(false);
+  const [displayNameDraft, setDisplayNameDraft] = createSignal("");
+
+  // Door / presence drafts
+  const [statusDraft, setStatusDraft] = createSignal("");
+  const [appDraft, setAppDraft] = createSignal("");
+  const [statusEdited, setStatusEdited] = createSignal(false);
+  const [sharedGroups, setSharedGroups] = createSignal<string[]>([]);
+  const [doorPickerMode, setDoorPickerMode] = createSignal<DoorMode | null>(
+    null,
+  );
+
+  // Places creation drafts
+  const [showNewOrg, setShowNewOrg] = createSignal(false);
+  const [orgHandleDraft, setOrgHandleDraft] = createSignal("");
+  const [orgNameDraft, setOrgNameDraft] = createSignal("");
+  const [activeOrgManage, setActiveOrgManage] = createSignal<string | null>(
+    null,
+  );
+  const [orgInviteUserDraft, setOrgInviteUserDraft] = createSignal("");
+
+  const [showNewRoom, setShowNewRoom] = createSignal(false);
+  const [roomNameDraft, setRoomNameDraft] = createSignal("");
+  const [roomOrgDraft, setRoomOrgDraft] = createSignal("");
+
+  // Active room conversation & drawer drafts
+  const [messageDraft, setMessageDraft] = createSignal("");
+  const [targetAgentWorld, setTargetAgentWorld] = createSignal(false);
+  const [customTargetDraft, setCustomTargetDraft] = createSignal("");
+  const [showCustomTarget, setShowCustomTarget] = createSignal(false);
+  const [showRoomDrawer, setShowRoomDrawer] = createSignal(false);
+  const [roomInviteDraft, setRoomInviteDraft] = createSignal("");
+  const [worldNodeDraft, setWorldNodeDraft] = createSignal("");
+
+  // Subscribe to bridge pushes
+  const unsub = props.bridge.subscribe((push) => {
+    if (push.kind === "state") {
+      setHostState(push.state);
+    } else if (push.kind === "event") {
+      const ev = push.event;
+      if (ev.type === "roomRevoked") {
+        setShowRoomDrawer(false);
+        setNotice({
+          tone: "info",
+          text: `Room (${ev.roomId}) へのアクセスが終了したため、ロビーに戻りました。`,
+        });
+      } else if (ev.type === "authenticationFailed") {
+        setNotice({ tone: "error", text: `認証エラー: ${ev.message}` });
+      } else if (ev.type === "error") {
+        setNotice({ tone: "error", text: ev.message });
+      }
+    } else if (push.kind === "commandResult" && !push.ok && push.error) {
+      setNotice({ tone: "error", text: push.error });
+    }
+  });
+  onCleanup(unsub);
+
+  const theme = createMemo(() => normalizeTheme(hostState().theme));
+  createEffect(
+    () => ({ t: theme(), embedded: Boolean(props.embedded) }),
+    ({ t, embedded }) => {
+      if (!embedded) {
+        applyDocumentTheme(t);
+      }
+    },
+  );
+
+  const snapshot = createMemo(() => hostState().snapshot);
+  const me = createMemo(() => snapshot().me);
+  const myPresence = createMemo(() => snapshot().myPresence);
+
+  // Sync presence drafts when server myPresence changes and user isn't actively typing
+  createEffect(
+    () => myPresence(),
+    (p) => {
+      if (!statusEdited()) {
+        setStatusDraft(p?.summary.statusText ?? "");
+        setAppDraft(p?.summary.app ?? "");
+      }
+      if (p?.visibility === "shared" && p.audience?.groups) {
+        setSharedGroups(p.audience.groups);
+      }
+      if (p) {
+        setDoorPickerMode(null);
+      }
+    },
+  );
+
+  const currentDoor = createMemo<DoorMode>(() => {
+    const picker = doorPickerMode();
+    if (picker === "shared") return "shared";
+    const p = myPresence();
+    if (!p) return "off";
+    return p.visibility;
+  });
+
+  // Track last sent markRead per room to avoid duplicate commands
+  let lastMarkedRoom = "";
+  let lastMarkedSeq = 0;
+
+  createEffect(
+    () => {
+      const active = snapshot().activeRoom;
+      if (!active) return null;
+      const highestDelivered =
+        active.messages.length > 0
+          ? active.messages[active.messages.length - 1]!.seq
+          : 0;
+      return {
+        roomId: active.roomId,
+        readSeq: active.readSeq,
+        highestDelivered,
+      };
+    },
+    (info) => {
+      if (!info) {
+        lastMarkedRoom = "";
+        lastMarkedSeq = 0;
+        return;
+      }
+      if (info.roomId !== lastMarkedRoom) {
+        lastMarkedRoom = info.roomId;
+        lastMarkedSeq = info.readSeq;
+      }
+      if (
+        info.highestDelivered > info.readSeq &&
+        info.highestDelivered > lastMarkedSeq
+      ) {
+        lastMarkedSeq = info.highestDelivered;
+        void props.bridge.send({ cmd: "markRead", seq: info.highestDelivered });
+      }
+    },
+  );
+
+  const activeRoomObj = createMemo<Room | null>(() => {
+    const active = snapshot().activeRoom;
+    if (!active) return null;
+    return (
+      snapshot().rooms.find((r) => r.roomId === active.roomId) ?? {
+        roomId: active.roomId,
+        name: active.roomId,
+        orgUser: null,
+        createdBy: "",
+        createdAt: "",
+      }
+    );
+  });
+
+  const orgByUsrId = createMemo(() => {
+    const map = new Map<string, Organization>();
+    for (const org of snapshot().orgs) {
+      map.set(org.usrId, org);
+    }
+    return map;
+  });
+
+  const roomUnread = (room: Room): number => {
+    const active = snapshot().activeRoom;
+    if (active && active.roomId === room.roomId) {
+      return Math.max(0, active.lastSeq - active.readSeq);
+    }
+    const prog = hostState().roomProgress[room.roomId];
+    if (!prog) return 0;
+    return Math.max(0, prog.lastSeq - prog.readSeq);
+  };
+
+  const ownedWorlds = createMemo(() => {
+    const myId = me()?.usrId;
+    if (!myId) return [];
+    const orgIds = new Set(snapshot().orgs.map((o) => o.usrId));
+    return snapshot().worlds.filter(
+      (w) => w.owner === myId || orgIds.has(w.owner),
+    );
+  });
+
+  const isRoomManager = createMemo(() => {
+    const myId = me()?.usrId;
+    const room = activeRoomObj();
+    if (!myId || !room) return false;
+    if (room.createdBy === myId) return true;
+    if (room.orgUser) {
+      const org = orgByUsrId().get(room.orgUser);
+      if (org && (org.role === "owner" || org.role === "admin")) return true;
+    }
+    const detail = hostState().activeRoomDetail;
+    if (detail && detail.roomId === room.roomId) {
+      return detail.members.some(
+        (m) =>
+          m.memberUser === myId && (m.role === "owner" || m.role === "admin"),
+      );
+    }
+    return false;
+  });
+
+  const canDeleteMessage = (msg: RoomMessage): boolean => {
+    if (msg.deleted) return false;
+    const myId = me()?.usrId;
+    if (!myId) return false;
+    if (isRoomManager()) return true;
+    if (msg.senderKind === "human" && msg.senderId === myId) return true;
+    if (msg.senderKind === "vp-world") {
+      return ownedWorlds().some((w) => w.id === msg.senderId);
+    }
+    return false;
+  };
+
+  const humanLabel = (entry: HumanEntry): string => {
+    const profile = me();
+    if (profile && entry.id === profile.usrId) {
+      if (profile.displayName && profile.handle) {
+        return `${profile.displayName} (@${profile.handle})`;
+      }
+      if (profile.handle) return `@${profile.handle}`;
+      if (profile.displayName) return profile.displayName;
+      return "自分";
+    }
+    return entry.id;
+  };
+
+  const effectiveSummary = () => ({
+    statusText: statusDraft().trim() || null,
+    app: appDraft().trim() || null,
+  });
+
+  const selectDoor = async (mode: DoorMode) => {
+    setNotice(null);
+    if (mode === "off") {
+      setDoorPickerMode(null);
+      await props.bridge.send({ cmd: "clearMyPresence" });
+      return;
+    }
+    if (mode === "shared") {
+      const existing = sharedGroups().filter((g) => g.length > 0);
+      if (existing.length === 0) {
+        // Default to active room or first available room/org if present; otherwise open chip selector
+        const fallbackGroup =
+          snapshot().activeRoom?.roomId ??
+          snapshot().rooms[0]?.roomId ??
+          snapshot().orgs[0]?.usrId;
+        if (!fallbackGroup) {
+          setDoorPickerMode("shared");
+          setNotice({
+            tone: "info",
+            text: "指定公開にするには Organization または Room に参加してください。",
+          });
+          return;
+        }
+        setSharedGroups([fallbackGroup]);
+        setDoorPickerMode(null);
+        const s = effectiveSummary();
+        await props.bridge.send({
+          cmd: "setMyPresence",
+          visibility: "shared",
+          statusText: s.statusText,
+          app: s.app,
+          audienceGroups: [fallbackGroup],
+        });
+        setStatusEdited(false);
+        return;
+      }
+      setDoorPickerMode(null);
+      const s = effectiveSummary();
+      await props.bridge.send({
+        cmd: "setMyPresence",
+        visibility: "shared",
+        statusText: s.statusText,
+        app: s.app,
+        audienceGroups: existing,
+      });
+      setStatusEdited(false);
+      return;
+    }
+    setDoorPickerMode(null);
+    const s = effectiveSummary();
+    await props.bridge.send({
+      cmd: "setMyPresence",
+      visibility: mode,
+      statusText: s.statusText,
+      app: s.app,
+    });
+    setStatusEdited(false);
+  };
+
+  const toggleSharedGroup = async (groupId: string) => {
+    const current = new Set(sharedGroups());
+    if (current.has(groupId)) {
+      current.delete(groupId);
+    } else {
+      current.add(groupId);
+    }
+    const next = Array.from(current);
+    setSharedGroups(next);
+    if (next.length > 0 && currentDoor() === "shared") {
+      const s = effectiveSummary();
+      await props.bridge.send({
+        cmd: "setMyPresence",
+        visibility: "shared",
+        statusText: s.statusText,
+        app: s.app,
+        audienceGroups: next,
+      });
+      setStatusEdited(false);
+    } else if (next.length === 0) {
+      setDoorPickerMode("shared");
+    }
+  };
+
+  const submitPresenceText = async (ev: Event) => {
+    ev.preventDefault();
+    const door = currentDoor();
+    const targetVisibility: Visibility = door === "off" ? "private" : door;
+    const s = effectiveSummary();
+    if (targetVisibility === "shared" && sharedGroups().length === 0) {
+      setNotice({
+        tone: "info",
+        text: "公開先の Organization または Room を 1 つ以上選んでください。",
+      });
+      return;
+    }
+    const res = await props.bridge.send({
+      cmd: "setMyPresence",
+      visibility: targetVisibility,
+      statusText: s.statusText,
+      app: s.app,
+      audienceGroups:
+        targetVisibility === "shared" ? sharedGroups() : undefined,
+    });
+    if (res.ok) setStatusEdited(false);
+  };
+
+  const submitClaimHandle = async (ev: Event) => {
+    ev.preventDefault();
+    const clean = handleDraft().trim().replace(/^@/, "");
+    if (!clean) return;
+    const res = await props.bridge.send({
+      cmd: "claimInitialHandle",
+      handle: clean,
+    });
+    if (res.ok) {
+      setHandleDraft("");
+    }
+  };
+
+  const submitDisplayName = async (ev: Event) => {
+    ev.preventDefault();
+    const val = displayNameDraft().trim();
+    const res = await props.bridge.send({
+      cmd: "updateDisplayName",
+      displayName: val.length > 0 ? val : null,
+    });
+    if (res.ok) {
+      setEditingDisplayName(false);
+    }
+  };
+
+  const submitCreateOrg = async (ev: Event) => {
+    ev.preventDefault();
+    const handle = orgHandleDraft().trim().replace(/^@/, "");
+    if (!handle) return;
+    const name = orgNameDraft().trim();
+    const res = await props.bridge.send({
+      cmd: "createOrg",
+      handle,
+      displayName: name.length > 0 ? name : null,
+    });
+    if (res.ok) {
+      setOrgHandleDraft("");
+      setOrgNameDraft("");
+      setShowNewOrg(false);
+    }
+  };
+
+  const submitCreateRoom = async (ev: Event) => {
+    ev.preventDefault();
+    const name = roomNameDraft().trim();
+    if (!name) return;
+    const org = roomOrgDraft().trim();
+    const res = await props.bridge.send({
+      cmd: "createRoom",
+      name,
+      org: org.length > 0 ? org : null,
+    });
+    if (res.ok) {
+      setRoomNameDraft("");
+      setRoomOrgDraft("");
+      setShowNewRoom(false);
+    }
+  };
+
+  const activeTarget = createMemo<string | null>(() => {
+    if (targetAgentWorld()) return "agent@world";
+    const custom = customTargetDraft().trim();
+    return showCustomTarget() && custom.length > 0 ? custom : null;
+  });
+
+  const sendCurrentMessage = async () => {
+    const active = snapshot().activeRoom;
+    const body = messageDraft().trim();
+    if (!active || !body) return;
+    const target = activeTarget();
+    const res = await props.bridge.send({
+      cmd: "sendMessage",
+      roomId: active.roomId,
+      body,
+      target,
+    });
+    if (res.ok) {
+      setMessageDraft("");
+    }
+  };
+
+  return (
+    <div
+      class={`lobby-surface${props.class ? ` ${props.class}` : ""}`}
+      data-theme={theme()}
+      data-testid="lobby-surface"
+    >
+      <header class="lobby-topbar">
+        <div class="lobby-brand">
+          <span class="lobby-brand-title">Chronista Lobby</span>
+          <Show when={hostState().auth.status === "loggedIn"}>
+            <span class="lobby-conn-pill" data-testid="connection-status">
+              <span
+                class="presence-dot"
+                data-liveness={
+                  snapshot().connection.state === "connected"
+                    ? "connected"
+                    : snapshot().connection.state === "reconnecting"
+                      ? "grace"
+                      : undefined
+                }
+              />
+              <span>{connectionLabel(snapshot().connection)}</span>
+            </span>
+          </Show>
+        </div>
+
+        <div class="lobby-topbar-actions">
+          <label class="lobby-muted" for="lobby-theme-select">
+            テーマ
+          </label>
+          <select
+            id="lobby-theme-select"
+            class="lobby-select lobby-select-compact"
+            aria-label="テーマ切替"
+            data-testid="theme-select"
+            value={theme()}
+            onChange={(ev) => {
+              void props.bridge.send({
+                cmd: "setTheme",
+                theme: ev.currentTarget.value,
+              });
+            }}
+          >
+            <For each={LOBBY_THEMES}>
+              {(item) => <option value={item.id}>{item.label}</option>}
+            </For>
+          </select>
+
+          <Show when={hostState().auth.status === "loggedIn"}>
+            <button
+              type="button"
+              class="lobby-btn lobby-btn-quiet"
+              data-testid="refresh-btn"
+              onClick={() => void props.bridge.send({ cmd: "refresh" })}
+            >
+              更新
+            </button>
+            <button
+              type="button"
+              class="lobby-btn lobby-btn-quiet"
+              data-testid="logout-btn"
+              onClick={() => void props.bridge.send({ cmd: "logout" })}
+            >
+              ログアウト
+            </button>
+          </Show>
+        </div>
+      </header>
+
+      <Show when={notice()} keyed>
+        {(item) => (
+          <div
+            class="lobby-notice"
+            data-tone={item.tone}
+            data-testid="lobby-notice"
+            role={item.tone === "error" ? "alert" : "status"}
+          >
+            <span>{item.text}</span>
+            <button
+              type="button"
+              class="lobby-btn lobby-btn-quiet"
+              aria-label="通知を閉じる"
+              onClick={() => setNotice(null)}
+            >
+              閉じる
+            </button>
+          </div>
+        )}
+      </Show>
+
+      <Show
+        when={hostState().auth.status === "loggedIn"}
+        fallback={
+          <main class="lobby-auth-stage">
+            <section class="lobby-auth-card" aria-labelledby="lobby-auth-title">
+              <h1 id="lobby-auth-title" class="lobby-auth-heading">
+                静かなロビーへ
+              </h1>
+              <p class="lobby-auth-Lead">
+                Creo ID でサインインすると、Unison 接続で仲間の気配と Room
+                郵便受けにつながります。
+              </p>
+              <div class="lobby-endpoint-tag" data-testid="hub-endpoint">
+                <span>Hub</span>
+                <span>{hostState().hub.unisonEndpoint}</span>
+              </div>
+
+              <Show when={hostState().auth.error} keyed>
+                {(err) => (
+                  <p
+                    class="lobby-auth-error"
+                    role="alert"
+                    data-testid="auth-error"
+                  >
+                    {err}
+                  </p>
+                )}
+              </Show>
+
+              <Show
+                when={hostState().auth.status === "loggingIn"}
+                fallback={
+                  <button
+                    type="button"
+                    class="lobby-btn lobby-btn-primary"
+                    data-testid="login-start"
+                    onClick={() => {
+                      setNotice(null);
+                      void props.bridge.send({ cmd: "startLogin" });
+                    }}
+                  >
+                    Creo ID でログイン
+                  </button>
+                }
+              >
+                <div class="lobby-auth-waiting" data-testid="login-waiting">
+                  <span>ブラウザで Creo ID の認証完了を待っています…</span>
+                  <button
+                    type="button"
+                    class="lobby-btn"
+                    data-testid="login-cancel"
+                    onClick={() =>
+                      void props.bridge.send({ cmd: "cancelLogin" })
+                    }
+                  >
+                    キャンセル
+                  </button>
+                </div>
+              </Show>
+            </section>
+          </main>
+        }
+      >
+        <div
+          class="lobby-workspace"
+          data-room-open={snapshot().activeRoom ? "true" : "false"}
+        >
+          {/* Left / Ambient Column: My Door, Presence Roster, Places */}
+          <aside class="lobby-ambient-column" aria-label="自分の扉と気配">
+            {/* My Door Card */}
+            <section class="lobby-card" data-testid="my-door-card">
+              <div class="lobby-section-header">
+                <h2 class="lobby-section-title">自分の扉</h2>
+                <Show when={me()} keyed>
+                  {(profile) => (
+                    <div class="lobby-inline-row">
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="edit-display-name-btn"
+                        onClick={() => {
+                          setDisplayNameDraft(profile.displayName ?? "");
+                          setEditingDisplayName(!editingDisplayName());
+                        }}
+                      >
+                        呼び名
+                      </button>
+                      <Show when={profile.handle !== null}>
+                        <button
+                          type="button"
+                          class="lobby-btn lobby-btn-quiet"
+                          data-testid="open-settings"
+                          onClick={() =>
+                            void props.bridge.send({ cmd: "openSettings" })
+                          }
+                        >
+                          設定
+                        </button>
+                      </Show>
+                    </div>
+                  )}
+                </Show>
+              </div>
+
+              <Show
+                when={me()}
+                keyed
+                fallback={
+                  <span class="lobby-muted">プロフィールを同期しています…</span>
+                }
+              >
+                {(profile) => (
+                  <>
+                    <Show
+                      when={profile.handle}
+                      keyed
+                      fallback={
+                        <form
+                          class="lobby-section"
+                          data-testid="claim-handle-form"
+                          onSubmit={(ev) => void submitClaimHandle(ev)}
+                        >
+                          <span class="lobby-muted">
+                            最初の @handle を決めると、Organization
+                            作成や招待が使えるようになります。
+                          </span>
+                          <div class="lobby-inline-row">
+                            <input
+                              type="text"
+                              class="lobby-input"
+                              placeholder="handle (例: mito)"
+                              aria-label="初回 handle"
+                              data-testid="claim-handle-input"
+                              value={handleDraft()}
+                              onInput={(ev) =>
+                                setHandleDraft(ev.currentTarget.value)
+                              }
+                            />
+                            <button
+                              type="submit"
+                              class="lobby-btn lobby-btn-primary"
+                              data-testid="claim-handle-submit"
+                            >
+                              取得
+                            </button>
+                          </div>
+                        </form>
+                      }
+                    >
+                      {(h) => (
+                        <div
+                          class="lobby-inline-row"
+                          data-testid="my-handle-display"
+                        >
+                          <strong>
+                            {profile.displayName
+                              ? `${profile.displayName} `
+                              : ""}
+                          </strong>
+                          <span class="lobby-muted">@{h}</span>
+                        </div>
+                      )}
+                    </Show>
+
+                    <Show when={editingDisplayName()}>
+                      <form
+                        class="lobby-inline-row"
+                        data-testid="display-name-form"
+                        onSubmit={(ev) => void submitDisplayName(ev)}
+                      >
+                        <input
+                          type="text"
+                          class="lobby-input"
+                          placeholder="呼び名 (空欄で解除)"
+                          aria-label="呼び名"
+                          data-testid="display-name-input"
+                          value={displayNameDraft()}
+                          onInput={(ev) =>
+                            setDisplayNameDraft(ev.currentTarget.value)
+                          }
+                        />
+                        <button
+                          type="submit"
+                          class="lobby-btn lobby-btn-primary"
+                        >
+                          保存
+                        </button>
+                      </form>
+                    </Show>
+                  </>
+                )}
+              </Show>
+
+              {/* One-touch Door Selector */}
+              <div
+                class="lobby-door-grid"
+                role="radiogroup"
+                aria-label="扉の公開範囲"
+              >
+                {(
+                  [
+                    { id: "off", label: "消灯" },
+                    { id: "private", label: "自分のみ" },
+                    { id: "shared", label: "指定公開" },
+                    { id: "public", label: "全体公開" },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    type="button"
+                    role="radio"
+                    class="lobby-door-btn"
+                    aria-checked={currentDoor() === opt.id ? "true" : "false"}
+                    data-door={opt.id}
+                    data-testid={`door-${opt.id}`}
+                    onClick={() => void selectDoor(opt.id)}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Shared Audience Group Chips */}
+              <Show when={currentDoor() === "shared"}>
+                <div class="lobby-section" data-testid="shared-audience-picker">
+                  <span class="lobby-muted">気配を届ける場</span>
+                  <div class="lobby-chip-wrap">
+                    <For each={snapshot().orgs}>
+                      {(org) => (
+                        <button
+                          type="button"
+                          class="lobby-chip"
+                          data-active={
+                            sharedGroups().includes(org.usrId)
+                              ? "true"
+                              : "false"
+                          }
+                          data-testid={`audience-org-${org.handle}`}
+                          onClick={() => void toggleSharedGroup(org.usrId)}
+                        >
+                          @{org.handle}
+                        </button>
+                      )}
+                    </For>
+                    <For each={snapshot().rooms}>
+                      {(room) => (
+                        <button
+                          type="button"
+                          class="lobby-chip"
+                          data-active={
+                            sharedGroups().includes(room.roomId)
+                              ? "true"
+                              : "false"
+                          }
+                          data-testid={`audience-room-${room.roomId}`}
+                          onClick={() => void toggleSharedGroup(room.roomId)}
+                        >
+                          # {room.name}
+                        </button>
+                      )}
+                    </For>
+                  </div>
+                </div>
+              </Show>
+
+              {/* Status text / app quick input */}
+              <form
+                class="lobby-inline-row"
+                data-testid="presence-status-form"
+                onSubmit={(ev) => void submitPresenceText(ev)}
+              >
+                <input
+                  type="text"
+                  class="lobby-input"
+                  placeholder="いま何してる？"
+                  aria-label="ひとこと気配"
+                  data-testid="presence-status-input"
+                  value={statusDraft()}
+                  onInput={(ev) => {
+                    setStatusEdited(true);
+                    setStatusDraft(ev.currentTarget.value);
+                  }}
+                />
+                <input
+                  type="text"
+                  class="lobby-input"
+                  style="max-width: 6.2rem;"
+                  placeholder="app"
+                  aria-label="作業中アプリ"
+                  data-testid="presence-app-input"
+                  value={appDraft()}
+                  onInput={(ev) => {
+                    setStatusEdited(true);
+                    setAppDraft(ev.currentTarget.value);
+                  }}
+                />
+                <button
+                  type="submit"
+                  class="lobby-btn"
+                  data-testid="presence-status-save"
+                >
+                  灯す
+                </button>
+              </form>
+            </section>
+
+            {/* Ambient Presence Roster (3 quiet sections) */}
+            <section class="lobby-section" data-testid="roster-people">
+              <div class="lobby-section-header">
+                <h2 class="lobby-section-title">
+                  People ({snapshot().humans.length})
+                </h2>
+              </div>
+              <div class="lobby-roster-list">
+                <For
+                  each={snapshot().humans}
+                  fallback={<span class="lobby-muted">灯っている扉はありません</span>}
+                >
+                  {(entry: HumanEntry) => (
+                    <div
+                      class="lobby-roster-row"
+                      data-testid={`human-${entry.id}`}
+                    >
+                      <div class="lobby-roster-main">
+                        <span
+                          class="presence-dot"
+                          data-liveness={entry.liveness}
+                          title={
+                            entry.liveness === "connected" ? "接続中" : "猶予中"
+                          }
+                        />
+                        <div class="lobby-roster-text">
+                          <span class="lobby-roster-primary">
+                            {humanLabel(entry)}
+                          </span>
+                          <Show when={entry.summary.statusText} keyed>
+                            {(st) => <span class="lobby-roster-sub">{st}</span>}
+                          </Show>
+                        </div>
+                      </div>
+                      <div class="lobby-inline-row">
+                        <Show when={entry.summary.app} keyed>
+                          {(app) => <span class="lobby-badge">{app}</span>}
+                        </Show>
+                      </div>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </section>
+
+            <section class="lobby-section" data-testid="roster-worlds">
+              <div class="lobby-section-header">
+                <h2 class="lobby-section-title">
+                  Worlds ({snapshot().worlds.length})
+                </h2>
+              </div>
+              <div class="lobby-roster-list">
+                <For
+                  each={snapshot().worlds}
+                  fallback={
+                    <span class="lobby-muted">稼働中の World はありません</span>
+                  }
+                >
+                  {(world: WorldEntry) => {
+                    const laneCount = () =>
+                      world.summary.activeLanes ?? world.summary.lanes.length;
+                    return (
+                      <div
+                        class="lobby-roster-row"
+                        data-testid={`world-${world.id}`}
+                      >
+                        <div class="lobby-roster-main">
+                          <span
+                            class="presence-dot"
+                            data-liveness={world.liveness}
+                            title={
+                              world.liveness === "connected"
+                                ? "接続中"
+                                : "猶予中"
+                            }
+                          />
+                          <div class="lobby-roster-text">
+                            <span class="lobby-roster-primary">
+                              {world.summary.name ?? world.id}
+                            </span>
+                            <span class="lobby-roster-sub">{world.id}</span>
+                          </div>
+                        </div>
+                        <div class="lobby-inline-row">
+                          <Show when={laneCount() > 0}>
+                            <span class="lobby-badge">
+                              {laneCount()} lanes
+                            </span>
+                          </Show>
+                          <Show when={world.summary.hasWorldAgent}>
+                            <span class="lobby-badge lobby-badge-agent">
+                              agent@world
+                            </span>
+                          </Show>
+                        </div>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </section>
+
+            <section class="lobby-section" data-testid="roster-fields">
+              <div class="lobby-section-header">
+                <h2 class="lobby-section-title">
+                  Fields ({snapshot().fields.length})
+                </h2>
+              </div>
+              <div class="lobby-roster-list">
+                <For
+                  each={snapshot().fields}
+                  fallback={
+                    <span class="lobby-muted">開いている Field はありません</span>
+                  }
+                >
+                  {(field: FieldEntry) => (
+                    <div
+                      class="lobby-roster-row"
+                      data-testid={`field-${field.id}`}
+                    >
+                      <div class="lobby-roster-main">
+                        <span
+                          class="presence-dot"
+                          data-liveness={field.liveness}
+                          title={
+                            field.liveness === "connected" ? "接続中" : "猶予中"
+                          }
+                        />
+                        <div class="lobby-roster-text">
+                          <span class="lobby-roster-primary">
+                            {field.summary.title ?? field.id}
+                          </span>
+                          <Show when={field.summary.performer} keyed>
+                            {(perf) => (
+                              <span class="lobby-roster-sub">{perf}</span>
+                            )}
+                          </Show>
+                        </div>
+                      </div>
+                      <Show
+                        when={
+                          field.summary.occupancy !== null &&
+                          field.summary.occupancy !== undefined
+                        }
+                      >
+                        <span class="lobby-badge">
+                          {field.summary.occupancy} 人
+                        </span>
+                      </Show>
+                    </div>
+                  )}
+                </For>
+              </div>
+            </section>
+
+            {/* Places: Invites, Organizations, Rooms */}
+            <section class="lobby-section" data-testid="places-section">
+              <div class="lobby-section-header">
+                <h2 class="lobby-section-title">場 (Organizations & Rooms)</h2>
+                <div class="lobby-inline-row">
+                  <Show when={me()?.handle}>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      data-testid="toggle-new-org"
+                      onClick={() => setShowNewOrg(!showNewOrg())}
+                    >
+                      + Org
+                    </button>
+                  </Show>
+                  <button
+                    type="button"
+                    class="lobby-btn lobby-btn-quiet"
+                    data-testid="toggle-new-room"
+                    onClick={() => setShowNewRoom(!showNewRoom())}
+                  >
+                    + Room
+                  </button>
+                </div>
+              </div>
+
+              {/* Pending Invites Tray */}
+              <Show
+                when={
+                  snapshot().orgInvites.length > 0 ||
+                  snapshot().roomInvites.length > 0
+                }
+              >
+                <div class="lobby-roster-list" data-testid="invites-tray">
+                  <For each={snapshot().orgInvites}>
+                    {(inv: Invite) => {
+                      const orgRef = inv.orgUser ?? "";
+                      return (
+                        <div
+                          class="lobby-invite-row"
+                          data-testid={`org-invite-${orgRef}`}
+                        >
+                          <span>Org 招待: {orgRef}</span>
+                          <div class="lobby-inline-row">
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-primary"
+                              data-testid={`accept-org-${orgRef}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "acceptOrgInvite",
+                                  handle: orgRef,
+                                })
+                              }
+                            >
+                              参加
+                            </button>
+                            <button
+                              type="button"
+                              class="lobby-btn"
+                              data-testid={`decline-org-${orgRef}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "cancelOrgInvite",
+                                  handle: orgRef,
+                                  user: me()?.usrId ?? inv.inviteeUser,
+                                })
+                              }
+                            >
+                              辞退
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                  <For each={snapshot().roomInvites}>
+                    {(inv: Invite) => {
+                      const roomId = inv.roomId ?? "";
+                      return (
+                        <div
+                          class="lobby-invite-row"
+                          data-testid={`room-invite-${roomId}`}
+                        >
+                          <span>Room 招待: {roomId}</span>
+                          <div class="lobby-inline-row">
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-primary"
+                              data-testid={`accept-room-${roomId}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "acceptRoomInvite",
+                                  roomId,
+                                })
+                              }
+                            >
+                              参加
+                            </button>
+                            <button
+                              type="button"
+                              class="lobby-btn"
+                              data-testid={`decline-room-${roomId}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "cancelRoomInvite",
+                                  roomId,
+                                  user: me()?.usrId ?? inv.inviteeUser,
+                                })
+                              }
+                            >
+                              辞退
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+
+              {/* + Org Form */}
+              <Show when={showNewOrg()}>
+                <form
+                  class="lobby-card"
+                  data-testid="create-org-form"
+                  onSubmit={(ev) => void submitCreateOrg(ev)}
+                >
+                  <input
+                    type="text"
+                    class="lobby-input"
+                    placeholder="org handle (例: studio-team)"
+                    aria-label="Organization handle"
+                    data-testid="create-org-handle"
+                    value={orgHandleDraft()}
+                    onInput={(ev) =>
+                      setOrgHandleDraft(ev.currentTarget.value)
+                    }
+                  />
+                  <input
+                    type="text"
+                    class="lobby-input"
+                    placeholder="表示名 (任意)"
+                    aria-label="Organization 表示名"
+                    data-testid="create-org-name"
+                    value={orgNameDraft()}
+                    onInput={(ev) => setOrgNameDraft(ev.currentTarget.value)}
+                  />
+                  <div class="lobby-inline-row">
+                    <button
+                      type="submit"
+                      class="lobby-btn lobby-btn-primary"
+                      data-testid="create-org-submit"
+                    >
+                      Org を作成
+                    </button>
+                  </div>
+                </form>
+              </Show>
+
+              {/* + Room Form */}
+              <Show when={showNewRoom()}>
+                <form
+                  class="lobby-card"
+                  data-testid="create-room-form"
+                  onSubmit={(ev) => void submitCreateRoom(ev)}
+                >
+                  <input
+                    type="text"
+                    class="lobby-input"
+                    placeholder="Room 名"
+                    aria-label="Room 名"
+                    data-testid="create-room-name"
+                    value={roomNameDraft()}
+                    onInput={(ev) => setRoomNameDraft(ev.currentTarget.value)}
+                  />
+                  <Show when={snapshot().orgs.length > 0}>
+                    <select
+                      class="lobby-select"
+                      aria-label="所属 Organization"
+                      data-testid="create-room-org"
+                      value={roomOrgDraft()}
+                      onChange={(ev) =>
+                        setRoomOrgDraft(ev.currentTarget.value)
+                      }
+                    >
+                      <option value="">独立 Room</option>
+                      <For each={snapshot().orgs}>
+                        {(org) => (
+                          <option value={org.handle}>@{org.handle}</option>
+                        )}
+                      </For>
+                    </select>
+                  </Show>
+                  <div class="lobby-inline-row">
+                    <button
+                      type="submit"
+                      class="lobby-btn lobby-btn-primary"
+                      data-testid="create-room-submit"
+                    >
+                      Room を作成
+                    </button>
+                  </div>
+                </form>
+              </Show>
+
+              {/* Organizations Chips */}
+              <Show when={snapshot().orgs.length > 0}>
+                <div class="lobby-chip-wrap" data-testid="orgs-list">
+                  <For each={snapshot().orgs}>
+                    {(org) => (
+                      <button
+                        type="button"
+                        class="lobby-chip"
+                        data-active={
+                          activeOrgManage() === org.handle ? "true" : "false"
+                        }
+                        data-testid={`org-chip-${org.handle}`}
+                        onClick={() => {
+                          const next =
+                            activeOrgManage() === org.handle
+                              ? null
+                              : org.handle;
+                          setActiveOrgManage(next);
+                          if (next) {
+                            void props.bridge.send({
+                              cmd: "getOrgDetail",
+                              handle: next,
+                            });
+                          }
+                        }}
+                      >
+                        @{org.handle}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+
+              <Show when={activeOrgManage()} keyed>
+                {(orgHandle) => (
+                  <form
+                    class="lobby-card"
+                    data-testid="org-invite-form"
+                    onSubmit={(ev) => {
+                      ev.preventDefault();
+                      const u = orgInviteUserDraft().trim();
+                      if (!u) return;
+                      void props.bridge
+                        .send({
+                          cmd: "inviteOrgMember",
+                          handle: orgHandle,
+                          user: u,
+                          role: "member",
+                        })
+                        .then((r) => {
+                          if (r.ok) setOrgInviteUserDraft("");
+                        });
+                    }}
+                  >
+                    <span class="lobby-muted">@{orgHandle} にメンバーを招待</span>
+                    <div class="lobby-inline-row">
+                      <input
+                        type="text"
+                        class="lobby-input"
+                        placeholder="@handle"
+                        aria-label="Org 招待先"
+                        value={orgInviteUserDraft()}
+                        onInput={(ev) =>
+                          setOrgInviteUserDraft(ev.currentTarget.value)
+                        }
+                      />
+                      <button type="submit" class="lobby-btn">
+                        招待
+                      </button>
+                    </div>
+                  </form>
+                )}
+              </Show>
+
+              {/* Rooms List */}
+              <div class="lobby-room-list" data-testid="rooms-list">
+                <For
+                  each={snapshot().rooms}
+                  fallback={
+                    <span class="lobby-muted">参加中の Room はありません</span>
+                  }
+                >
+                  {(room: Room) => {
+                    const selected = () =>
+                      snapshot().activeRoom?.roomId === room.roomId;
+                    const unread = () => roomUnread(room);
+                    const org = () =>
+                      room.orgUser ? orgByUsrId().get(room.orgUser) : undefined;
+                    return (
+                      <button
+                        type="button"
+                        class="lobby-room-item"
+                        data-selected={selected() ? "true" : "false"}
+                        data-testid={`room-item-${room.roomId}`}
+                        onClick={() => {
+                          void props.bridge.send({
+                            cmd: "selectRoom",
+                            roomId: room.roomId,
+                          });
+                        }}
+                      >
+                        <span class="lobby-inline-row">
+                          <span># {room.name}</span>
+                          <Show when={org()} keyed>
+                            {(o) => (
+                              <span class="lobby-badge">@{o.handle}</span>
+                            )}
+                          </Show>
+                        </span>
+                        <Show when={unread() > 0}>
+                          <span
+                            class="lobby-unread-pill"
+                            data-testid={`room-unread-${room.roomId}`}
+                          >
+                            {unread()}
+                          </span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </section>
+          </aside>
+
+          {/* Right / Active Room Mailbox Pane */}
+          <main class="lobby-room-column" aria-label="Room 郵便受け">
+            <Show
+              when={snapshot().activeRoom}
+              keyed
+              fallback={
+                <div class="lobby-room-empty" data-testid="no-active-room">
+                  <span>左の Room を選ぶと、郵便受けが開きます。</span>
+                  <span class="lobby-muted">
+                    閉じている間も気配は静かに灯り続けます。
+                  </span>
+                </div>
+              }
+            >
+              {(active: ActiveRoom) => (
+                <>
+                  <div class="lobby-room-header">
+                    <div class="lobby-inline-row">
+                      <strong># {activeRoomObj()?.name ?? active.roomId}</strong>
+                      <span class="lobby-muted">
+                        {active.subscribed ? "購読中" : "同期待ち"}
+                      </span>
+                    </div>
+                    <div class="lobby-inline-row">
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="room-drawer-toggle"
+                        aria-expanded={showRoomDrawer() ? "true" : "false"}
+                        onClick={() => {
+                          const next = !showRoomDrawer();
+                          setShowRoomDrawer(next);
+                          if (next) {
+                            void props.bridge.send({
+                              cmd: "getRoomDetail",
+                              roomId: active.roomId,
+                            });
+                          }
+                        }}
+                      >
+                        詳細
+                      </button>
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="room-close-btn"
+                        onClick={() => {
+                          setShowRoomDrawer(false);
+                          void props.bridge.send({
+                            cmd: "selectRoom",
+                            roomId: null,
+                          });
+                        }}
+                      >
+                        ロビーへ
+                      </button>
+                    </div>
+                  </div>
+
+                  <div class="lobby-room-body">
+                    <div class="lobby-messages-pane">
+                      <div
+                        class="lobby-messages-scroll"
+                        data-testid="room-messages"
+                      >
+                        <For
+                          each={active.messages}
+                          fallback={
+                            <span class="lobby-muted">
+                              まだメッセージはありません。最初の一言を置いてみましょう。
+                            </span>
+                          }
+                        >
+                          {(msg: RoomMessage) => (
+                            <article
+                              class="lobby-msg"
+                              data-sender-kind={msg.senderKind}
+                              data-tombstone={msg.deleted ? "true" : "false"}
+                              data-testid={`msg-seq-${msg.seq}`}
+                            >
+                              <div class="lobby-msg-meta">
+                                <div class="lobby-msg-meta-left">
+                                  <span>#{msg.seq}</span>
+                                  <Show when={msg.senderKind === "vp-world"}>
+                                    <span class="lobby-badge">World</span>
+                                  </Show>
+                                  <span>
+                                    {msg.senderId === me()?.usrId
+                                      ? me()?.handle
+                                        ? `@${me()!.handle}`
+                                        : msg.senderId
+                                      : msg.senderId}
+                                  </span>
+                                  <Show
+                                    when={!msg.deleted ? msg.target : null}
+                                    keyed
+                                  >
+                                    {(target) => (
+                                      <span
+                                        class="lobby-msg-target"
+                                        data-testid={`msg-target-${msg.seq}`}
+                                      >
+                                        → {target}
+                                      </span>
+                                    )}
+                                  </Show>
+                                </div>
+
+                                <Show when={canDeleteMessage(msg)}>
+                                  <button
+                                    type="button"
+                                    class="lobby-btn lobby-btn-quiet"
+                                    data-testid={`delete-msg-${msg.msgId}`}
+                                    onClick={() =>
+                                      void props.bridge.send({
+                                        cmd: "deleteMessage",
+                                        roomId: active.roomId,
+                                        msgId: msg.msgId,
+                                      })
+                                    }
+                                  >
+                                    削除
+                                  </button>
+                                </Show>
+                              </div>
+
+                              <Show
+                                when={!msg.deleted}
+                                fallback={
+                                  <p class="lobby-msg-body">
+                                    削除されたメッセージ
+                                  </p>
+                                }
+                              >
+                                <p class="lobby-msg-body">{msg.body ?? ""}</p>
+                              </Show>
+                            </article>
+                          )}
+                        </For>
+                      </div>
+
+                      <form
+                        class="lobby-composer"
+                        data-testid="message-composer"
+                        onSubmit={(ev) => {
+                          ev.preventDefault();
+                          void sendCurrentMessage();
+                        }}
+                      >
+                        <div class="lobby-inline-row">
+                          <button
+                            type="button"
+                            class="lobby-chip"
+                            data-active={targetAgentWorld() ? "true" : "false"}
+                            data-testid="target-agent-world"
+                            onClick={() => {
+                              const next = !targetAgentWorld();
+                              setTargetAgentWorld(next);
+                              if (next) setShowCustomTarget(false);
+                            }}
+                          >
+                            → agent@world
+                          </button>
+                          <button
+                            type="button"
+                            class="lobby-chip"
+                            data-active={showCustomTarget() ? "true" : "false"}
+                            data-testid="target-custom-toggle"
+                            onClick={() => {
+                              const next = !showCustomTarget();
+                              setShowCustomTarget(next);
+                              if (next) setTargetAgentWorld(false);
+                            }}
+                          >
+                            宛先指定…
+                          </button>
+                          <Show when={showCustomTarget()}>
+                            <input
+                              type="text"
+                              class="lobby-input"
+                              style="max-width: 12rem;"
+                              placeholder="agent@..."
+                              aria-label="メッセージの target"
+                              data-testid="target-custom-input"
+                              value={customTargetDraft()}
+                              onInput={(ev) =>
+                                setCustomTargetDraft(ev.currentTarget.value)
+                              }
+                            />
+                          </Show>
+                        </div>
+
+                        <div class="lobby-inline-row">
+                          <textarea
+                            class="lobby-textarea"
+                            placeholder="メッセージを置く (Enter で送信 / Shift+Enter で改行)"
+                            aria-label="メッセージ本文"
+                            data-testid="message-input"
+                            value={messageDraft()}
+                            onInput={(ev) =>
+                              setMessageDraft(ev.currentTarget.value)
+                            }
+                            onKeyDown={(ev) => {
+                              if (
+                                ev.key === "Enter" &&
+                                !ev.shiftKey &&
+                                !ev.isComposing
+                              ) {
+                                ev.preventDefault();
+                                void sendCurrentMessage();
+                              }
+                            }}
+                          />
+                          <button
+                            type="submit"
+                            class="lobby-btn lobby-btn-primary"
+                            data-testid="message-send"
+                          >
+                            送信
+                          </button>
+                        </div>
+                      </form>
+                    </div>
+
+                    {/* Room Details Drawer */}
+                    <Show when={showRoomDrawer()}>
+                      <aside
+                        class="lobby-drawer"
+                        aria-label="Room 詳細"
+                        data-testid="room-drawer"
+                      >
+                        <div class="lobby-section">
+                          <h3 class="lobby-section-title">メンバー</h3>
+                          <div class="lobby-roster-list">
+                            <For
+                              each={hostState().activeRoomDetail?.members ?? []}
+                              fallback={
+                                <span class="lobby-muted">読み込み中…</span>
+                              }
+                            >
+                              {(member) => (
+                                <div class="lobby-inline-row">
+                                  <span>{member.memberUser}</span>
+                                  <span class="lobby-badge">{member.role}</span>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+
+                          <form
+                            class="lobby-inline-row"
+                            data-testid="room-invite-form"
+                            onSubmit={(ev) => {
+                              ev.preventDefault();
+                              const u = roomInviteDraft().trim();
+                              if (!u) return;
+                              void props.bridge
+                                .send({
+                                  cmd: "inviteRoomMember",
+                                  roomId: active.roomId,
+                                  user: u,
+                                })
+                                .then((r) => {
+                                  if (r.ok) setRoomInviteDraft("");
+                                });
+                            }}
+                          >
+                            <input
+                              type="text"
+                              class="lobby-input"
+                              placeholder="@handle を招待"
+                              aria-label="Room 招待先"
+                              data-testid="room-invite-input"
+                              value={roomInviteDraft()}
+                              onInput={(ev) =>
+                                setRoomInviteDraft(ev.currentTarget.value)
+                              }
+                            />
+                            <button
+                              type="submit"
+                              class="lobby-btn"
+                              data-testid="room-invite-submit"
+                            >
+                              招待
+                            </button>
+                          </form>
+                        </div>
+
+                        <div class="lobby-section">
+                          <h3 class="lobby-section-title">参加中の VP Worlds</h3>
+                          <div class="lobby-roster-list">
+                            <For
+                              each={hostState().activeRoomDetail?.worlds ?? []}
+                              fallback={
+                                <span class="lobby-muted">
+                                  登録された World はありません
+                                </span>
+                              }
+                            >
+                              {(nodeId) => (
+                                <div
+                                  class="lobby-roster-row"
+                                  data-testid={`enrolled-world-${nodeId}`}
+                                >
+                                  <span>{nodeId}</span>
+                                  <button
+                                    type="button"
+                                    class="lobby-btn lobby-btn-quiet"
+                                    data-testid={`remove-world-${nodeId}`}
+                                    onClick={() =>
+                                      void props.bridge.send({
+                                        cmd: "removeWorld",
+                                        roomId: active.roomId,
+                                        nodeId,
+                                      })
+                                    }
+                                  >
+                                    外す
+                                  </button>
+                                </div>
+                              )}
+                            </For>
+                          </div>
+
+                          <Show when={ownedWorlds().length > 0}>
+                            <div class="lobby-chip-wrap">
+                              <For each={ownedWorlds()}>
+                                {(w) => (
+                                  <button
+                                    type="button"
+                                    class="lobby-chip"
+                                    data-testid={`quick-enroll-${w.id}`}
+                                    onClick={() =>
+                                      void props.bridge.send({
+                                        cmd: "addWorld",
+                                        roomId: active.roomId,
+                                        nodeId: w.id,
+                                      })
+                                    }
+                                  >
+                                    + {w.summary.name ?? w.id}
+                                  </button>
+                                )}
+                              </For>
+                            </div>
+                          </Show>
+
+                          <form
+                            class="lobby-inline-row"
+                            data-testid="enroll-world-form"
+                            onSubmit={(ev) => {
+                              ev.preventDefault();
+                              const nd = worldNodeDraft().trim();
+                              if (!nd) return;
+                              void props.bridge
+                                .send({
+                                  cmd: "addWorld",
+                                  roomId: active.roomId,
+                                  nodeId: nd,
+                                })
+                                .then((r) => {
+                                  if (r.ok) setWorldNodeDraft("");
+                                });
+                            }}
+                          >
+                            <input
+                              type="text"
+                              class="lobby-input"
+                              placeholder="nd_..."
+                              aria-label="参加させる World node_id"
+                              data-testid="enroll-world-input"
+                              value={worldNodeDraft()}
+                              onInput={(ev) =>
+                                setWorldNodeDraft(ev.currentTarget.value)
+                              }
+                            />
+                            <button
+                              type="submit"
+                              class="lobby-btn"
+                              data-testid="enroll-world-submit"
+                            >
+                              追加
+                            </button>
+                          </form>
+                        </div>
+
+                        <Show when={me()} keyed>
+                          {(profile) => (
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-danger"
+                              data-testid="leave-room-btn"
+                              onClick={() => {
+                                setShowRoomDrawer(false);
+                                void props.bridge
+                                  .send({
+                                    cmd: "removeRoomMember",
+                                    roomId: active.roomId,
+                                    user: profile.usrId,
+                                  })
+                                  .then(() =>
+                                    props.bridge.send({
+                                      cmd: "selectRoom",
+                                      roomId: null,
+                                    }),
+                                  );
+                              }}
+                            >
+                              この Room から退出
+                            </button>
+                          )}
+                        </Show>
+                      </aside>
+                    </Show>
+                  </div>
+                </>
+              )}
+            </Show>
+          </main>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
+export default LobbySurface;

@@ -1,8 +1,8 @@
 # 03. Unison ロビー
 
 > **Status**: Active
-> **Related**: spec 01、spec 02、`mem_1ChrGL9eBVKgCicPsq64Lx`（Conception `mem_1ChrCzBSvKi5EHCxjxNNQx`）
-> **How**: [design 04](../design/04-unison-lobby-core.md)、使い方は [guide 03](../guide/03-lobby-core.md)
+> **Related**: spec 01、spec 02、`mem_1ChrGL9eBVKgCicPsq64Lx`、`mem_1ChrPATrqUdFeRTFWak1L3`（Conception `mem_1ChrCzBSvKi5EHCxjxNNQx`）
+> **How**: [design 04](../design/04-unison-lobby-core.md) / [design 05](../design/05-lobby-desktop.md)、使い方は [guide 03](../guide/03-lobby-core.md) / [guide 04](../guide/04-lobby-desktop.md)
 
 ## Abstract
 
@@ -21,8 +21,9 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 ## Scope
 
 - 対象: Unison `account` チャネル（本人プロフィール・呼び名・初回 handle）、`rooms` の Organization 7 RPC・
-  Room 管理 7 RPC、Rust SDK の型付き API、`chronista-hub-lobby-core`（PKCE 認証・既読カーソル・`LobbyEngine`）。
-- 対象外: デスクトップ GUI 本体（`apps/lobby-desktop`）、SwiftUI アプリ本体（`apps/lobby-apple`）、Remote MCP `/mcp`、
+  Room 管理 7 RPC、Rust SDK の型付き API、`chronista-hub-lobby-core`（PKCE 認証・既読カーソル・`LobbyEngine`）、
+  デスクトップ GUI 本体（`apps/lobby-desktop` — SolidJS 2 + Creo UI 埋め込みバンドル `<LobbySurface />` と macOS / Windows ネイティブシェル `chronista-lobby`）。
+- 対象外: SwiftUI アプリ本体（`apps/lobby-apple`）、Remote MCP `/mcp`、
   handle の改名（30 日クールダウン・100 日取り置きは Web `/settings` に委ねる）。DB migration は追加しない。
 
 ## Requirements
@@ -77,4 +78,6 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 - Rust: `crates/chronista-hub-server/tests/unison_lobby.rs`（0.10.0 の RPC 契約）、
   `crates/chronista-hub-sdk/tests/unison_only_sdk.rs`（HTTP を使わない一連の流れ）、
   `crates/chronista-hub-lobby-core/tests/lobby_engine.rs`（2 つの `LobbyEngine` による E2E）、
-  `crates/chronista-hub-lobby-core/tests/auth_flow.rs`（loopback callback・code 交換・refresh）。
+  `crates/chronista-hub-lobby-core/tests/auth_flow.rs`（loopback callback・code 交換・refresh）、
+  `apps/lobby-desktop/native/tests/bridge_e2e.rs`（`LobbyBridgeHost` による PKCE ログイン → Unison ロビー操作 → ログアウト E2E）。
+- UI: `apps/lobby-desktop/ui/scripts/test-dom.mjs`（`happy-dom` での `<LobbySurface />` 操作・既読進行・tombstone・`RoomRevoked` 検証）。

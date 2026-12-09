@@ -27,6 +27,11 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      - uses: oven-sh/setup-bun@v2
+
+      - name: lobby-desktop UI (typecheck / test / build)
+        run: cd apps/lobby-desktop/ui && bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
+
       - name: fmt
         run: cargo fmt --all -- --check
 

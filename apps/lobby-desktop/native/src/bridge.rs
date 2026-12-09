@@ -1,0 +1,1209 @@
+//! OS-independent Host <-> WebView IPC bridge (`LobbyBridgeHost`).
+//!
+//! Compiled and tested on macOS, Windows, and Linux CI. Drives `Authenticator` (PKCE S256
+//! loopback login + 0600 `FileTokenStore`) and `LobbyEngine` (Unison QUIC + `FileCursorStore`),
+//! exposing the exact JSON `UiEnvelope` / `HostPush` contract consumed by `<LobbySurface />`.
+
+use std::collections::BTreeMap;
+use std::process::Command as ProcessCommand;
+use std::sync::Arc;
+
+use chronista_hub_lobby_core::auth::{
+    AuthError, Authenticator, FileTokenStore, LoopbackCallback, TokenStore,
+};
+use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
+use chronista_hub_lobby_core::{
+    Audience, HumanSummary, LobbyConfig, LobbyEngine, LobbyEvent, LobbySnapshot,
+    OrganizationDetail, RoomDetail, Visibility,
+};
+use reqwest::Url;
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::AbortHandle;
+
+use crate::config::{DesktopConfig, UiPrefs, normalize_theme};
+
+/// Validates an external URL before passing it to any OS browser launcher.
+///
+/// Only permits:
+/// - `https://<non-empty-host>...`
+/// - `http://127.0.0.1...`, `http://localhost...`, or `http://[::1]...` (local development / test IdP)
+///
+/// Rejects `file:`, `javascript:`, `data:`, custom schemes, remote `http:`, and control characters.
+pub fn validate_browser_url(raw: &str) -> Result<Url, String> {
+    if raw.is_empty() || raw.chars().any(|c| c.is_control()) {
+        return Err("rejected browser URL containing control characters or empty string".into());
+    }
+    let url = Url::parse(raw).map_err(|e| format!("invalid URL: {e}"))?;
+    match url.scheme() {
+        "https" => {
+            if url.host_str().is_none_or(|h| h.is_empty()) {
+                return Err("https URL is missing host".into());
+            }
+            Ok(url)
+        }
+        "http" => match url.host_str() {
+            Some("127.0.0.1" | "localhost" | "[::1]") => Ok(url),
+            other => Err(format!(
+                "refusing to open non-loopback http URL (host: {})",
+                other.unwrap_or("<none>")
+            )),
+        },
+        scheme => Err(format!(
+            "refusing to open disallowed URL scheme '{scheme}:'"
+        )),
+    }
+}
+
+pub trait BrowserOpener: Send + Sync {
+    fn open_validated(&self, url: &Url) -> Result<(), String>;
+}
+
+pub fn open_external_url(opener: &dyn BrowserOpener, raw: &str) -> Result<Url, String> {
+    let url = validate_browser_url(raw)?;
+    opener.open_validated(&url)?;
+    Ok(url)
+}
+
+#[derive(Debug, Default)]
+pub struct SystemBrowserOpener;
+
+impl BrowserOpener for SystemBrowserOpener {
+    fn open_validated(&self, url: &Url) -> Result<(), String> {
+        let s = url.as_str();
+        #[cfg(target_os = "macos")]
+        let spawn = ProcessCommand::new("/usr/bin/open").arg(s).spawn();
+
+        // Avoid `cmd.exe /c start` so `&` in OAuth query strings is never parsed as a shell operator.
+        #[cfg(target_os = "windows")]
+        let spawn = ProcessCommand::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", s])
+            .spawn();
+
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        let spawn = ProcessCommand::new("xdg-open").arg(s).spawn();
+
+        spawn
+            .map(|_| ())
+            .map_err(|e| format!("failed to launch system browser: {e}"))
+    }
+}
+
+/// Serializes a `HostPush` envelope into a JavaScript expression safe for `webview.evaluate_script`.
+pub fn encode_host_push_script(push: &HostPush) -> Result<String, serde_json::Error> {
+    let raw = serde_json::to_string(push)?;
+    let safe = raw
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029")
+        .replace("</", "<\\/");
+    Ok(format!(
+        "window.__LOBBY_PUSH__&&window.__LOBBY_PUSH__({safe});"
+    ))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AuthStatus {
+    LoggedOut,
+    LoggingIn,
+    LoggedIn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AuthView {
+    pub status: AuthStatus,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HubInfo {
+    pub unison_endpoint: String,
+    pub public_web_url: String,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomProgress {
+    pub last_seq: u64,
+    pub read_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyHostState {
+    pub auth: AuthView,
+    pub hub: HubInfo,
+    pub theme: String,
+    pub snapshot: LobbySnapshot,
+    pub active_room_detail: Option<RoomDetail>,
+    pub org_details: BTreeMap<String, OrganizationDetail>,
+    pub room_progress: BTreeMap<String, RoomProgress>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HostPush {
+    State {
+        state: Box<LobbyHostState>,
+    },
+    Event {
+        event: LobbyEvent,
+    },
+    #[serde(rename_all = "camelCase")]
+    CommandResult {
+        request_id: String,
+        ok: bool,
+        error: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UiEnvelope {
+    #[serde(default)]
+    pub request_id: Option<String>,
+    #[serde(flatten)]
+    pub command: UiCommand,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "cmd", rename_all = "camelCase")]
+pub enum UiCommand {
+    Ready,
+    SetTheme {
+        theme: String,
+    },
+    StartLogin,
+    CancelLogin,
+    Logout,
+    OpenSettings,
+    Refresh,
+    ClaimInitialHandle {
+        handle: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateDisplayName {
+        display_name: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    SetMyPresence {
+        status_text: Option<String>,
+        app: Option<String>,
+        visibility: Visibility,
+        #[serde(default)]
+        audience_groups: Vec<String>,
+        #[serde(default)]
+        audience_users: Vec<String>,
+        #[serde(default)]
+        audience_worlds: Vec<String>,
+    },
+    ClearMyPresence,
+    #[serde(rename_all = "camelCase")]
+    CreateOrg {
+        handle: String,
+        display_name: Option<String>,
+    },
+    GetOrgDetail {
+        handle: String,
+    },
+    InviteOrgMember {
+        handle: String,
+        user: String,
+        role: String,
+    },
+    AcceptOrgInvite {
+        handle: String,
+    },
+    CancelOrgInvite {
+        handle: String,
+        user: String,
+    },
+    RemoveOrgMember {
+        handle: String,
+        user: String,
+    },
+    CreateRoom {
+        name: String,
+        org: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    GetRoomDetail {
+        room_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    InviteRoomMember {
+        room_id: String,
+        user: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AcceptRoomInvite {
+        room_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CancelRoomInvite {
+        room_id: String,
+        user: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveRoomMember {
+        room_id: String,
+        user: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    AddWorld {
+        room_id: String,
+        node_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    RemoveWorld {
+        room_id: String,
+        node_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    SelectRoom {
+        room_id: Option<String>,
+    },
+    MarkRead {
+        seq: u64,
+    },
+    #[serde(rename_all = "camelCase")]
+    SendMessage {
+        room_id: String,
+        body: String,
+        target: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    DeleteMessage {
+        room_id: String,
+        msg_id: String,
+    },
+    Console {
+        level: String,
+        msg: String,
+    },
+}
+
+enum ActorMsg {
+    Ui(UiEnvelope),
+    InvalidUiJson {
+        error: String,
+    },
+    LoginFinished {
+        attempt_id: u64,
+        result: Result<Arc<Authenticator>, AuthError>,
+    },
+    SnapshotChanged {
+        generation: u64,
+        snapshot: Box<LobbySnapshot>,
+    },
+    EngineEvent {
+        generation: u64,
+        event: LobbyEvent,
+    },
+    RoomDetailFetched {
+        generation: u64,
+        room_id: String,
+        detail: Option<RoomDetail>,
+    },
+    OrgDetailFetched {
+        generation: u64,
+        handle: String,
+        detail: OrganizationDetail,
+    },
+    RpcDone {
+        request_id: Option<String>,
+        result: Result<(), String>,
+    },
+    Shutdown(oneshot::Sender<()>),
+}
+
+#[derive(Clone)]
+pub struct LobbyBridgeHandle {
+    tx: mpsc::UnboundedSender<ActorMsg>,
+}
+
+impl LobbyBridgeHandle {
+    pub fn dispatch(&self, envelope: UiEnvelope) {
+        let _ = self.tx.send(ActorMsg::Ui(envelope));
+    }
+
+    pub fn dispatch_json(&self, raw: &str) {
+        match serde_json::from_str::<UiEnvelope>(raw) {
+            Ok(env) => self.dispatch(env),
+            Err(e) => {
+                let _ = self.tx.send(ActorMsg::InvalidUiJson {
+                    error: format!("invalid UI command JSON: {e}"),
+                });
+            }
+        }
+    }
+
+    pub async fn shutdown(&self) {
+        let (tx, rx) = oneshot::channel();
+        if self.tx.send(ActorMsg::Shutdown(tx)).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
+
+struct ActiveLogin {
+    attempt_id: u64,
+    cancel_tx: Option<oneshot::Sender<()>>,
+    abort: AbortHandle,
+}
+
+impl ActiveLogin {
+    fn cancel(mut self) {
+        if let Some(tx) = self.cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        self.abort.abort();
+    }
+}
+
+struct ActiveEngine {
+    generation: u64,
+    authenticator: Arc<Authenticator>,
+    engine: Arc<LobbyEngine>,
+    watchers: Vec<AbortHandle>,
+}
+
+impl ActiveEngine {
+    async fn stop(self, clear_presence: bool) {
+        for w in self.watchers {
+            w.abort();
+        }
+        if clear_presence {
+            let _ = self.engine.clear_my_presence().await;
+        }
+        let _ = self.engine.shutdown().await;
+    }
+}
+
+pub struct LobbyBridgeHost {
+    config: DesktopConfig,
+    browser: Arc<dyn BrowserOpener>,
+    token_store: Arc<FileTokenStore>,
+    cursors: Arc<FileCursorStore>,
+    out_tx: mpsc::UnboundedSender<HostPush>,
+    self_tx: mpsc::UnboundedSender<ActorMsg>,
+    rx: mpsc::UnboundedReceiver<ActorMsg>,
+    state: LobbyHostState,
+    login_seq: u64,
+    active_login: Option<ActiveLogin>,
+    engine_gen: u64,
+    active_engine: Option<ActiveEngine>,
+}
+
+impl LobbyBridgeHost {
+    /// Spawns the `LobbyBridgeHost` actor on the active Tokio runtime.
+    /// If saved OIDC tokens exist on disk, automatically restores the session and starts `LobbyEngine`.
+    pub async fn spawn(
+        config: DesktopConfig,
+        browser: Arc<dyn BrowserOpener>,
+    ) -> anyhow::Result<(LobbyBridgeHandle, mpsc::UnboundedReceiver<HostPush>)> {
+        std::fs::create_dir_all(&config.data_dir)?;
+        let prefs = UiPrefs::load(&config.ui_prefs_path());
+        let token_store = Arc::new(FileTokenStore::new(config.tokens_path()));
+        let cursors = Arc::new(FileCursorStore::open(config.cursors_path())?);
+
+        let (out_tx, out_rx) = mpsc::unbounded_channel();
+        let (self_tx, rx) = mpsc::unbounded_channel();
+
+        let state = LobbyHostState {
+            auth: AuthView {
+                status: AuthStatus::LoggedOut,
+                error: None,
+            },
+            hub: HubInfo {
+                unison_endpoint: config.unison_endpoint.clone(),
+                public_web_url: config.public_web_url.clone(),
+            },
+            theme: prefs.theme,
+            snapshot: LobbySnapshot::default(),
+            active_room_detail: None,
+            org_details: BTreeMap::new(),
+            room_progress: BTreeMap::new(),
+        };
+
+        let mut host = Self {
+            config,
+            browser,
+            token_store,
+            cursors,
+            out_tx,
+            self_tx: self_tx.clone(),
+            rx,
+            state,
+            login_seq: 0,
+            active_login: None,
+            engine_gen: 0,
+            active_engine: None,
+        };
+
+        host.restore_saved_session().await;
+        tokio::spawn(host.run());
+
+        Ok((LobbyBridgeHandle { tx: self_tx }, out_rx))
+    }
+
+    async fn restore_saved_session(&mut self) {
+        let has_saved = match self.token_store.load() {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to read saved tokens.json");
+                false
+            }
+        };
+        if !has_saved {
+            return;
+        }
+        let redirect = format!("http://127.0.0.1:{}/callback", self.config.callback_port);
+        let oidc = self.config.oidc_config(redirect);
+        let auth = Arc::new(Authenticator::new(
+            oidc,
+            Arc::clone(&self.token_store) as Arc<dyn TokenStore>,
+        ));
+        match auth.valid_tokens().await {
+            Ok(_) => {
+                self.start_engine_with_auth(auth);
+            }
+            Err(AuthError::LoginRequired) => {
+                self.state.auth = AuthView {
+                    status: AuthStatus::LoggedOut,
+                    error: None,
+                };
+            }
+            Err(e) => {
+                // Keep session logged in on transient network outage at boot; LobbyEngine will retry.
+                tracing::info!(error = %e, "transient token refresh failure at startup; starting engine with retry");
+                self.start_engine_with_auth(auth);
+            }
+        }
+    }
+
+    fn start_engine_with_auth(&mut self, authenticator: Arc<Authenticator>) {
+        self.engine_gen = self.engine_gen.saturating_add(1);
+        let generation = self.engine_gen;
+
+        let lobby_cfg = LobbyConfig::new(
+            self.config.unison_endpoint.clone(),
+            Arc::clone(&authenticator)
+                as Arc<dyn chronista_hub_lobby_core::auth::AccessTokenSource>,
+        )
+        .with_trust(self.config.trust_anchors.clone())
+        .with_cursors(Arc::clone(&self.cursors) as Arc<dyn CursorStore>)
+        .with_connect_timeout(self.config.connect_timeout)
+        .with_reconnect(self.config.reconnect);
+
+        let engine = Arc::new(LobbyEngine::start(lobby_cfg));
+        let initial_snapshot = engine.snapshot();
+
+        let mut snap_rx = engine.subscribe();
+        let snap_tx = self.self_tx.clone();
+        let snap_task = tokio::spawn(async move {
+            while snap_rx.changed().await.is_ok() {
+                let s = snap_rx.borrow().clone();
+                if snap_tx
+                    .send(ActorMsg::SnapshotChanged {
+                        generation,
+                        snapshot: Box::new(s),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut ev_rx = engine.events();
+        let ev_tx = self.self_tx.clone();
+        let ev_task = tokio::spawn(async move {
+            loop {
+                match ev_rx.recv().await {
+                    Ok(event) => {
+                        if ev_tx
+                            .send(ActorMsg::EngineEvent { generation, event })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        self.active_engine = Some(ActiveEngine {
+            generation,
+            authenticator,
+            engine,
+            watchers: vec![snap_task.abort_handle(), ev_task.abort_handle()],
+        });
+
+        self.state.auth = AuthView {
+            status: AuthStatus::LoggedIn,
+            error: None,
+        };
+        self.apply_snapshot(initial_snapshot);
+        self.push_state();
+    }
+
+    fn apply_snapshot(&mut self, snapshot: LobbySnapshot) {
+        let usr_id = snapshot.me.as_ref().map(|m| m.usr_id.clone());
+        let valid_rooms: std::collections::BTreeSet<String> =
+            snapshot.rooms.iter().map(|r| r.room_id.clone()).collect();
+        self.state
+            .room_progress
+            .retain(|room_id, _| valid_rooms.contains(room_id));
+
+        if let Some(usr) = &usr_id {
+            for room in &snapshot.rooms {
+                let persisted_read = self
+                    .cursors
+                    .get(usr, &room.room_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+                let entry = self
+                    .state
+                    .room_progress
+                    .entry(room.room_id.clone())
+                    .or_default();
+                entry.read_seq = entry.read_seq.max(persisted_read);
+                entry.last_seq = entry.last_seq.max(entry.read_seq);
+            }
+        }
+
+        if let Some(active) = &snapshot.active_room {
+            self.state.room_progress.insert(
+                active.room_id.clone(),
+                RoomProgress {
+                    last_seq: active.last_seq,
+                    read_seq: active.read_seq,
+                },
+            );
+            if self
+                .state
+                .active_room_detail
+                .as_ref()
+                .is_some_and(|d| d.room.room_id != active.room_id)
+            {
+                self.state.active_room_detail = None;
+            }
+        } else {
+            self.state.active_room_detail = None;
+        }
+
+        self.state.snapshot = snapshot;
+    }
+
+    fn push_state(&self) {
+        let _ = self.out_tx.send(HostPush::State {
+            state: Box::new(self.state.clone()),
+        });
+    }
+
+    fn push_event(&self, event: LobbyEvent) {
+        let _ = self.out_tx.send(HostPush::Event { event });
+    }
+
+    fn reply(&self, request_id: Option<String>, result: Result<(), String>) {
+        if let Some(request_id) = request_id {
+            let (ok, error) = match result {
+                Ok(()) => (true, None),
+                Err(e) => (false, Some(e)),
+            };
+            let _ = self.out_tx.send(HostPush::CommandResult {
+                request_id,
+                ok,
+                error,
+            });
+        }
+    }
+
+    async fn run(mut self) {
+        while let Some(msg) = self.rx.recv().await {
+            match msg {
+                ActorMsg::Ui(env) => self.on_ui_command(env).await,
+                ActorMsg::InvalidUiJson { error } => {
+                    tracing::warn!(target: "lobby_ipc", "{error}");
+                    self.push_event(LobbyEvent::Error { message: error });
+                }
+                ActorMsg::LoginFinished { attempt_id, result } => {
+                    if self
+                        .active_login
+                        .as_ref()
+                        .is_none_or(|a| a.attempt_id != attempt_id)
+                    {
+                        continue;
+                    }
+                    self.active_login = None;
+                    match result {
+                        Ok(auth) => {
+                            self.start_engine_with_auth(auth);
+                        }
+                        Err(e) => {
+                            self.state.auth = AuthView {
+                                status: AuthStatus::LoggedOut,
+                                error: Some(e.to_string()),
+                            };
+                            self.push_state();
+                        }
+                    }
+                }
+                ActorMsg::SnapshotChanged {
+                    generation,
+                    snapshot,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_some_and(|e| e.generation == generation)
+                    {
+                        self.apply_snapshot(*snapshot);
+                        self.push_state();
+                    }
+                }
+                ActorMsg::EngineEvent { generation, event } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_none_or(|e| e.generation != generation)
+                    {
+                        continue;
+                    }
+                    self.on_engine_event(generation, event).await;
+                }
+                ActorMsg::RoomDetailFetched {
+                    generation,
+                    room_id,
+                    detail,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_some_and(|e| e.generation == generation)
+                        && self
+                            .state
+                            .snapshot
+                            .active_room
+                            .as_ref()
+                            .is_some_and(|a| a.room_id == room_id)
+                    {
+                        self.state.active_room_detail = detail;
+                        self.push_state();
+                    }
+                }
+                ActorMsg::OrgDetailFetched {
+                    generation,
+                    handle,
+                    detail,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_some_and(|e| e.generation == generation)
+                    {
+                        self.state.org_details.insert(handle, detail);
+                        self.push_state();
+                    }
+                }
+                ActorMsg::RpcDone { request_id, result } => {
+                    self.reply(request_id, result);
+                }
+                ActorMsg::Shutdown(done) => {
+                    if let Some(login) = self.active_login.take() {
+                        login.cancel();
+                    }
+                    if let Some(active) = self.active_engine.take() {
+                        active.stop(false).await;
+                    }
+                    let _ = done.send(());
+                    return;
+                }
+            }
+        }
+    }
+
+    async fn on_engine_event(&mut self, generation: u64, event: LobbyEvent) {
+        match &event {
+            LobbyEvent::RoomRevoked { room_id } => {
+                if self
+                    .state
+                    .active_room_detail
+                    .as_ref()
+                    .is_some_and(|d| d.room.room_id == *room_id)
+                {
+                    self.state.active_room_detail = None;
+                }
+                self.state.room_progress.remove(room_id);
+                self.push_state();
+                self.push_event(event);
+            }
+            LobbyEvent::AuthenticationFailed { message } => {
+                let login_required = match &self.active_engine {
+                    Some(active) if active.generation == generation => matches!(
+                        active.authenticator.valid_tokens().await,
+                        Err(AuthError::LoginRequired)
+                    ),
+                    _ => false,
+                };
+                if login_required {
+                    let msg = message.clone();
+                    if let Some(active) = self.active_engine.take() {
+                        active.stop(false).await;
+                    }
+                    self.state.auth = AuthView {
+                        status: AuthStatus::LoggedOut,
+                        error: Some(msg),
+                    };
+                    self.state.snapshot = LobbySnapshot::default();
+                    self.state.active_room_detail = None;
+                    self.state.org_details.clear();
+                    self.state.room_progress.clear();
+                    self.push_state();
+                } else {
+                    self.push_event(event);
+                }
+            }
+            LobbyEvent::MessageReceived { room_id, message } => {
+                let entry = self.state.room_progress.entry(room_id.clone()).or_default();
+                entry.last_seq = entry.last_seq.max(message.seq);
+                self.push_event(event);
+            }
+            _ => {
+                self.push_event(event);
+            }
+        }
+    }
+
+    async fn on_ui_command(&mut self, env: UiEnvelope) {
+        let req_id = env.request_id;
+        match env.command {
+            UiCommand::Ready => {
+                self.push_state();
+                self.reply(req_id, Ok(()));
+            }
+            UiCommand::Console { level, msg } => {
+                if level == "error" {
+                    tracing::warn!(target: "webview", "{msg}");
+                } else {
+                    tracing::debug!(target: "webview", "[{level}] {msg}");
+                }
+                self.reply(req_id, Ok(()));
+            }
+            UiCommand::SetTheme { theme } => {
+                let normalized = normalize_theme(&theme).to_string();
+                self.state.theme = normalized.clone();
+                let res = UiPrefs { theme: normalized }
+                    .save(&self.config.ui_prefs_path())
+                    .map_err(|e| e.to_string());
+                self.push_state();
+                self.reply(req_id, res);
+            }
+            UiCommand::OpenSettings => {
+                let url = self.config.settings_url();
+                let res = open_external_url(&*self.browser, &url).map(|_| ());
+                self.reply(req_id, res);
+            }
+            UiCommand::StartLogin => {
+                let res = self.begin_pkce_login().await;
+                self.reply(req_id, res);
+            }
+            UiCommand::CancelLogin => {
+                if let Some(login) = self.active_login.take() {
+                    login.cancel();
+                }
+                if self.state.auth.status == AuthStatus::LoggingIn {
+                    self.state.auth = AuthView {
+                        status: AuthStatus::LoggedOut,
+                        error: None,
+                    };
+                    self.push_state();
+                }
+                self.reply(req_id, Ok(()));
+            }
+            UiCommand::Logout => {
+                if let Some(login) = self.active_login.take() {
+                    login.cancel();
+                }
+                if let Some(active) = self.active_engine.take() {
+                    active.stop(true).await;
+                }
+                let clear_res = self.token_store.clear().map_err(|e| e.to_string());
+                self.state.auth = AuthView {
+                    status: AuthStatus::LoggedOut,
+                    error: None,
+                };
+                self.state.snapshot = LobbySnapshot::default();
+                self.state.active_room_detail = None;
+                self.state.org_details.clear();
+                self.state.room_progress.clear();
+                self.push_state();
+                self.reply(req_id, clear_res);
+            }
+            cmd => {
+                let Some(active) = &self.active_engine else {
+                    self.reply(req_id, Err("not logged in".into()));
+                    return;
+                };
+                let engine = Arc::clone(&active.engine);
+                let generation = active.generation;
+                let tx = self.self_tx.clone();
+                tokio::spawn(async move {
+                    let result = execute_engine_command(&engine, generation, &tx, cmd).await;
+                    let _ = tx.send(ActorMsg::RpcDone {
+                        request_id: req_id,
+                        result,
+                    });
+                });
+            }
+        }
+    }
+
+    async fn begin_pkce_login(&mut self) -> Result<(), String> {
+        if self.state.auth.status == AuthStatus::LoggedIn {
+            return Ok(());
+        }
+        if self.active_login.is_some() {
+            // Single-flight: keep the active loopback listener rather than double-binding callback_port.
+            return Ok(());
+        }
+
+        let loopback = LoopbackCallback::bind(self.config.callback_port)
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                self.state.auth = AuthView {
+                    status: AuthStatus::LoggedOut,
+                    error: Some(msg.clone()),
+                };
+                self.push_state();
+                msg
+            })?;
+
+        let oidc = self.config.oidc_config(loopback.redirect_uri());
+        let auth = Arc::new(Authenticator::new(
+            oidc,
+            Arc::clone(&self.token_store) as Arc<dyn TokenStore>,
+        ));
+        let flow = auth.begin_login();
+        let authorize_url = flow.authorize_url().map_err(|e| e.to_string())?;
+
+        if let Err(err) = open_external_url(&*self.browser, &authorize_url) {
+            drop(loopback);
+            self.state.auth = AuthView {
+                status: AuthStatus::LoggedOut,
+                error: Some(err.clone()),
+            };
+            self.push_state();
+            return Err(err);
+        }
+
+        self.login_seq = self.login_seq.saturating_add(1);
+        let attempt_id = self.login_seq;
+        let timeout = self.config.login_timeout;
+        let tx = self.self_tx.clone();
+        let (cancel_tx, cancel_rx) = oneshot::channel::<()>();
+
+        let task = tokio::spawn(async move {
+            let outcome = tokio::select! {
+                _ = cancel_rx => return,
+                cb = loopback.wait(timeout) => {
+                    match cb {
+                        Ok(callback_url) => auth
+                            .complete_login(&flow, &callback_url)
+                            .await
+                            .map(|_| auth),
+                        Err(e) => Err(e),
+                    }
+                }
+            };
+            let _ = tx.send(ActorMsg::LoginFinished {
+                attempt_id,
+                result: outcome,
+            });
+        });
+
+        self.active_login = Some(ActiveLogin {
+            attempt_id,
+            cancel_tx: Some(cancel_tx),
+            abort: task.abort_handle(),
+        });
+        self.state.auth = AuthView {
+            status: AuthStatus::LoggingIn,
+            error: None,
+        };
+        self.push_state();
+        Ok(())
+    }
+}
+
+async fn refresh_room_detail_in_bg(
+    engine: &Arc<LobbyEngine>,
+    generation: u64,
+    tx: &mpsc::UnboundedSender<ActorMsg>,
+    room_id: &str,
+) {
+    let detail = engine.room_detail(room_id).await.ok();
+    let _ = tx.send(ActorMsg::RoomDetailFetched {
+        generation,
+        room_id: room_id.to_string(),
+        detail,
+    });
+}
+
+async fn execute_engine_command(
+    engine: &Arc<LobbyEngine>,
+    generation: u64,
+    tx: &mpsc::UnboundedSender<ActorMsg>,
+    cmd: UiCommand,
+) -> Result<(), String> {
+    let map_err = |e: chronista_hub_lobby_core::LobbyError| e.to_string();
+    match cmd {
+        UiCommand::Refresh => {
+            engine.refresh().await.map_err(map_err)?;
+            if let Some(active) = engine.snapshot().active_room {
+                refresh_room_detail_in_bg(engine, generation, tx, &active.room_id).await;
+            }
+            Ok(())
+        }
+        UiCommand::ClaimInitialHandle { handle } => engine
+            .claim_initial_handle(handle.trim().trim_start_matches('@'))
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::UpdateDisplayName { display_name } => engine
+            .update_display_name(display_name.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::SetMyPresence {
+            status_text,
+            app,
+            visibility,
+            audience_groups,
+            audience_users,
+            audience_worlds,
+        } => {
+            let summary = HumanSummary { app, status_text };
+            let audience = match visibility {
+                Visibility::Shared => Some(Audience {
+                    users: audience_users,
+                    worlds: audience_worlds,
+                    groups: audience_groups,
+                }),
+                Visibility::Public | Visibility::Private => None,
+            };
+            engine
+                .set_my_presence(summary, visibility, audience)
+                .await
+                .map_err(map_err)
+        }
+        UiCommand::ClearMyPresence => engine.clear_my_presence().await.map_err(map_err),
+        UiCommand::CreateOrg {
+            handle,
+            display_name,
+        } => engine
+            .create_organization(
+                handle.trim().trim_start_matches('@'),
+                display_name.as_deref(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::GetOrgDetail { handle } => {
+            let detail = engine.organization(&handle).await.map_err(map_err)?;
+            let _ = tx.send(ActorMsg::OrgDetailFetched {
+                generation,
+                handle,
+                detail,
+            });
+            Ok(())
+        }
+        UiCommand::InviteOrgMember { handle, user, role } => {
+            engine
+                .invite_org_member(&handle, &user, &role)
+                .await
+                .map_err(map_err)?;
+            if let Ok(detail) = engine.organization(&handle).await {
+                let _ = tx.send(ActorMsg::OrgDetailFetched {
+                    generation,
+                    handle,
+                    detail,
+                });
+            }
+            Ok(())
+        }
+        UiCommand::AcceptOrgInvite { handle } => {
+            engine.accept_org_invite(&handle).await.map_err(map_err)
+        }
+        UiCommand::CancelOrgInvite { handle, user } => engine
+            .cancel_org_invite(&handle, &user)
+            .await
+            .map_err(map_err),
+        UiCommand::RemoveOrgMember { handle, user } => engine
+            .remove_org_member(&handle, &user)
+            .await
+            .map_err(map_err),
+        UiCommand::CreateRoom { name, org } => engine
+            .create_room(&name, org.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::GetRoomDetail { room_id } => {
+            let detail = engine.room_detail(&room_id).await.map_err(map_err)?;
+            let _ = tx.send(ActorMsg::RoomDetailFetched {
+                generation,
+                room_id,
+                detail: Some(detail),
+            });
+            Ok(())
+        }
+        UiCommand::InviteRoomMember { room_id, user } => {
+            engine
+                .invite_room_member(&room_id, &user)
+                .await
+                .map_err(map_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        UiCommand::AcceptRoomInvite { room_id } => {
+            engine.accept_room_invite(&room_id).await.map_err(map_err)
+        }
+        UiCommand::CancelRoomInvite { room_id, user } => {
+            engine
+                .cancel_room_invite(&room_id, &user)
+                .await
+                .map_err(map_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        UiCommand::RemoveRoomMember { room_id, user } => {
+            engine
+                .remove_room_member(&room_id, &user)
+                .await
+                .map_err(map_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        UiCommand::AddWorld { room_id, node_id } => {
+            engine
+                .add_world(&room_id, &node_id)
+                .await
+                .map_err(map_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        UiCommand::RemoveWorld { room_id, node_id } => {
+            engine
+                .remove_world(&room_id, &node_id)
+                .await
+                .map_err(map_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        UiCommand::SelectRoom { room_id } => {
+            engine
+                .select_room(room_id.as_deref())
+                .await
+                .map_err(map_err)?;
+            if let Some(id) = room_id {
+                refresh_room_detail_in_bg(engine, generation, tx, &id).await;
+            }
+            Ok(())
+        }
+        UiCommand::MarkRead { seq } => engine
+            .mark_active_room_read(seq)
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::SendMessage {
+            room_id,
+            body,
+            target,
+        } => engine
+            .send_message(&room_id, &body, target.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::DeleteMessage { room_id, msg_id } => engine
+            .delete_message(&room_id, &msg_id)
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::Ready
+        | UiCommand::SetTheme { .. }
+        | UiCommand::StartLogin
+        | UiCommand::CancelLogin
+        | UiCommand::Logout
+        | UiCommand::OpenSettings
+        | UiCommand::Console { .. } => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Mutex;
+
+    #[derive(Default)]
+    struct RecordingOpener {
+        opened: Mutex<Vec<String>>,
+    }
+
+    impl BrowserOpener for RecordingOpener {
+        fn open_validated(&self, url: &Url) -> Result<(), String> {
+            self.opened.lock().unwrap().push(url.as_str().to_string());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn browser_url_validator_enforces_https_or_loopback_http_only() {
+        let opener = RecordingOpener::default();
+
+        assert!(open_external_url(&opener, "https://hub.chronista.club/settings").is_ok());
+        assert!(
+            open_external_url(&opener, "https://id.creo-memories.in/authorize?state=x").is_ok()
+        );
+        assert!(open_external_url(&opener, "http://127.0.0.1:4123/authorize?a=1&b=2").is_ok());
+        assert!(open_external_url(&opener, "http://localhost:3000/settings").is_ok());
+
+        for forbidden in [
+            "file:///etc/passwd",
+            "javascript:alert(1)",
+            "data:text/html,<script>alert(1)</script>",
+            "http://evil.example.com/phish",
+            "http://192.168.1.10/admin",
+            "custom-scheme://open",
+            "https://hub.chronista.club/settings\n--evil",
+            "",
+        ] {
+            assert!(
+                open_external_url(&opener, forbidden).is_err(),
+                "must reject forbidden URL: {forbidden}"
+            );
+        }
+        assert_eq!(opener.opened.lock().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn host_push_script_escapes_js_line_separators_and_script_close() {
+        let push = HostPush::Event {
+            event: LobbyEvent::Error {
+                message: "line\u{2028}sep\u{2029}</script>".into(),
+            },
+        };
+        let js = encode_host_push_script(&push).unwrap();
+        assert!(!js.contains('\u{2028}'));
+        assert!(!js.contains('\u{2029}'));
+        assert!(!js.contains("</script>"));
+        assert!(js.starts_with("window.__LOBBY_PUSH__&&window.__LOBBY_PUSH__("));
+    }
+}

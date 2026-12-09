@@ -1,0 +1,668 @@
+/**
+ * Cross-platform happy-dom test suite for `<LobbySurface />` and `createWryBridge()`.
+ *
+ * Compiles SolidJS 2 TSX via `esbuild` + `solidPlugin()` and verifies:
+ * - Login start, waiting state, cancel, and auth error display
+ * - Initial `@handle` claim over Unison (`claimInitialHandle`) and `/settings` launcher
+ * - Door selector (`private` / `shared` with group chips / `public` / `off`)
+ * - 3-section ambient presence roster (`People`, `Worlds`, `Fields`) + `connected` vs `grace` + reduced-motion CSS
+ * - Pending `orgInvites` & `roomInvites` 1-click accept + room unread badge
+ * - Room selection, automatic `markRead`, message send with `target: "agent@world"`,
+ *   delete -> tombstone replacement, Room drawer World enrollment, and `RoomRevoked` transition
+ * - `createWryBridge()` `window.ipc` <-> `window.__LOBBY_PUSH__` roundtrip
+ */
+import { build } from "esbuild";
+import { Window } from "happy-dom";
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { solidPlugin } from "./solid-plugin.mjs";
+
+const __dirname = dirname(fileURLToPath(import.meta.url));
+const ROOT = resolve(__dirname, "..");
+
+export async function runDomTests() {
+  // Verify reduced-motion accessibility rule in src/index.css
+  const cssSource = readFileSync(resolve(ROOT, "src/index.css"), "utf8");
+  if (!cssSource.includes("@media (prefers-reduced-motion: reduce)")) {
+    throw new Error("src/index.css must honor @media (prefers-reduced-motion: reduce)");
+  }
+  if (!cssSource.includes('.presence-dot[data-liveness="grace"]')) {
+    throw new Error("src/index.css must define distinct grace presence indicator styling");
+  }
+
+  const bundle = await build({
+  stdin: {
+    contents: `
+      import { render } from "@solidjs/web";
+      import { flush } from "solid-js";
+      import { LobbySurface } from "./src/components/LobbySurface";
+      import { createEmptyHostState, createWryBridge } from "./src/bridge";
+
+      function assert(cond: unknown, message: string): asserts cond {
+        if (!cond) {
+          throw new Error("Assertion failed: " + message);
+        }
+      }
+
+      const tick = async () => {
+        flush();
+        await new Promise((r) => setTimeout(r, 0));
+        flush();
+      };
+
+      const setInput = (el: HTMLInputElement | HTMLTextAreaElement, value: string) => {
+        el.value = value;
+        el.dispatchEvent(new Event("input", { bubbles: true }));
+        flush();
+      };
+
+      const click = (selector: string) => {
+        const el = document.querySelector(selector) as HTMLElement | null;
+        assert(el, "Expected element to exist: " + selector);
+        el.click();
+        flush();
+      };
+
+      export async function runSuite() {
+        const commands: any[] = [];
+        let state = createEmptyHostState();
+        const listeners = new Set<(push: any) => void>();
+
+        const pushState = async (patch: Partial<typeof state>) => {
+          state = { ...state, ...patch };
+          for (const fn of listeners) fn({ kind: "state", state });
+          await tick();
+        };
+
+        const pushEvent = async (event: any) => {
+          for (const fn of listeners) fn({ kind: "event", event });
+          await tick();
+        };
+
+        const bridge = {
+          getState: () => state,
+          subscribe: (fn: (push: any) => void) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+          send: async (cmd: any) => {
+            commands.push(cmd);
+            return { ok: true, error: null };
+          },
+        };
+
+        const root = document.getElementById("root")!;
+        const dispose = render(() => <LobbySurface bridge={bridge} />, root);
+        await tick();
+
+        // 1. Unauthenticated view: login start & cancel & error
+        assert(
+          document.querySelector('[data-testid="hub-endpoint"]')?.textContent?.includes("hub.chronista.club:12879"),
+          "Hub endpoint displayed on welcome card",
+        );
+        click('[data-testid="login-start"]');
+        await tick();
+        assert(commands.at(-1)?.cmd === "startLogin", "startLogin sent");
+
+        await pushState({ auth: { status: "loggingIn", error: null } });
+        assert(!!document.querySelector('[data-testid="login-waiting"]'), "Waiting state visible");
+        click('[data-testid="login-cancel"]');
+        await tick();
+        assert(commands.at(-1)?.cmd === "cancelLogin", "cancelLogin sent");
+
+        await pushState({
+          auth: { status: "loggedOut", error: "認可がキャンセルされました" },
+        });
+        assert(
+          document.querySelector('[data-testid="auth-error"]')?.textContent?.includes("認可がキャンセルされました"),
+          "Auth error displayed",
+        );
+
+        // Theme switch
+        const themeSelect = document.querySelector('[data-testid="theme-select"]') as HTMLSelectElement;
+        themeSelect.value = "sora-dark";
+        themeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "setTheme" && commands.at(-1)?.theme === "sora-dark",
+          "setTheme sent",
+        );
+        await pushState({ theme: "sora-dark" });
+        assert(
+          document.querySelector('[data-testid="lobby-surface"]')?.getAttribute("data-theme") === "sora-dark",
+          "Surface theme attribute updated",
+        );
+
+        // 2. Logged in without @handle -> claimInitialHandle
+        await pushState({
+          auth: { status: "loggedIn", error: null },
+          snapshot: {
+            ...state.snapshot,
+            connection: { state: "connected" },
+            me: {
+              usrId: "usr_alice",
+              handle: null,
+              displayName: null,
+              canonicalPath: null,
+              creoSub: "auth0|alice",
+              handleChangedAt: null,
+              reservedHandle: null,
+            },
+          },
+        });
+
+        assert(!!document.querySelector('[data-testid="claim-handle-form"]'), "Initial handle claim form shown");
+        assert(!document.querySelector('[data-testid="open-settings"]'), "Settings hidden before handle exists");
+        assert(!document.querySelector('[data-testid="toggle-new-org"]'), "+ Org hidden before handle exists");
+
+        setInput(
+          document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement,
+          "@mito",
+        );
+        document
+          .querySelector('[data-testid="claim-handle-form"]')!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "claimInitialHandle" && commands.at(-1)?.handle === "mito",
+          "claimInitialHandle strips leading @ and sends handle",
+        );
+
+        // Push updated MeProfile + Orgs + Rooms + Invites + 3-section Presence
+        await pushState({
+          roomProgress: {
+            rm_1: { lastSeq: 5, readSeq: 3 },
+          },
+          snapshot: {
+            ...state.snapshot,
+            me: {
+              usrId: "usr_alice",
+              handle: "mito",
+              displayName: "Mito",
+              canonicalPath: "/@mito",
+              creoSub: "auth0|alice",
+              handleChangedAt: null,
+              reservedHandle: null,
+            },
+            orgs: [
+              {
+                usrId: "usr_org1",
+                handle: "chronista",
+                displayName: "Chronista",
+                canonicalPath: "/@chronista",
+                accountType: "organization",
+                role: "owner",
+              },
+            ],
+            orgInvites: [
+              {
+                orgUser: "usr_org2",
+                roomId: null,
+                inviteeUser: "usr_alice",
+                inviterUser: "usr_bob",
+                role: "member",
+                createdAt: "2026-12-09T00:00:00Z",
+              },
+            ],
+            rooms: [
+              {
+                roomId: "rm_1",
+                name: "Atelier",
+                orgUser: "usr_org1",
+                createdBy: "usr_alice",
+                createdAt: "2026-12-09T00:00:00Z",
+              },
+            ],
+            roomInvites: [
+              {
+                orgUser: null,
+                roomId: "rm_2",
+                inviteeUser: "usr_alice",
+                inviterUser: "usr_bob",
+                role: "member",
+                createdAt: "2026-12-09T00:00:00Z",
+              },
+            ],
+            humans: [
+              {
+                id: "usr_alice",
+                owner: "usr_alice",
+                visibility: "public",
+                audience: null,
+                liveness: "connected",
+                graceUntil: null,
+                updatedAt: 100,
+                summary: { app: "lobby", statusText: "設計中" },
+              },
+              {
+                id: "usr_bob",
+                owner: "usr_bob",
+                visibility: "public",
+                audience: null,
+                liveness: "grace",
+                graceUntil: 160,
+                updatedAt: 100,
+                summary: { app: "vp", statusText: "離席" },
+              },
+            ],
+            worlds: [
+              {
+                id: "nd_world_1",
+                owner: "usr_alice",
+                visibility: "shared",
+                audience: { users: [], worlds: [], groups: ["rm_1"] },
+                liveness: "grace",
+                graceUntil: 160,
+                updatedAt: 100,
+                summary: {
+                  name: "Mac Studio World",
+                  activeLanes: 3,
+                  lanes: ["a", "b", "c"],
+                  hasWorldAgent: true,
+                  endpoints: [],
+                },
+              },
+            ],
+            fields: [
+              {
+                id: "cf_stage_1",
+                owner: "usr_bob",
+                visibility: "public",
+                audience: null,
+                liveness: "connected",
+                graceUntil: null,
+                updatedAt: 100,
+                summary: {
+                  title: "Evening Jam",
+                  performer: "@bob",
+                  occupancy: 12,
+                  endpoint: null,
+                },
+              },
+            ],
+          },
+        });
+
+        assert(
+          document.querySelector('[data-testid="my-handle-display"]')?.textContent?.includes("@mito"),
+          "Claimed @mito handle displayed",
+        );
+        click('[data-testid="open-settings"]');
+        await tick();
+        assert(commands.at(-1)?.cmd === "openSettings", "openSettings triggered");
+
+        // 3. Verify 3-section ambient presence & connected vs grace dots
+        const aliceDot = document.querySelector('[data-testid="human-usr_alice"] .presence-dot');
+        const bobDot = document.querySelector('[data-testid="human-usr_bob"] .presence-dot');
+        const worldRow = document.querySelector('[data-testid="world-nd_world_1"]');
+        const fieldRow = document.querySelector('[data-testid="field-cf_stage_1"]');
+        assert(aliceDot?.getAttribute("data-liveness") === "connected", "Alice connected dot");
+        assert(bobDot?.getAttribute("data-liveness") === "grace", "Bob grace dot");
+        assert(
+          worldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "grace" &&
+            worldRow.textContent?.includes("3 lanes") &&
+            worldRow.textContent?.includes("agent@world"),
+          "World row shows grace liveness, lane count, and agent@world badge",
+        );
+        assert(
+          fieldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "connected" &&
+            fieldRow.textContent?.includes("Evening Jam") &&
+            fieldRow.textContent?.includes("12 人"),
+          "Field row shows connected liveness, title, and occupancy",
+        );
+
+        // 4. Door switch: private -> shared (org + room audience chips) -> public -> off
+        setInput(
+          document.querySelector('[data-testid="presence-status-input"]') as HTMLInputElement,
+          "静かに作業中",
+        );
+        click('[data-testid="door-private"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "setMyPresence" &&
+            commands.at(-1)?.visibility === "private" &&
+            commands.at(-1)?.statusText === "静かに作業中",
+          "door-private sends setMyPresence(private)",
+        );
+
+        click('[data-testid="door-shared"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "setMyPresence" &&
+            commands.at(-1)?.visibility === "shared" &&
+            Array.isArray(commands.at(-1)?.audienceGroups) &&
+            commands.at(-1)?.audienceGroups.includes("rm_1"),
+          "door-shared sends setMyPresence(shared) with default group",
+        );
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            myPresence: {
+              summary: { statusText: "静かに作業中", app: null },
+              visibility: "shared",
+              audience: { users: [], worlds: [], groups: ["rm_1"] },
+            },
+          },
+        });
+        click('[data-testid="audience-org-chronista"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "setMyPresence" &&
+            commands.at(-1)?.audienceGroups.includes("usr_org1") &&
+            commands.at(-1)?.audienceGroups.includes("rm_1"),
+          "Toggling org audience chip adds org.usrId to audienceGroups",
+        );
+
+        click('[data-testid="door-public"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "setMyPresence" && commands.at(-1)?.visibility === "public",
+          "door-public sends setMyPresence(public)",
+        );
+
+        click('[data-testid="door-off"]');
+        await tick();
+        assert(commands.at(-1)?.cmd === "clearMyPresence", "door-off sends clearMyPresence");
+
+        // 5. Invites accept & Room unread pill
+        assert(
+          document.querySelector('[data-testid="room-unread-rm_1"]')?.textContent?.trim() === "2",
+          "Unread pill shows lastSeq - readSeq = 2",
+        );
+        click('[data-testid="accept-org-usr_org2"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "acceptOrgInvite" && commands.at(-1)?.handle === "usr_org2",
+          "acceptOrgInvite sent",
+        );
+        click('[data-testid="accept-room-rm_2"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "acceptRoomInvite" && commands.at(-1)?.roomId === "rm_2",
+          "acceptRoomInvite sent",
+        );
+
+        // 6. Select Room -> automatic markRead -> sendMessage with target "agent@world" -> tombstone -> drawer -> RoomRevoked
+        click('[data-testid="room-item-rm_1"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "selectRoom" && commands.at(-1)?.roomId === "rm_1",
+          "selectRoom sent",
+        );
+
+        await pushState({
+          activeRoomDetail: {
+            roomId: "rm_1",
+            name: "Atelier",
+            orgUser: "usr_org1",
+            createdBy: "usr_alice",
+            createdAt: "2026-12-09T00:00:00Z",
+            members: [
+              { memberUser: "usr_alice", role: "owner", joinedAt: "2026-12-09T00:00:00Z" },
+            ],
+            worlds: [],
+            invites: [],
+          },
+          snapshot: {
+            ...state.snapshot,
+            activeRoom: {
+              roomId: "rm_1",
+              lastSeq: 2,
+              readSeq: 0,
+              subscribed: true,
+              messages: [
+                {
+                  msgId: "msg_1",
+                  roomId: "rm_1",
+                  seq: 1,
+                  senderKind: "human",
+                  senderId: "usr_bob",
+                  body: "こんにちは",
+                  target: null,
+                  deleted: false,
+                  createdAt: "2026-12-09T01:00:00Z",
+                  deletedAt: null,
+                },
+                {
+                  msgId: "msg_2",
+                  roomId: "rm_1",
+                  seq: 2,
+                  senderKind: "vp-world",
+                  senderId: "nd_world_1",
+                  body: "CI 通過しました",
+                  target: null,
+                  deleted: false,
+                  createdAt: "2026-12-09T01:01:00Z",
+                  deletedAt: null,
+                },
+              ],
+            },
+          },
+        });
+
+        assert(
+          commands.some((c) => c.cmd === "markRead" && c.seq === 2),
+          "Opening room with delivered messages automatically calls markRead(2)",
+        );
+        assert(
+          document.querySelector('[data-testid="msg-seq-2"]')?.getAttribute("data-sender-kind") === "vp-world",
+          "VP World message rendered with vp-world sender kind",
+        );
+
+        // Toggle target agent@world and send message
+        click('[data-testid="target-agent-world"]');
+        setInput(
+          document.querySelector('[data-testid="message-input"]') as HTMLTextAreaElement,
+          "テストを走らせて",
+        );
+        click('[data-testid="message-send"]');
+        await tick();
+        const sentCmd = commands.at(-1);
+        assert(
+          sentCmd?.cmd === "sendMessage" &&
+            sentCmd?.roomId === "rm_1" &&
+            sentCmd?.body === "テストを走らせて" &&
+            sentCmd?.target === "agent@world",
+          "sendMessage includes target: agent@world",
+        );
+
+        // Deliver seq 3 with target and verify markRead advances to 3
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            activeRoom: {
+              ...state.snapshot.activeRoom!,
+              lastSeq: 3,
+              readSeq: 2,
+              messages: [
+                ...state.snapshot.activeRoom!.messages,
+                {
+                  msgId: "msg_3",
+                  roomId: "rm_1",
+                  seq: 3,
+                  senderKind: "human",
+                  senderId: "usr_alice",
+                  body: "テストを走らせて",
+                  target: "agent@world",
+                  deleted: false,
+                  createdAt: "2026-12-09T01:02:00Z",
+                  deletedAt: null,
+                },
+              ],
+            },
+          },
+        });
+        assert(
+          document.querySelector('[data-testid="msg-target-3"]')?.textContent?.includes("agent@world"),
+          "Target chip rendered on message #3",
+        );
+        assert(
+          commands.some((c) => c.cmd === "markRead" && c.seq === 3),
+          "markRead advances to seq 3",
+        );
+
+        // Delete message #3 -> tombstone replaces without body or target
+        click('[data-testid="delete-msg-msg_3"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "deleteMessage" && commands.at(-1)?.msgId === "msg_3",
+          "deleteMessage sent",
+        );
+
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            activeRoom: {
+              ...state.snapshot.activeRoom!,
+              readSeq: 3,
+              messages: state.snapshot.activeRoom!.messages.map((m) =>
+                m.seq === 3
+                  ? { ...m, body: null, target: null, deleted: true, deletedAt: "2026-12-09T01:03:00Z" }
+                  : m,
+              ),
+            },
+          },
+        });
+        const msg3 = document.querySelector('[data-testid="msg-seq-3"]')!;
+        assert(msg3.getAttribute("data-tombstone") === "true", "Tombstone marked");
+        assert(msg3.textContent?.includes("削除されたメッセージ"), "Tombstone text shown");
+        assert(!msg3.textContent?.includes("テストを走らせて"), "Deleted body purged");
+        assert(!document.querySelector('[data-testid="msg-target-3"]'), "Deleted target chip purged");
+
+        // Room details drawer -> quick enroll VP World
+        click('[data-testid="room-drawer-toggle"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="room-drawer"]'), "Room drawer opened");
+        click('[data-testid="quick-enroll-nd_world_1"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "addWorld" && commands.at(-1)?.nodeId === "nd_world_1",
+          "Quick enroll VP World sent addWorld",
+        );
+
+        // RoomRevoked -> returns to lobby quietly with notice
+        await pushState({
+          activeRoomDetail: null,
+          snapshot: {
+            ...state.snapshot,
+            rooms: [],
+            activeRoom: null,
+          },
+        });
+        await pushEvent({ type: "roomRevoked", roomId: "rm_1" });
+        assert(!!document.querySelector('[data-testid="no-active-room"]'), "Returned to empty room stage");
+        assert(
+          document.querySelector('[data-testid="lobby-notice"]')?.textContent?.includes("rm_1"),
+          "RoomRevoked gentle notice displayed",
+        );
+
+        dispose();
+
+        // 7. Verify createWryBridge() IPC roundtrip
+        const ipcSent: any[] = [];
+        window.ipc = {
+          postMessage(raw: string) {
+            const msg = JSON.parse(raw);
+            ipcSent.push(msg);
+            queueMicrotask(() => {
+              window.__LOBBY_PUSH__?.({
+                kind: "commandResult",
+                requestId: msg.requestId,
+                ok: true,
+                error: null,
+              });
+            });
+          },
+        };
+        const wryBridge = createWryBridge();
+        await tick();
+        assert(ipcSent[0]?.cmd === "ready", "createWryBridge sends ready on init");
+        const outcome = await wryBridge.send({ cmd: "refresh" });
+        assert(outcome.ok && ipcSent.at(-1)?.cmd === "refresh", "createWryBridge resolves commandResult");
+      }
+    `,
+    resolveDir: ROOT,
+    sourcefile: "test-entry.tsx",
+    loader: "tsx",
+  },
+  bundle: true,
+  write: false,
+  format: "esm",
+  platform: "browser",
+  target: ["es2022"],
+  conditions: ["browser"],
+  preserveSymlinks: true,
+  plugins: [solidPlugin()],
+});
+
+const win = new Window({ url: "http://lobby.localhost/" });
+win.document.write('<!doctype html><html lang="ja"><head></head><body><div id="root"></div></body></html>');
+
+// Expose DOM globals for SolidJS 2 client runtime
+const domGlobals = [
+  "window",
+  "document",
+  "Node",
+  "Element",
+  "HTMLElement",
+  "HTMLInputElement",
+  "HTMLTextAreaElement",
+  "HTMLSelectElement",
+  "HTMLButtonElement",
+  "SVGElement",
+  "Text",
+  "Comment",
+  "DocumentFragment",
+  "Event",
+  "CustomEvent",
+  "KeyboardEvent",
+  "MouseEvent",
+  "EventTarget",
+  "MutationObserver",
+  "navigator",
+  "location",
+  "requestAnimationFrame",
+  "cancelAnimationFrame",
+];
+  const savedGlobals = new Map();
+  for (const key of domGlobals) {
+    if (key in win) {
+      savedGlobals.set(key, Object.getOwnPropertyDescriptor(globalThis, key));
+      try {
+        Object.defineProperty(globalThis, key, {
+          value: key === "window" ? win : win[key],
+          configurable: true,
+          writable: true,
+        });
+      } catch {
+        // Ignore read-only runtime properties if any
+      }
+    }
+  }
+
+  try {
+    const code = bundle.outputFiles[0].text;
+    const modUrl = `data:text/javascript;base64,${Buffer.from(code).toString("base64")}`;
+    const mod = await import(modUrl);
+    await mod.runSuite();
+  } finally {
+    await win.happyDOM.close();
+    for (const [key, desc] of savedGlobals) {
+      try {
+        if (desc) {
+          Object.defineProperty(globalThis, key, desc);
+        } else {
+          delete globalThis[key];
+        }
+      } catch {
+        // Ignore non-configurable restore
+      }
+    }
+  }
+  console.log("[chronista-lobby-ui] happy-dom interaction suite: ALL PASSED");
+}
+
+if (import.meta.main) {
+  await runDomTests();
+}

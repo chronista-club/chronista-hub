@@ -1,0 +1,40 @@
+[package]
+name = "chronista-hub-lobby-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Chronista Hub native desktop Lobby app (macOS & Windows wry WebView + system tray)"
+build = "build.rs"
+
+[[bin]]
+name = "chronista-lobby"
+path = "src/main.rs"
+
+[lib]
+name = "chronista_hub_lobby_desktop"
+path = "src/lib.rs"
+
+[dependencies]
+chronista-hub-lobby-core = { path = "../../../crates/chronista-hub-lobby-core" }
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+anyhow = { workspace = true }
+tracing = { workspace = true }
+tracing-subscriber = { workspace = true }
+reqwest = { workspace = true }
+rustls = { version = "0.23", features = ["ring"] }
+dirs = "6"
+
+[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+tao = "0.37"
+wry = "0.56"
+muda = "0.19"
+tray-icon = "0.24"
+
+[dev-dependencies]
+axum = { workspace = true }
+base64 = { workspace = true }
+club-unison = { workspace = true }
+chronista-hub-sdk = { path = "../../../crates/chronista-hub-sdk" }
+chronista-hub-server = { path = "../../../crates/chronista-hub-server" }

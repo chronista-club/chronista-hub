@@ -14,7 +14,7 @@ Chronista Hub（`hub.chronista.club`）の **Node Tree** — identity + stateful
 | [`CHANGELOG.md`](./CHANGELOG.md) | spec の版ごとの変更（SemVer、 pre-1.0 minor-breaking — ADR-011） |
 | [`01-presence-and-audience.md`](./01-presence-and-audience.md) | Presence（揮発する在席カード）と `shared` の audience（What & Why）。How は [design 01](../design/01-presence-hub.md) |
 | [`02-rooms-and-mailbox.md`](./02-rooms-and-mailbox.md) | Organization / Room と永続郵便受けの段階的契約。How は [design 02](../design/02-rooms-and-orgs.md) / [design 03](../design/03-room-mailbox.md)、SDK は [guide 02](../guide/02-rooms-and-mailbox-sdk.md) |
-| [`03-unison-lobby.md`](./03-unison-lobby.md) | ロビーアプリの Hub 通信を Unison 1 本にする契約（protocol 0.10.0 の `account` / `rooms` 管理 RPC、`chronista-hub-lobby-core`）。How は [design 04](../design/04-unison-lobby-core.md)、使い方は [guide 03](../guide/03-lobby-core.md) |
+| [`03-unison-lobby.md`](./03-unison-lobby.md) | ロビーアプリの Hub 通信を Unison 1 本にする契約（protocol 0.10.0 の `account` / `rooms` 管理 RPC、`chronista-hub-lobby-core`、デスクトップ GUI `apps/lobby-desktop`）。How は [design 04](../design/04-unison-lobby-core.md) / [design 05](../design/05-lobby-desktop.md)、使い方は [guide 03](../guide/03-lobby-core.md) / [guide 04](../guide/04-lobby-desktop.md) |
 
 ## 実装との関係
 

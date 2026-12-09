@@ -30,7 +30,7 @@ check_size CLAUDE.md 512 '@AGENTS.md'
 
 echo "== 参照切れ"
 DOCS=(AGENTS.md CLAUDE.md README.md docs/spec/README.md docs/adr/README.md)
-REPO_PATH_RE='^(crates/|scripts/|docs/|migrations/|\.fleetflow/|\.github/|Dockerfile$|Cargo\.toml$)'
+REPO_PATH_RE='^(apps/|crates/|scripts/|docs/|migrations/|\.fleetflow/|\.github/|Dockerfile$|Cargo\.toml$)'
 
 # glob・テンプレート表記（* { <）を含むパスは、その手前までの親ディレクトリの存在で確認する。
 path_exists() {
