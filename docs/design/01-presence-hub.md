@@ -1,6 +1,6 @@
 # 01. PresenceHub — 揮発する在席と読み取り時認可
 
-> **Status**: Draft
+> **Status**: Active
 > **Related**: spec 01、`mem_1ChqHRE7ozQNHJTrHMJsk3`
 > **対象**: `crates/chronista-hub-server/src/presence.rs`, `crates/chronista-hub-server/src/app.rs`, `crates/chronista-hub-server/src/unison_server.rs`, `crates/chronista-hub-server/src/storage.rs`, `crates/chronista-hub-server/src/hub_protocol.kdl`, `migrations/014_presence_audience.surql`, `formal/lean/`, `formal/quint/`
 
@@ -145,3 +145,4 @@ now < end + grace                                → Grace { until: end + grace 
 ## Status log
 
 - 2026-12-09: Draft（PR 1-1: formal + docs + サーバー実装）
+- 2026-12-09: Active（PR #83 nightly マージ・PR 1-2 `chronista-hub-sdk` 追加）
