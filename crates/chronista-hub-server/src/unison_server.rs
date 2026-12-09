@@ -1,24 +1,87 @@
-use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::sync::{Arc, Weak};
 
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
-use tokio::sync::RwLock;
+use tokio::sync::{RwLock, watch};
 
 use unison::ServerHandle;
 use unison::network::cert::CertSource;
 use unison::network::channel::UnisonChannel;
 use unison::network::context::ConnectionContext;
-use unison::network::{MessageType, ProtocolMessage, ProtocolServer, UnisonStream};
+use unison::network::{MessageType, NetworkError, ProtocolMessage, ProtocolServer, UnisonStream};
 
 use crate::auth::Verifier;
 use crate::config::UnisonCert;
 use crate::model::Visibility;
-use crate::storage::Storage;
+use crate::presence::{
+    Audience, Caller, MAX_ITEMS, MAX_TEXT, PresenceError, PresenceHub, PresenceKind,
+    PresenceRequest, PresenceSubscription, PresenceSummary, PresenceUpsert, Session, SessionId,
+    ViewerContext, VpWorldSummary, check_vp_world_owner, is_presence_id, resolve_audience,
+    resolve_caller, resolve_upsert,
+};
+use crate::storage::{NodeRegistration, Storage};
 
 const HUB_PROTOCOL_KDL: &str = include_str!("hub_protocol.kdl");
 
 type RelayRegistry = Arc<RwLock<HashMap<String, Arc<ConnectionContext>>>>;
+
+// nodes と presence の両チャネルが同じ接続の verified_worlds を共有するための接続単位の状態。
+struct ConnState {
+    verified: std::sync::Mutex<BTreeSet<String>>,
+    changed: watch::Sender<u64>,
+}
+
+impl ConnState {
+    fn new() -> Self {
+        Self {
+            verified: std::sync::Mutex::new(BTreeSet::new()),
+            changed: watch::channel(0).0,
+        }
+    }
+
+    fn verified(&self) -> BTreeSet<String> {
+        self.verified
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    fn set_verified(&self, node_id: &str, on: bool) {
+        let mut set = self.verified.lock().unwrap_or_else(|p| p.into_inner());
+        let changed = if on {
+            set.insert(node_id.to_string())
+        } else {
+            set.remove(node_id)
+        };
+        drop(set);
+        if changed {
+            self.changed.send_modify(|v| *v = v.wrapping_add(1));
+        }
+    }
+}
+
+type ConnEntry = (Weak<ConnectionContext>, Arc<ConnState>);
+
+// ConnectionContext に拡張領域が無いため、Weak で引いて切断済みの接続は自然に捨てる。
+#[derive(Clone, Default)]
+struct ConnRegistry(Arc<std::sync::Mutex<Vec<ConnEntry>>>);
+
+impl ConnRegistry {
+    fn get(&self, ctx: &Arc<ConnectionContext>) -> Arc<ConnState> {
+        let mut list = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        list.retain(|(w, _)| w.strong_count() > 0);
+        if let Some((_, st)) = list
+            .iter()
+            .find(|(w, _)| w.upgrade().is_some_and(|c| Arc::ptr_eq(&c, ctx)))
+        {
+            return Arc::clone(st);
+        }
+        let st = Arc::new(ConnState::new());
+        list.push((Arc::downgrade(ctx), Arc::clone(&st)));
+        st
+    }
+}
 
 fn relay_status(status: &str, detail: &str) -> ProtocolMessage {
     ProtocolMessage::new_with_json(
@@ -87,7 +150,92 @@ async fn cleanup_relay_registry(
     }
 }
 
-// ServerHandle は drop で shutdown するため、呼び出し側で生存期間を保持する。
+// 認証済みオーナーの登録だけを vp-world の在席として載せ、その接続の verified_worlds に入れる。
+// RelayRegistry（物理、猶予 0 秒）とは別に、切断時は end_session で猶予に入る。
+fn sync_node_presence(
+    hub: &PresenceHub,
+    conn: &ConnState,
+    session: SessionId,
+    method: &str,
+    reply: &Value,
+) {
+    if reply.get("error").is_some() {
+        return;
+    }
+    let Some(node) = reply
+        .get("node_id")
+        .and_then(|v| v.as_str())
+        .filter(|n| is_presence_id(n))
+    else {
+        return;
+    };
+    match method {
+        "Register" => {
+            let Some(owner) = reply.get("owner").and_then(|v| v.as_str()) else {
+                return;
+            };
+            let visibility = reply
+                .get("visibility")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or(Visibility::Private);
+            let audience: Audience = reply
+                .get("audience")
+                .and_then(|v| serde_json::from_value(v.clone()).ok())
+                .unwrap_or_default();
+            let fits = |s: &&str| s.chars().count() <= MAX_TEXT;
+            let name = reply
+                .get("name")
+                .and_then(|v| v.as_str())
+                .filter(fits)
+                .map(str::to_string);
+            let endpoints = reply
+                .get("endpoints")
+                .and_then(|v| v.as_array())
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|e| e.as_str())
+                        .filter(fits)
+                        .take(MAX_ITEMS)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            conn.set_verified(node, true);
+            hub.upsert_authoritative(
+                PresenceUpsert {
+                    kind: PresenceKind::VpWorld,
+                    id: node.to_string(),
+                    owner: owner.to_string(),
+                    visibility,
+                    audience,
+                    summary: PresenceSummary::VpWorld(VpWorldSummary {
+                        name,
+                        endpoints,
+                        ..Default::default()
+                    }),
+                },
+                Session::Stream(session),
+            );
+        }
+        "Unregister" => {
+            conn.set_verified(node, false);
+            if reply.get("removed").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
+                hub.remove(PresenceKind::VpWorld, node);
+            }
+        }
+        _ => {}
+    }
+}
+
+// クライアントに DB の内部情報が漏れないよう、生のエラーは返さない。
+fn error_reply(storage: &Storage, e: &anyhow::Error) -> Value {
+    if crate::db::is_unavailable(e) {
+        storage.db().kick();
+        return json!({ "error": "database unavailable" });
+    }
+    json!({ "error": e.to_string() })
+}
+
 pub async fn spawn_unison(
     addr: &str,
     cert: UnisonCert,
@@ -95,6 +243,28 @@ pub async fn spawn_unison(
     verifier: Arc<dyn Verifier>,
     auth_required: bool,
     storage: Storage,
+) -> Result<ServerHandle> {
+    spawn_unison_with_presence(
+        addr,
+        cert,
+        cert_out,
+        verifier,
+        auth_required,
+        storage,
+        PresenceHub::default(),
+    )
+    .await
+}
+
+// ServerHandle は drop で shutdown するため、呼び出し側で生存期間を保持する。
+pub async fn spawn_unison_with_presence(
+    addr: &str,
+    cert: UnisonCert,
+    cert_out: Option<String>,
+    verifier: Arc<dyn Verifier>,
+    auth_required: bool,
+    storage: Storage,
+    presence: PresenceHub,
 ) -> Result<ServerHandle> {
     let server =
         ProtocolServer::with_identity("chronista-hub", crate::VERSION, "club.chronista.hub");
@@ -116,16 +286,22 @@ pub async fn spawn_unison(
     }
 
     let relay_registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+    let conns = ConnRegistry::default();
 
     {
         let storage = storage.clone();
         let relay_registry = relay_registry.clone();
+        let hub = presence.clone();
+        let conns = conns.clone();
         server
             .register_channel("nodes", move |ctx, stream| {
                 let storage = storage.clone();
                 let relay_registry = relay_registry.clone();
+                let hub = hub.clone();
+                let conn = conns.get(&ctx);
                 async move {
                     let channel = UnisonChannel::new(stream);
+                    let session = hub.new_session();
                     let mut registered: Vec<String> = Vec::new();
                     let result = loop {
                         match channel.recv().await {
@@ -141,16 +317,10 @@ pub async fn spawn_unison(
                                     &msg.method,
                                     payload,
                                     &live_nodes,
+                                    &conn.verified(),
                                 )
                                 .await
-                                .unwrap_or_else(|e| {
-                                    // クライアントに DB の内部情報が漏れないよう、生のエラーは返さない。
-                                    if crate::db::is_unavailable(&e) {
-                                        storage.db().kick();
-                                        return json!({ "error": "database unavailable" });
-                                    }
-                                    json!({ "error": e.to_string() })
-                                });
+                                .unwrap_or_else(|e| error_reply(&storage, &e));
                                 sync_relay_registry(
                                     &relay_registry,
                                     &ctx,
@@ -159,6 +329,7 @@ pub async fn spawn_unison(
                                     &mut registered,
                                 )
                                 .await;
+                                sync_node_presence(&hub, &conn, session, &msg.method, &reply);
                                 if channel
                                     .send_response(msg.id, &msg.method, &reply)
                                     .await
@@ -173,8 +344,23 @@ pub async fn spawn_unison(
                         }
                     };
                     cleanup_relay_registry(&relay_registry, &ctx, &registered).await;
+                    hub.end_session(session);
                     result
                 }
+            })
+            .await;
+    }
+
+    {
+        let storage = storage.clone();
+        let hub = presence.clone();
+        let conns = conns.clone();
+        server
+            .register_channel("presence", move |ctx, stream| {
+                let storage = storage.clone();
+                let hub = hub.clone();
+                let conn = conns.get(&ctx);
+                async move { serve_presence(storage, hub, conn, ctx, auth_required, stream).await }
             })
             .await;
     }
@@ -195,8 +381,189 @@ pub async fn spawn_unison(
         .cert(cert_source)
         .spawn()
         .await?;
-    tracing::info!(%addr, "Unison surface listening (channels: unison.discovery, nodes, relay)");
+    tracing::info!(
+        %addr,
+        "Unison surface listening (channels: unison.discovery, nodes, presence, relay)"
+    );
     Ok(handle)
+}
+
+enum PresenceStep {
+    Msg(std::result::Result<ProtocolMessage, NetworkError>),
+    HubChanged,
+    ConnChanged,
+}
+
+type ActiveSubscription = Option<(PresenceSubscription, ViewerContext)>;
+
+async fn wait_subscription(sub: &mut ActiveSubscription) {
+    match sub {
+        Some((s, _)) => s.changed().await,
+        None => std::future::pending().await,
+    }
+}
+
+// 購読中も同じチャネルで request を受け付ける。切断でこのチャネルのセッションは猶予に入る。
+async fn serve_presence(
+    storage: Storage,
+    hub: PresenceHub,
+    conn: Arc<ConnState>,
+    ctx: Arc<ConnectionContext>,
+    auth_required: bool,
+    stream: UnisonStream,
+) -> std::result::Result<(), NetworkError> {
+    let channel = UnisonChannel::new(stream);
+    let session = hub.new_session();
+    let mut conn_rx = conn.changed.subscribe();
+    let mut sub: ActiveSubscription = None;
+    let result = 'serve: loop {
+        let step = tokio::select! {
+            m = channel.recv() => PresenceStep::Msg(m),
+            _ = wait_subscription(&mut sub) => PresenceStep::HubChanged,
+            r = conn_rx.changed() => match r {
+                Ok(()) => PresenceStep::ConnChanged,
+                Err(_) => std::future::pending().await,
+            },
+        };
+        match step {
+            PresenceStep::Msg(Ok(msg)) if msg.msg_type == MessageType::Request => {
+                let payload = msg.payload_as_value().unwrap_or_default();
+                let principal = ctx.principal().await;
+                let cx = PresenceCx {
+                    storage: &storage,
+                    hub: &hub,
+                    conn: &conn,
+                    session,
+                    auth_required,
+                };
+                let reply =
+                    handle_presence(&cx, principal.as_ref(), &msg.method, payload, &mut sub)
+                        .await
+                        .unwrap_or_else(|e| error_reply(&storage, &e));
+                if channel
+                    .send_response(msg.id, &msg.method, &reply)
+                    .await
+                    .is_err()
+                {
+                    break Ok(());
+                }
+            }
+            PresenceStep::Msg(Ok(_)) => continue,
+            PresenceStep::Msg(Err(e)) if e.is_normal_close() => break Ok(()),
+            PresenceStep::Msg(Err(e)) => break Err(e),
+            step @ (PresenceStep::HubChanged | PresenceStep::ConnChanged) => {
+                let Some((s, viewer)) = sub.as_mut() else {
+                    continue;
+                };
+                if matches!(step, PresenceStep::ConnChanged) {
+                    viewer.verified_worlds = conn.verified();
+                }
+                for e in s.reconcile(viewer) {
+                    if channel.send_event(e.name(), &e.payload()).await.is_err() {
+                        break 'serve Ok(());
+                    }
+                }
+            }
+        }
+    };
+    hub.end_session(session);
+    result
+}
+
+struct PresenceCx<'a> {
+    storage: &'a Storage,
+    hub: &'a PresenceHub,
+    conn: &'a ConnState,
+    session: SessionId,
+    auth_required: bool,
+}
+
+fn presence_err(e: PresenceError) -> anyhow::Error {
+    anyhow::anyhow!(e.to_string())
+}
+
+async fn principal_caller(
+    storage: &Storage,
+    principal: Option<&unison::network::Principal>,
+) -> Result<Option<Caller>> {
+    match principal_usr_id(principal) {
+        Some(sub) => Ok(Some(resolve_caller(storage, &sub).await?)),
+        None => Ok(None),
+    }
+}
+
+fn kind_filter(payload: &Value) -> Result<Option<PresenceKind>> {
+    match payload.get("kind").and_then(|v| v.as_str()) {
+        None => Ok(None),
+        Some(k) => PresenceKind::parse(k)
+            .map(Some)
+            .ok_or_else(|| anyhow::anyhow!("kind must be 'human', 'vp-world' or 'club-field'")),
+    }
+}
+
+async fn handle_presence(
+    cx: &PresenceCx<'_>,
+    principal: Option<&unison::network::Principal>,
+    method: &str,
+    payload: Value,
+    sub: &mut ActiveSubscription,
+) -> Result<Value> {
+    match method {
+        "Upsert" | "Leave" => {
+            let caller = principal_caller(cx.storage, principal)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
+            if method == "Leave" {
+                let kind = kind_filter(&payload)?
+                    .ok_or_else(|| anyhow::anyhow!("field 'kind' required"))?;
+                let id = match payload.get("id").and_then(|v| v.as_str()) {
+                    Some(id) => id.to_string(),
+                    None if kind == PresenceKind::Human => caller.usr_id.clone(),
+                    None => anyhow::bail!("field 'id' required"),
+                };
+                let removed = cx
+                    .hub
+                    .leave(kind, &id, |owner| caller.can_act_for(owner))
+                    .map_err(presence_err)?;
+                return Ok(json!({ "removed": removed }));
+            }
+            let req: PresenceRequest = serde_json::from_value(payload)
+                .map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
+            let input = resolve_upsert(cx.storage, &caller, req)
+                .await?
+                .map_err(presence_err)?;
+            let owns_node = check_vp_world_owner(cx.storage, &caller, &input)
+                .await?
+                .map_err(presence_err)?;
+            let id = input.id.clone();
+            let card = cx
+                .hub
+                .upsert(input, Session::Stream(cx.session))
+                .map_err(presence_err)?;
+            if owns_node {
+                cx.conn.set_verified(&id, true);
+            }
+            Ok(card)
+        }
+        "List" | "Subscribe" => {
+            authorize_federation(principal, "federation.read", cx.auth_required)?;
+            let kind = kind_filter(&payload)?;
+            let viewer = match principal_caller(cx.storage, principal).await? {
+                Some(c) => c.viewer(cx.conn.verified()),
+                None => ViewerContext::anonymous(),
+            };
+            if method == "List" {
+                return Ok(json!({ "presence": cx.hub.list_visible(&viewer, kind) }));
+            }
+            let mut s = cx.hub.subscribe(kind);
+            let snapshot = s.snapshot(&viewer);
+            *sub = Some((s, viewer));
+            Ok(json!({ "event": "snapshot", "presence": snapshot }))
+        }
+        other => Err(anyhow::anyhow!(
+            "unknown method '{other}' on channel 'presence'"
+        )),
+    }
 }
 
 // listener が CertSource を consume するため、export 用に先に resolve して Provided に詰め直す。
@@ -248,17 +615,14 @@ fn principal_usr_id(principal: Option<&unison::network::Principal>) -> Option<St
         })
 }
 
-// shared は audience モデル未対応であり、private へ黙って変えると共有できたと誤認されるため拒否する。
 // owner 無しでは private が誰にも見えない entry になるため、未認証登録の既定は public とする。
 fn parse_visibility(payload: &Value, owner: Option<&str>) -> Result<Visibility> {
     match payload.get("visibility").and_then(|v| v.as_str()) {
         Some("public") => Ok(Visibility::Public),
         Some("private") => Ok(Visibility::Private),
-        Some("shared") => Err(anyhow::anyhow!(
-            "visibility 'shared' is not yet supported (audience/group model pending)"
-        )),
+        Some("shared") => Ok(Visibility::Shared),
         Some(other) => Err(anyhow::anyhow!(
-            "unknown visibility '{other}' (expected 'public' or 'private')"
+            "unknown visibility '{other}' (expected 'public', 'shared' or 'private')"
         )),
         None if owner.is_some() => Ok(Visibility::Private),
         None => Ok(Visibility::Public),
@@ -272,6 +636,7 @@ async fn handle_nodes(
     method: &str,
     payload: Value,
     live_nodes: &HashSet<String>,
+    verified_worlds: &BTreeSet<String>,
 ) -> Result<Value> {
     match method {
         "Register" => {
@@ -294,17 +659,33 @@ async fn handle_nodes(
                         .collect()
                 })
                 .unwrap_or_default();
-            let owner = principal_usr_id(principal);
+            let caller = principal_caller(storage, principal).await?;
+            let owner = caller.as_ref().map(|c| c.usr_id.clone());
             let visibility = parse_visibility(&payload, owner.as_deref())?;
+            if visibility == Visibility::Shared && owner.is_none() {
+                anyhow::bail!("visibility 'shared' requires an authenticated owner");
+            }
+            let audience_input: Option<Audience> = payload
+                .get("audience")
+                .filter(|v| !v.is_null())
+                .map(|v| serde_json::from_value(v.clone()))
+                .transpose()
+                .map_err(|e| anyhow::anyhow!("invalid audience: {e}"))?;
+            let audience = resolve_audience(storage, visibility, audience_input)
+                .await?
+                .map_err(presence_err)?;
+            let aliases = caller.as_ref().map(Caller::aliases).unwrap_or_default();
             let registered_at = storage
-                .register_node(
+                .register_node_as(NodeRegistration {
                     node_id,
                     handle,
                     name,
-                    &endpoints,
-                    owner.as_deref(),
+                    endpoints: &endpoints,
+                    owner: owner.as_deref(),
+                    owner_aliases: &aliases,
                     visibility,
-                )
+                    audience: Some(&audience),
+                })
                 .await?;
             tracing::info!(
                 handle,
@@ -320,17 +701,24 @@ async fn handle_nodes(
                 "registered_at": registered_at,
                 "endpoints": endpoints,
                 "visibility": visibility,
+                "name": name,
+                "owner": owner,
+                "audience": audience,
             }))
         }
         "Discover" => {
             authorize_federation(principal, "federation.read", auth_required)?;
-            let viewer = principal_usr_id(principal);
-            let nodes = storage.list_nodes_visible_to(viewer.as_deref()).await?;
+            let viewer = match principal_caller(storage, principal).await? {
+                Some(c) => c.viewer(verified_worlds.clone()),
+                None => ViewerContext::anonymous(),
+            };
+            let nodes = storage.list_nodes_for(&viewer).await?;
             let list: Vec<Value> = nodes
                 .iter()
-                .map(|w| {
+                .map(|n| {
+                    let w = &n.resource;
                     let node_id = w.payload.get("node_id").and_then(|v| v.as_str());
-                    json!({
+                    let mut entry = json!({
                         "node_id": node_id,
                         "handle": w.handle,
                         "name": w.payload.get("name").and_then(|v| v.as_str()).unwrap_or(&w.handle),
@@ -339,7 +727,11 @@ async fn handle_nodes(
                         "visibility": w.visibility,
                         // node_id の無い登録は relay できないため、connected は常に false にする。
                         "connected": node_id.is_some_and(|id| live_nodes.contains(id)),
-                    })
+                    });
+                    if viewer.is_owner(w.owner.as_deref()) {
+                        entry["audience"] = json!(n.audience);
+                    }
+                    entry
                 })
                 .collect();
             Ok(json!({ "nodes": list }))
@@ -351,9 +743,12 @@ async fn handle_nodes(
             if node_id.is_none() && handle.is_none() {
                 return Err(anyhow::anyhow!("field 'node_id' or 'handle' required"));
             }
-            let requester = principal_usr_id(principal);
+            let aliases = principal_caller(storage, principal)
+                .await?
+                .map(|c| c.aliases())
+                .unwrap_or_default();
             let removed = storage
-                .unregister_node(node_id, handle, requester.as_deref())
+                .unregister_node_as(node_id, handle, &aliases)
                 .await?;
             tracing::info!(?node_id, ?handle, removed, "node unregistered via Unison");
             Ok(json!({
@@ -543,9 +938,17 @@ mod tests {
         }
 
         let live: HashSet<String> = HashSet::from(["nd_live".to_string()]);
-        let reply = handle_nodes(&storage, None, false, "Discover", json!({}), &live)
-            .await
-            .unwrap();
+        let reply = handle_nodes(
+            &storage,
+            None,
+            false,
+            "Discover",
+            json!({}),
+            &live,
+            &BTreeSet::new(),
+        )
+        .await
+        .unwrap();
         let nodes = reply["nodes"].as_array().unwrap();
         assert_eq!(nodes.len(), 3);
         let find = |h: &str| {
@@ -629,7 +1032,11 @@ mod tests {
         assert_eq!(parse_visibility(&pl, None).unwrap(), Visibility::Public);
 
         let pl = json!({ "visibility": "shared" });
-        assert!(parse_visibility(&pl, Some("usr_a")).is_err());
+        assert_eq!(
+            parse_visibility(&pl, Some("usr_a")).unwrap(),
+            Visibility::Shared,
+            "shared is accepted now that audience exists (spec 01)"
+        );
         let pl = json!({ "visibility": "friends" });
         assert!(parse_visibility(&pl, Some("usr_a")).is_err());
     }

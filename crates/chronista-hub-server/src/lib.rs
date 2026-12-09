@@ -5,6 +5,7 @@ pub mod consumer;
 pub mod db;
 pub mod event_log;
 pub mod model;
+pub mod presence;
 pub mod product_token;
 pub mod profile;
 pub mod settings;

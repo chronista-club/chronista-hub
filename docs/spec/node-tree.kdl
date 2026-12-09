@@ -30,7 +30,7 @@
 // ============================================================================
 
 meta {
-    version "0.3.0"
+    version "0.4.0"
     domain "chronista.club"
     title "Chronista Hub — Node Tree"
     description "Identity + stateful resource meta-registry for Chronista ecosystem"
@@ -197,6 +197,18 @@ resource-base {
         value "shared"  description="明示 audience のみ"
         value "public"  description="全 visitor"
     }
+    // v0.4: visibility = shared の相手 (docs/spec/01-presence-and-audience.md)。 shared 以外では空
+    field "audience"    object {
+        field "users"  list max-items=32 {
+            element ref target="user" key-field="usr_id" description="入力は usr_ / @handle、 保存は usr_id"
+        }
+        field "worlds" list max-items=32 {
+            element string description="vp-node.node_id。 その node を接続でオーナー検証した viewer だけが該当 (自己申告は不可)"
+        }
+        field "groups" list max-items=32 {
+            element ref target="user" key-field="usr_id" description="account_type = organization。 org-membership を持つ人が該当"
+        }
+    }
     field "created_at"  timestamp required=#true
     field "updated_at"  timestamp
     field "deleted_at"  timestamp description="tombstone 時点 (G4)、 未設定なら alive"
@@ -232,6 +244,21 @@ api {
             param "search-mode" enum-values= "keyword" "semantic" "hybrid" default="hybrid"
         }
         endpoint "GET /products"                               auth="public"
+    }
+
+    // v0.4: 揮発する在席 (spec 01)。 一覧と SSE は Bearer があれば audience 込みで、 無ければ public だけ
+    presence {
+        endpoint "PUT /presence"                               auth="user-jwt"
+        endpoint "DELETE /presence/{kind}/{id}"                auth="user-jwt"
+        endpoint "GET /presence"                               auth="user-jwt-or-public" {
+            param "kind" enum-values= "human" "vp-world" "club-field"
+        }
+        endpoint "GET /presence/events"                        auth="user-jwt-or-public" transport="sse" {
+            param "kind" enum-values= "human" "vp-world" "club-field"
+            event "snapshot"
+            event "upserted"
+            event "removed" description="{ kind, id } だけ。 サマリーは載せない"
+        }
     }
 
     egress-push {
@@ -801,6 +828,60 @@ resource-type "vp-node" {
     }
 }
 
+// ============================================================================
+// Presence (v0.4、 docs/spec/01-presence-and-audience.md) — Hub が揮発的に持つ在席カード
+// ----------------------------------------------------------------------------
+// 永続化しない (Hub 再起動で消え、 接続側が再送する)。 可視判定は resource-base の
+// visibility / audience と同じ規則で、 読み取りのたびに現在の値で評価する。
+// ============================================================================
+
+presence {
+    storage "memory"
+    grace-seconds 60 description="最後のセッションが明示退出なしに終わってから在席として配る時間"
+    lease-seconds 60 description="HTTP PUT の lease。 期限切れはセッションの不意の終了として猶予に入る"
+    liveness {
+        value "connected"
+        value "grace" description="graceUntil (epoch ms) を伴う"
+    }
+    card {
+        field "kind"       enum required=#true {
+            value "human"
+            value "vp-world"
+            value "club-field"
+        }
+        field "id"         string required=#true pattern=#"^[A-Za-z0-9_.:-]{1,128}$"# description="human は本人の usr_id"
+        field "owner"      ref target="user" key-field="usr_id" required=#true description="本人、 または本人が membership を持つ団体"
+        field "visibility" enum-ref="resource-base.visibility"
+        field "audience"   ref="resource-base.audience" description="オーナー本人にだけ返す"
+        field "liveness"   enum-ref="presence.liveness"
+        field "graceUntil" int
+        field "updatedAt"  int
+    }
+    summary kind="human" {
+        field "app"        string max-length=256
+        field "statusText" string max-length=256
+    }
+    summary kind="vp-world" {
+        field "name"          string max-length=256
+        field "activeLanes"   int
+        field "lanes"         list max-items=32 { element string max-length=256; }
+        field "hasWorldAgent" bool
+        field "endpoints"     list max-items=32 { element string max-length=256; }
+    }
+    summary kind="club-field" {
+        field "title"     string max-length=256
+        field "occupancy" int
+        field "performer" string max-length=256
+        field "endpoint"  string max-length=256
+    }
+    unison-channel "presence" protocol-version="0.8.0" {
+        request "Upsert"
+        request "Leave"
+        request "List"
+        request "Subscribe" description="応答が snapshot、 以降 Event upserted / removed を push"
+    }
+}
+
 // G7: actor を vp-actor として正式 declaration
 resource-type "vp-actor" {
     product   "vp"
@@ -937,7 +1018,7 @@ resource-type "app" {
 // ============================================================================
 
 implementation {
-    spec-version-pin "0.3.0"
+    spec-version-pin "0.4.0"
     server "crates/chronista-hub-server" language="rust"
     schema "migrations/{NNN}_{name}.surql" description="forward-only・冪等、 手書き"
 }
