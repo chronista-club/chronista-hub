@@ -8,6 +8,7 @@ pub mod model;
 pub mod presence;
 pub mod product_token;
 pub mod profile;
+pub mod rooms;
 pub mod settings;
 pub mod start;
 pub mod storage;

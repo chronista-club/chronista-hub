@@ -206,7 +206,7 @@ resource-base {
             element string description="vp-node.node_id。 その node を接続でオーナー検証した viewer だけが該当 (自己申告は不可)"
         }
         field "groups" list max-items=32 {
-            element ref target="user" key-field="usr_id" description="account_type = organization。 org-membership を持つ人が該当"
+            element string description="Org usr_id / @handle または Room rm_ ID。 active membership または Room に所属する検証済み World の接続だけが該当。 Room 指定は共有設定者自身のアクセス権を要求"
         }
     }
     field "created_at"  timestamp required=#true
@@ -259,6 +259,28 @@ api {
             event "upserted"
             event "removed" description="{ kind, id } だけ。 サマリーは載せない"
         }
+    }
+
+    organizations {
+        endpoint "POST /orgs" auth="user-jwt" description="個人 handle 必須。 owner 上限 3、同時作成も超過不可"
+        endpoint "GET /orgs" auth="user-jwt" description="所属 Org（role 付き）と本人宛て pending invites"
+        endpoint "GET /orgs/{handle}" auth="user-jwt" description="active member のみ。 invites は owner/admin のみ"
+        endpoint "POST /orgs/{handle}/invites" auth="user-jwt" description="owner/admin。 role は admin/member"
+        endpoint "POST /orgs/{handle}/invites/accept" auth="user-jwt" description="本人承認で membership 作成"
+        endpoint "DELETE /orgs/{handle}/invites/{user}" auth="user-jwt" description="本人辞退または owner/admin 取消"
+        endpoint "DELETE /orgs/{handle}/members/{user}" auth="user-jwt" description="本人退出または管理者除名。 最後の owner は不可"
+    }
+    rooms {
+        endpoint "POST /rooms" auth="user-jwt" description="name 1..100 文字。 optional org には active membership 必須"
+        endpoint "GET /rooms" auth="user-jwt" description="アクセス可能な Room と本人宛て pending invites"
+        endpoint "GET /rooms/{room_id}" auth="user-jwt" description="直接/Org active member のみ。 members/worlds/invites"
+        endpoint "POST /rooms/{room_id}/invites" auth="user-jwt" description="active member による個人招待"
+        endpoint "POST /rooms/{room_id}/invites/accept" auth="user-jwt" description="本人承認"
+        endpoint "DELETE /rooms/{room_id}/invites/{user}" auth="user-jwt" description="本人辞退または直接 owner 取消"
+        endpoint "DELETE /rooms/{room_id}/members/{user}" auth="user-jwt" description="本人退出または owner/Org admin 除名。 最後の owner が単独なら Room 削除"
+        endpoint "POST /rooms/{room_id}/worlds" auth="user-jwt" description="Room owner または active Org member、かつ World 所有者の代理権必須"
+        endpoint "DELETE /rooms/{room_id}/worlds/{node_id}" auth="user-jwt" description="Room 管理者または World 所有者"
+        membership-change "Presence 購読者の groups を再取得し removed を配信。 未承認招待は権限なし"
     }
 
     egress-push {

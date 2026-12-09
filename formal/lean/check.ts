@@ -1,14 +1,14 @@
 // mem_1ChqHRE7ozQNHJTrHMJsk3
 // Bun 実行。依存追加なし。静的プリフライト → Lean kernel 検査 → 空公理ホワイトリスト照合。
 import { spawnSync } from "node:child_process";
-import { readFileSync } from "node:fs";
+import { readFileSync, mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const LEAN_DIR = fileURLToPath(new URL(".", import.meta.url));
-const LEAN_FILE = join(LEAN_DIR, "PresenceCore.lean");
+const OUTPUT_DIR = mkdtempSync("/tmp/hub-lean-");
 const README_FILE = join(LEAN_DIR, "README.md");
-const NAMESPACE = "PresenceCore";
+
 
 export const EXPECTED_THEOREMS = [
   "natEq_refl",
@@ -31,6 +31,14 @@ export const EXPECTED_THEOREMS = [
   "naive_claimed_worlds_leak_shared",
   "naive_cached_visibility_leaks_after_downgrade",
 ] as const;
+
+const ROOM_THEOREMS = [
+  "anonymous_never_accesses_room", "disjoint_worlds",
+  "invited_does_not_grant_room_access", "leave_immediately_revokes_independent_room",
+  "org_removal_revokes_org_scoped_room", "verified_world_grants_enrolled_room_access",
+  "foreign_world_cannot_be_enrolled", "naive_invite_leaks_before_accept",
+  "naive_enroll_steals_foreign_world",
+];
 
 // #print axioms だけではすり抜ける kernel / elaborator の抜け道を、コメント除去後のソースで拒否する。
 const FORBIDDEN: ReadonlyArray<[string, RegExp]> = [
@@ -83,52 +91,58 @@ function stripComments(src: string): string {
 const failures: string[] = [];
 const fail = (msg: string) => failures.push(msg);
 
-const stripped = stripComments(readFileSync(LEAN_FILE, "utf8"));
-for (const [label, re] of FORBIDDEN) {
-  if (re.test(stripped)) fail(`forbidden token in PresenceCore.lean: ${label}`);
-}
-
-const declared = [...stripped.matchAll(/^\s*theorem\s+([A-Za-z_][A-Za-z0-9_']*)/gm)].map((m) => m[1]);
-const expected = new Set<string>(EXPECTED_THEOREMS);
-for (const name of declared) {
-  if (!expected.has(name)) fail(`theorem not in EXPECTED_THEOREMS: ${name}`);
-}
-const readme = readFileSync(README_FILE, "utf8");
-for (const name of EXPECTED_THEOREMS) {
-  if (!declared.includes(name)) fail(`expected theorem not declared: ${name}`);
-  if (!new RegExp(`#print axioms ${name}\\s*$`, "m").test(stripped)) {
-    fail(`missing '#print axioms ${name}'`);
+for (const [NAMESPACE, theorems] of [
+  ["PresenceCore", EXPECTED_THEOREMS], ["RoomAuthzCore", ROOM_THEOREMS],
+] as const) {
+  const LEAN_FILE = join(LEAN_DIR, `${NAMESPACE}.lean`);
+  const stripped = stripComments(readFileSync(LEAN_FILE, "utf8"));
+  for (const [label, re] of FORBIDDEN) {
+    if (re.test(stripped)) fail(`forbidden token in ${NAMESPACE}.lean: ${label}`);
   }
-  if (!readme.includes(`\`${name}\``)) fail(`README.md does not list theorem: ${name}`);
-}
 
-const res = spawnSync("lean", ["-DwarningAsError=true", LEAN_FILE], {
-  cwd: LEAN_DIR,
-  encoding: "utf8",
-  timeout: 120_000,
-});
-const output = `${res.stdout ?? ""}${res.stderr ?? ""}`;
-if (res.error || res.signal || res.status !== 0) {
-  fail(`lean exited status=${res.status} signal=${res.signal} error=${res.error?.message ?? "none"}`);
-}
-// 出力は「空公理の確認行」だけを許す。警告・他の公理・未知の出力はすべて FAIL。
-const allowed = new Set(
-  EXPECTED_THEOREMS.map((n) => `'${NAMESPACE}.${n}' does not depend on any axioms`),
-);
-const lines = output.split(/\r?\n/).filter((l) => l.trim() !== "");
-for (const line of lines) {
-  if (!allowed.has(line.trim())) fail(`unexpected Lean output: ${line}`);
-}
-for (const line of allowed) {
-  if (!lines.some((l) => l.trim() === line)) fail(`missing zero-axiom confirmation: ${line}`);
-}
+  const declared = [...stripped.matchAll(/^\s*theorem\s+([A-Za-z_][A-Za-z0-9_']*)/gm)].map((m) => m[1]);
+  const expected = new Set<string>(theorems);
+  for (const name of declared) {
+    if (!expected.has(name)) fail(`theorem not in EXPECTED_THEOREMS: ${name}`);
+  }
+  const readme = readFileSync(README_FILE, "utf8");
+  for (const name of theorems) {
+    if (!declared.includes(name)) fail(`expected theorem not declared: ${name}`);
+    if (!new RegExp(`#print axioms ${name}\\s*$`, "m").test(stripped)) {
+      fail(`missing '#print axioms ${name}'`);
+    }
+    if (!readme.includes(`\`${name}\``)) fail(`README.md does not list theorem: ${name}`);
+  }
 
+  const res = spawnSync("lean", ["-DwarningAsError=true", "-o", join(OUTPUT_DIR, `${NAMESPACE}.olean`), LEAN_FILE], {
+    cwd: LEAN_DIR,
+    env: { ...process.env, LEAN_PATH: OUTPUT_DIR },
+    encoding: "utf8",
+    timeout: 120_000,
+  });
+  const output = `${res.stdout ?? ""}${res.stderr ?? ""}`;
+  if (res.error || res.signal || res.status !== 0) {
+    fail(`lean exited status=${res.status} signal=${res.signal} error=${res.error?.message ?? "none"}`);
+  }
+  // 出力は「空公理の確認行」だけを許す。警告・他の公理・未知の出力はすべて FAIL。
+  const allowed = new Set(
+    theorems.map((n) => `'${NAMESPACE}.${n}' does not depend on any axioms`),
+  );
+  const lines = output.split(/\r?\n/).filter((l) => l.trim() !== "");
+  for (const line of lines) {
+    if (!allowed.has(line.trim())) fail(`unexpected Lean output: ${line}`);
+  }
+  for (const line of allowed) {
+    if (!lines.some((l) => l.trim() === line)) fail(`missing zero-axiom confirmation: ${line}`);
+  }
+
+}
+rmSync(OUTPUT_DIR, { recursive: true, force: true });
 if (failures.length > 0) {
-  console.error(output);
   for (const f of failures) console.error(`FAIL ${f}`);
   console.error(`\nFAIL Lean 4: ${failures.length} problem(s)`);
   process.exit(1);
 }
 console.log(
-  `PASS Lean 4: ${EXPECTED_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
+  `PASS Lean 4: ${EXPECTED_THEOREMS.length + ROOM_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
 );

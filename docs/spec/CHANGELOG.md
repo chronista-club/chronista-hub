@@ -4,6 +4,14 @@
 
 ## [Unreleased]
 
+### Added
+
+- Organization の handle/所有上限 3 を満たす作成、招待・本人承認・退出/除名 API。
+- 独立/Org Room、人の招待・承認、所有者が許可した VP World の参加/除外 API。
+- `Audience.groups` の Room ID と、SSE/Unison 購読中の membership 変更による再評価。
+- [spec 02](./02-rooms-and-mailbox.md)、[design 02](../design/02-rooms-and-orgs.md)、
+  Lean Room 認可核・Quint Room 状態機械。Related: `mem_1ChqdipcHPGHz7NodRjagE`。
+
 ## [0.4.0] — 2026-12-09
 
 Presence と Audience（[spec 01](./01-presence-and-audience.md)、`mem_1ChqHRE7ozQNHJTrHMJsk3`）を加えて版を切る。以前の Unreleased（名簿・handle・団体・publication）もこの版に含める。
