@@ -2,12 +2,13 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use chronista_hub_server::app::{AppState, build_router};
+use chronista_hub_server::app::{AppState, build_router_with_presence};
 use chronista_hub_server::auth::{JwksVerifier, StubVerifier, Verifier, fetch_jwks};
 use chronista_hub_server::config::{AuthConfig, Config};
 use chronista_hub_server::consumer::spawn_consumer;
 use chronista_hub_server::db::{connect, run_pending_migrations};
 use chronista_hub_server::event_log::EventLog;
+use chronista_hub_server::presence::PresenceHub;
 use chronista_hub_server::product_token::ProductTokenStore;
 use chronista_hub_server::storage::Storage;
 use chronista_hub_server::{SERVICE_NAME, VERSION};
@@ -77,14 +78,18 @@ async fn run() -> anyhow::Result<()> {
         spawn_jwks_refresh(jwks, cfg.auth.jwks_url.clone(), cfg.auth.jwks_refresh_secs);
     }
 
+    // 在席は HTTP と Unison で同じ Hub を共有する（揮発、再起動で消え接続側が再送する）。
+    let presence = PresenceHub::default();
+
     // ServerHandle は drop で shutdown するため、プロセスの生存期間保持する。
-    let _unison = chronista_hub_server::unison_server::spawn_unison(
+    let _unison = chronista_hub_server::unison_server::spawn_unison_with_presence(
         &cfg.unison_addr,
         cfg.unison_cert.clone(),
         cfg.unison_cert_out.clone(),
         verifier.clone(),
         cfg.federation_auth_required,
         storage.clone(),
+        presence.clone(),
     )
     .await
     .context("spawn Unison surface")?;
@@ -106,7 +111,7 @@ async fn run() -> anyhow::Result<()> {
         service: SERVICE_NAME.to_string(),
         version: VERSION.to_string(),
     };
-    let app = build_router(state);
+    let app = build_router_with_presence(state, presence);
 
     let addr = format!("0.0.0.0:{}", cfg.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;

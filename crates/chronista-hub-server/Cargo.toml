@@ -25,6 +25,8 @@ rand.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 club-unison = { workspace = true }
+# SSE の応答ストリームを組むためだけに使う（axum 経由で既に依存木にある）。
+futures-util = { version = "0.3", default-features = false }
 # aws-lc-rs と ring の共存で自動検出が panic するため、ring provider を明示する。
 rustls = { version = "0.23", features = ["ring"] }
 
