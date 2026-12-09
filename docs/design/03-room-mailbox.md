@@ -1,0 +1,42 @@
+# 03. Room mailbox
+
+> **Status**: Active
+> **Related**: spec 02、`mem_1ChqdipcHPGHz7NodRjagE`
+> **対象**: `storage/mailbox.rs`, `mailbox.rs`, `unison_server.rs`, `chronista-hub-sdk/src/rooms.rs`
+
+## Architecture
+
+投稿・削除は Org 行→Room 行の順で既存 membership 変更と直列化する。
+認可、`last_seq` 更新、メッセージ作成を同じ再試行可能なトランザクションに置く。
+競合と明示された失敗だけを最大32回、jitter付き待機で再試行する。失敗時のロールバックは採番も戻す。削除は seq を保存し、本文と target を DB から消去する。
+
+読み取りも現在の membership を同一トランザクションで検査する。Human の投稿は直接または
+Org membership、World の投稿は接続検証済み ID と Room 在籍の両方を要求する。
+履歴の読取は Human / World のアクセスの和。削除は現在アクセスに加えて送信者一致または管理権が必要。
+
+## Subscription
+
+PresenceHub の watch をコミット後の通知と membership 失効通知に共用する。
+購読は通知を先に登録してから snapshot を取得し、初期取得と通知登録の隙間を作らない。
+DB を正本とし、新規 seq の差分と既存 seq の tombstone 変更を最大200件ずつ読み直す。
+after_seq 指定時の初回 snapshot.messages も最大200件。lastSeq は Room 最新採番を維持するが、
+cursor は実際の返却末尾 seq（空なら指定 after_seq）とし、201件目以降は同じ購読で昇順 delta を送る。
+after_seq 未指定時のみ空 snapshot と最新 lastSeq を cursor に使う。指定 cursor を後退させない。
+この上限は Unison の wire 8 MiB / 展開後16 MiB の frame 制限に収まる。
+既存 tombstone の既知集合は初回 cursor 以下だけを含め、未配信 batch のイベントを飛ばさない。
+watch の通知合流はメッセージを捨てない。削除済み ID の購読内集合で削除通知の重複を防ぐ。
+
+未送信イベントを出す直前にも DB 認可を確認し、削除されていたメッセージは最新 tombstone に置換する。
+アクセス喪失時は内容を含まない revoked を送り終了する。DB エラー時は閉じる。
+Unison の verified Worlds 変更でも同じ検査を行う。接続の検証状態変更と投稿/読取/削除トランザクションは接続単位の read/write lock で直列化する。ソケットに書き込んだ後の転送時間は保証対象外。
+
+## やってはいけない
+
+- 未承認 invite や自己申告 World ID にアクセスを与える。
+- `after_seq` の新着だけで既存 seq の削除通知も回収できると仮定する。
+- 通知キューの内容を再認可せず送る、DB エラー時に古い権限へ戻す。
+- SDK の購読と request/response を同一 Unison チャネルで混在させる。
+
+## Status log
+
+- 2026-12-09: PR 2-2 の採番・認可・削除・配送境界を定義。

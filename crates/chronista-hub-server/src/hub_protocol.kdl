@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.7.0" {
+protocol "chronista-hub" version="0.9.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -14,34 +14,147 @@ protocol "chronista-hub" version="0.7.0" {
     }
 
     channel "nodes" from="client" lifetime="persistent" {
-        request "Register" description="Register a VP node into the hub registry so other nodes can discover it." {
+        request "Register" description="Register a VP node into the hub registry so other nodes can discover it. visibility: public | private | shared (shared needs an authenticated owner; audience = { users, worlds, groups }). An authenticated owner's node also appears as a vp-world presence card on this connection (grace on disconnect), and its node_id counts as verified for this connection." {
             field "handle" type="string" required=#true
             field "name" type="string"
             field "node_id" type="string"
             field "endpoints" type="json"
             field "visibility" type="string"
+            field "audience" type="json"
             returns "Registered" {
                 field "node_id" type="string"
                 field "handle" type="string" required=#true
                 field "registered_at" type="string" required=#true
                 field "endpoints" type="json"
                 field "visibility" type="string"
+                field "name" type="string"
+                field "owner" type="string"
+                field "audience" type="json"
             }
         }
 
-        request "Discover" description="List VP nodes visible to the caller: own nodes + public ones (anonymous callers see public only). Each entry carries `connected` (bool) = whether the node's persistent connection is alive right now (relay reachability)." {
+        request "Discover" description="List VP nodes visible to the caller: own nodes + public ones + shared ones whose audience includes the caller (users / groups by membership / worlds verified on this connection). Anonymous callers see public only. Each entry carries `connected` (bool) = whether the node's persistent connection is alive right now (relay reachability, no grace)." {
             returns "NodeList" {
                 field "nodes" type="json" required=#true
             }
         }
 
-        request "Unregister" description="Deregister a VP node from the hub registry (idempotent). Provide node_id (preferred) or handle." {
+        request "Unregister" description="Deregister a VP node from the hub registry (idempotent). Provide node_id (preferred) or handle. Also removes its presence card immediately." {
             field "node_id" type="string"
             field "handle" type="string"
             returns "Unregistered" {
                 field "node_id" type="string"
                 field "handle" type="string"
                 field "removed" type="json" required=#true
+            }
+        }
+    }
+
+    channel "presence" from="client" lifetime="persistent" {
+        request "Upsert" description="Create or update a presence card bound to this channel. kind: human | vp-world | club-field. When the channel closes without Leave, the card stays in grace (default 60s). Errors come back as { error }." {
+            field "kind" type="string" required=#true
+            field "id" type="string"
+            field "owner" type="string"
+            field "visibility" type="string"
+            field "audience" type="json"
+            field "summary" type="json"
+            returns "Card" {
+                field "kind" type="string" required=#true
+                field "id" type="string" required=#true
+                field "owner" type="string" required=#true
+                field "visibility" type="string" required=#true
+                field "audience" type="json"
+                field "summary" type="json" required=#true
+                field "liveness" type="string" required=#true
+                field "graceUntil" type="json"
+                field "updatedAt" type="json" required=#true
+            }
+        }
+
+        request "Leave" description="Remove a presence card immediately (no grace)." {
+            field "kind" type="string" required=#true
+            field "id" type="string"
+            returns "Left" {
+                field "removed" type="json" required=#true
+            }
+        }
+
+        request "List" description="Presence cards that are online (connected or within grace) and visible to this connection." {
+            field "kind" type="string"
+            returns "PresenceList" {
+                field "presence" type="json" required=#true
+            }
+        }
+
+        request "Subscribe" description="Reply is the snapshot; afterwards the server pushes Event `upserted` (card) and `removed` ({ kind, id }, no summary) on this channel, re-evaluated against the current visibility on every change." {
+            field "kind" type="string"
+            returns "Snapshot" {
+                field "event" type="string" required=#true
+                field "presence" type="json" required=#true
+            }
+        }
+    }
+
+    channel "rooms" from="client" lifetime="persistent" {
+        request "ListRooms" description="Authenticated human memberships plus rooms containing Worlds verified on this connection." {
+            returns "Rooms" {
+                field "rooms" type="json" required=#true
+                field "invites" type="json" required=#true
+            }
+        }
+        request "SendMessage" description="Persist text with an atomic per-room seq. as_world requires a verified, enrolled World; absent means current Human membership." {
+            field "room_id" type="string" required=#true
+            field "body" type="string" required=#true
+            field "target" type="string"
+            field "as_world" type="string"
+            returns "RoomMessage" {
+                field "msgId" type="string" required=#true
+                field "roomId" type="string" required=#true
+                field "seq" type="json" required=#true
+                field "senderKind" type="string" required=#true
+                field "senderId" type="string" required=#true
+                field "body" type="json" required=#true
+                field "target" type="json"
+                field "deleted" type="json" required=#true
+                field "createdAt" type="string" required=#true
+                field "deletedAt" type="json"
+            }
+        }
+        request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100." {
+            field "room_id" type="string" required=#true
+            field "after_seq" type="json"
+            field "limit" type="json"
+            returns "MessagePage" {
+                field "messages" type="json" required=#true
+                field "hasMore" type="json" required=#true
+                field "lastSeq" type="json" required=#true
+            }
+        }
+        request "DeleteMessage" description="Sender or room manager only. Erases body and target; idempotent tombstone keeps seq." {
+            field "room_id" type="string" required=#true
+            field "msg_id" type="string" required=#true
+            field "as_world" type="string"
+            returns "RoomMessage" {
+                field "msgId" type="string" required=#true
+                field "roomId" type="string" required=#true
+                field "seq" type="json" required=#true
+                field "senderKind" type="string" required=#true
+                field "senderId" type="string" required=#true
+                field "body" type="json"
+                field "target" type="json"
+                field "deleted" type="json" required=#true
+                field "createdAt" type="string" required=#true
+                field "deletedAt" type="json"
+            }
+        }
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or World verification." {
+            field "room_id" type="string" required=#true
+            field "after_seq" type="json"
+            returns "RoomSnapshot" {
+                field "event" type="string" required=#true
+                field "roomId" type="string" required=#true
+                field "lastSeq" type="json" required=#true
+                field "messages" type="json" required=#true
             }
         }
     }

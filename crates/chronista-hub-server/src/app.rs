@@ -16,6 +16,10 @@ use crate::event_log::EventLog;
 use crate::model::{
     AppEntry, AppStatus, RenameOutcome, Visibility, canonical_handle, validate_envelope,
 };
+use crate::presence::{
+    PresenceError, PresenceHub, PresenceKind, PresenceRequest, Session, ViewerContext,
+    check_vp_world_owner, resolve_caller, resolve_upsert,
+};
 use crate::product_token::ProductTokenStore;
 use crate::storage::{Storage, TreeReadOptions};
 
@@ -112,7 +116,23 @@ impl<E: Into<anyhow::Error>> From<E> for AppError {
     }
 }
 
+// 既存の呼び出し側（テスト含む）はそのまま自前の Hub を持つ。本番は Unison と同じ Hub を渡す。
 pub fn build_router(state: AppState) -> Router {
+    build_router_with_presence(state, PresenceHub::default())
+}
+
+pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Router {
+    let presence_routes = Router::new()
+        .route("/v1/presence", get(list_presence).put(put_presence))
+        .route("/v1/presence/events", get(presence_events))
+        .route(
+            "/v1/presence/{kind}/{id}",
+            axum::routing::delete(delete_presence),
+        )
+        .with_state(PresenceState {
+            app: state.clone(),
+            hub: presence.clone(),
+        });
     Router::new()
         .route("/", get(root))
         .route("/health", get(health))
@@ -148,6 +168,8 @@ pub fn build_router(state: AppState) -> Router {
         .route("/{at}/", get(crate::profile::profile_slash))
         .route("/{at}/{slug}", get(crate::profile::publication))
         .route("/{at}/{slug}/", get(crate::profile::publication_slash))
+        .merge(presence_routes)
+        .merge(crate::rooms::router(state.clone(), presence))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             guard_db,
@@ -551,7 +573,10 @@ fn is_https_url(s: &str) -> bool {
     !host.is_empty() && !s.chars().any(|c| c.is_whitespace() || c.is_control())
 }
 
-async fn require_user(st: &AppState, headers: &HeaderMap) -> Result<String, Box<Response>> {
+pub(crate) async fn require_user(
+    st: &AppState,
+    headers: &HeaderMap,
+) -> Result<String, Box<Response>> {
     let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
     match authenticate(
         st.verifier.as_ref(),
@@ -1090,6 +1115,214 @@ async fn delete_publication(
         .delete_publication(&publisher.usr_id, &slug)
         .await?;
     Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+#[derive(Clone)]
+struct PresenceState {
+    app: AppState,
+    hub: PresenceHub,
+}
+
+fn presence_error(e: PresenceError) -> Response {
+    let status = match e {
+        PresenceError::BadRequest(_) => StatusCode::BAD_REQUEST,
+        PresenceError::Forbidden(_) => StatusCode::FORBIDDEN,
+    };
+    (status, Json(json!({ "error": e.to_string() }))).into_response()
+}
+
+// HTTP ではクエリやヘッダの node_id を verified_worlds に入れない（自己申告は world 共有の根拠にならない）。
+async fn presence_viewer(
+    st: &AppState,
+    headers: &HeaderMap,
+) -> Result<Result<ViewerContext, Response>, AppError> {
+    if !headers.contains_key(header::AUTHORIZATION) {
+        return Ok(Ok(ViewerContext::anonymous()));
+    }
+    let sub = match require_user(st, headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(Err(*resp)),
+    };
+    let caller = resolve_caller(&st.storage, &sub).await?;
+    Ok(Ok(caller.viewer(Default::default())))
+}
+
+#[derive(Debug, Deserialize)]
+struct PresenceQuery {
+    kind: Option<String>,
+}
+
+fn presence_kind_filter(q: &PresenceQuery) -> Result<Option<PresenceKind>, Box<Response>> {
+    match q.kind.as_deref() {
+        None => Ok(None),
+        Some(k) => PresenceKind::parse(k).map(Some).ok_or_else(|| {
+            Box::new(presence_error(PresenceError::BadRequest(
+                "kind must be 'human', 'vp-world' or 'club-field'".into(),
+            )))
+        }),
+    }
+}
+
+async fn put_presence(
+    State(ps): State<PresenceState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    let req: PresenceRequest = match serde_json::from_slice(&body) {
+        Ok(r) => r,
+        Err(e) => {
+            return Ok(presence_error(PresenceError::BadRequest(format!(
+                "invalid JSON: {e}"
+            ))));
+        }
+    };
+    let caller = resolve_caller(&st.storage, &sub).await?;
+    let input = match resolve_upsert(
+        &st.storage,
+        &caller,
+        req,
+        &std::collections::BTreeSet::new(),
+    )
+    .await?
+    {
+        Ok(i) => i,
+        Err(e) => return Ok(presence_error(e)),
+    };
+    if let Err(e) = check_vp_world_owner(&st.storage, &caller, &input).await? {
+        return Ok(presence_error(e));
+    }
+    match ps.hub.upsert(input, Session::Lease) {
+        Ok(card) => Ok(Json(card).into_response()),
+        Err(e) => Ok(presence_error(e)),
+    }
+}
+
+async fn delete_presence(
+    State(ps): State<PresenceState>,
+    Path((kind, id)): Path<(String, String)>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    let Some(kind) = PresenceKind::parse(&kind) else {
+        return Ok(presence_error(PresenceError::BadRequest(
+            "kind must be 'human', 'vp-world' or 'club-field'".into(),
+        )));
+    };
+    let caller = resolve_caller(&st.storage, &sub).await?;
+    match ps.hub.leave(kind, &id, |owner| caller.can_act_for(owner)) {
+        Ok(removed) => Ok(Json(json!({ "removed": removed })).into_response()),
+        Err(e) => Ok(presence_error(e)),
+    }
+}
+
+async fn list_presence(
+    State(ps): State<PresenceState>,
+    Query(q): Query<PresenceQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let kind = match presence_kind_filter(&q) {
+        Ok(k) => k,
+        Err(resp) => return Ok(*resp),
+    };
+    let viewer = match presence_viewer(&ps.app, &headers).await? {
+        Ok(v) => v,
+        Err(resp) => return Ok(resp),
+    };
+    Ok(Json(json!({ "presence": ps.hub.list_visible(&viewer, kind) })).into_response())
+}
+
+async fn presence_events(
+    State(ps): State<PresenceState>,
+    Query(q): Query<PresenceQuery>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    use axum::response::sse::{Event, KeepAlive, Sse};
+    use std::collections::VecDeque;
+
+    let kind = match presence_kind_filter(&q) {
+        Ok(k) => k,
+        Err(resp) => return Ok(*resp),
+    };
+    let version = ps.hub.membership_version();
+    let viewer = match presence_viewer(&ps.app, &headers).await? {
+        Ok(v) => v,
+        Err(resp) => return Ok(resp),
+    };
+    let event = |name: &str, data: serde_json::Value| {
+        Event::default()
+            .event(name)
+            .json_data(data)
+            .unwrap_or_else(|_| Event::default().event(name))
+    };
+    let sub = ps.hub.subscribe(kind);
+    let stream = futures_util::stream::unfold(
+        (sub, viewer, version, VecDeque::new(), false),
+        move |(mut sub, mut viewer, mut version, mut pending, mut started)| {
+            let ps = ps.clone();
+            async move {
+                loop {
+                    if version != ps.hub.membership_version() {
+                        if crate::presence::refresh_memberships(
+                            &ps.app.storage,
+                            &ps.hub,
+                            &mut viewer,
+                            &mut version,
+                        )
+                        .await
+                        .is_err()
+                        {
+                            return None;
+                        }
+                        pending.clear();
+                        if started {
+                            pending.extend(sub.pending_events(&viewer));
+                        }
+                    }
+                    if !started {
+                        let ev = event("snapshot", json!({"presence":sub.snapshot(&viewer)}));
+                        started = true;
+                        return Some((
+                            Ok::<_, std::convert::Infallible>(ev),
+                            (sub, viewer, version, pending, started),
+                        ));
+                    }
+                    if let Some(e) = pending.pop_front() {
+                        let ev = event(e.name(), e.payload());
+                        sub.event_sent(&e);
+                        return Some((
+                            Ok::<_, std::convert::Infallible>(ev),
+                            (sub, viewer, version, pending, started),
+                        ));
+                    }
+                    sub.changed().await;
+                    if crate::presence::refresh_memberships(
+                        &ps.app.storage,
+                        &ps.hub,
+                        &mut viewer,
+                        &mut version,
+                    )
+                    .await
+                    .is_err()
+                    {
+                        return None;
+                    }
+                    pending.extend(sub.pending_events(&viewer));
+                }
+            }
+        },
+    );
+    Ok(Sse::new(stream)
+        .keep_alive(KeepAlive::default())
+        .into_response())
 }
 
 #[cfg(test)]

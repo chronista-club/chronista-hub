@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-09
+
+### Added
+
+- Room mailbox の連続 seq、任意 target、after_seq ページング、DB 上の本文消去を伴う tombstone。
+- Room の HTTP/SSE メッセージ API と Unison protocol 0.9.0 `rooms` チャネル。
+- 現在の membership と接続検証済み World による投稿/読取/削除、購読の revoked 終了。
+- Rust SDK の Organization/Room/Mailbox クライアントと [guide 02](../guide/02-rooms-and-mailbox-sdk.md)。
+- Lean MailboxCore と Quint mailbox の現行/比較モデル、HTTP/SSE・Unison・再起動の統合テスト。
+
+
+### Added
+
+- Organization の handle/所有上限 3 を満たす作成、招待・本人承認・退出/除名 API。
+- 独立/Org Room、人の招待・承認、所有者が許可した VP World の参加/除外 API。
+- `Audience.groups` の Room ID と、SSE/Unison 購読中の membership 変更による再評価。
+- [spec 02](./02-rooms-and-mailbox.md)、[design 02](../design/02-rooms-and-orgs.md)、
+  Lean Room 認可核・Quint Room 状態機械。Related: `mem_1ChqdipcHPGHz7NodRjagE`。
+
+## [0.4.0] — 2026-12-09
+
+Presence と Audience（[spec 01](./01-presence-and-audience.md)、`mem_1ChqHRE7ozQNHJTrHMJsk3`）を加えて版を切る。以前の Unreleased（名簿・handle・団体・publication）もこの版に含める。
+
 ### Removed（spec の型は変わらない）
 
 - 旧版 snapshot `archive/`・migration guide `migrations/`・tombstone `world-tree.kdl` を撤去（git 履歴が正本）
@@ -13,6 +36,9 @@
 
 ### Added
 
+- `resource-base.audience`（`users` / `worlds` / `groups`、各 32 件まで）。`visibility = shared` の相手。`worlds` は接続でオーナー検証した `node_id` だけが該当し、自己申告は不可。`hub_resource.audience`（migration 014）
+- `presence` block（揮発する在席カード、種別 `human` / `vp-world` / `club-field`、猶予 60 秒・HTTP lease 60 秒）と `api.presence`（`PUT` / `DELETE` / `GET /presence`、SSE `GET /presence/events`）
+- Unison protocol `0.8.0`: channel `presence`（`Upsert` / `Leave` / `List` / `Subscribe`）
 - `resource-type "publication"`（読める公開 URL の索引、ADR-024、server v0.11.0）。`/@{handle}/{slug}` → アプリの公開ページ。登録はアプリが product token（scope `register_publication`）で行う
 - 団体の最初の段（ADR-013 / ADR-024）: `@anycreative`（`account_type = organization`）と `org_membership`。`GET /v1/users/@{handle}` は団体も返し、`accountType` を持つ
 - `resource-type "app"` に `login_url`（ログインを始める URL。Hub の `/start` が link にする、ADR-023）
@@ -23,6 +49,8 @@
 
 ### Changed（non-breaking — 制約の緩和）
 
+- `nodes.Register` が `visibility = shared` と `audience` を受ける（以前は拒否）。`nodes.Discover` は audience に該当する `shared` の node も返す。未認証 REST（`/v1/tree` 等）は引き続き `public` の `vp-node` だけ
+- `nodes.Register` が書く `hub_resource.owner` を生の `sub` から `usr_id` へ（spec の `resource-base.owner` どおり。旧行は同じ人の再登録で書き換わる）
 - `resource-type "organization"` / `"org-membership"` の `ownership` を `creo-id` から `hub` へ（ADR-023 D3 で handle が Hub に来たため、ADR-024）
 - `resource-type "app"` の `manifest_url` を必須から任意へ。段階 1 は管理 API で登録し、各アプリの well-known manifest はまだ配信されていないため。段階 2 で manifest の取得を始めたら必須に戻す
 - `resource-type "user"` の `handle` を必須から任意へ。行は初回接触で作り、handle は claim するまで無い。unique は維持

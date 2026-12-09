@@ -30,7 +30,7 @@
 // ============================================================================
 
 meta {
-    version "0.3.0"
+    version "0.5.0"
     domain "chronista.club"
     title "Chronista Hub — Node Tree"
     description "Identity + stateful resource meta-registry for Chronista ecosystem"
@@ -197,6 +197,18 @@ resource-base {
         value "shared"  description="明示 audience のみ"
         value "public"  description="全 visitor"
     }
+    // v0.4: visibility = shared の相手 (docs/spec/01-presence-and-audience.md)。 shared 以外では空
+    field "audience"    object {
+        field "users"  list max-items=32 {
+            element ref target="user" key-field="usr_id" description="入力は usr_ / @handle、 保存は usr_id"
+        }
+        field "worlds" list max-items=32 {
+            element string description="vp-node.node_id。 その node を接続でオーナー検証した viewer だけが該当 (自己申告は不可)"
+        }
+        field "groups" list max-items=32 {
+            element string description="Org usr_id / @handle または Room rm_ ID。 active membership または Room に所属する検証済み World の接続だけが該当。 Room 指定は共有設定者自身のアクセス権を要求"
+        }
+    }
     field "created_at"  timestamp required=#true
     field "updated_at"  timestamp
     field "deleted_at"  timestamp description="tombstone 時点 (G4)、 未設定なら alive"
@@ -232,6 +244,47 @@ api {
             param "search-mode" enum-values= "keyword" "semantic" "hybrid" default="hybrid"
         }
         endpoint "GET /products"                               auth="public"
+    }
+
+    // v0.4: 揮発する在席 (spec 01)。 一覧と SSE は Bearer があれば audience 込みで、 無ければ public だけ
+    presence {
+        endpoint "PUT /presence"                               auth="user-jwt"
+        endpoint "DELETE /presence/{kind}/{id}"                auth="user-jwt"
+        endpoint "GET /presence"                               auth="user-jwt-or-public" {
+            param "kind" enum-values= "human" "vp-world" "club-field"
+        }
+        endpoint "GET /presence/events"                        auth="user-jwt-or-public" transport="sse" {
+            param "kind" enum-values= "human" "vp-world" "club-field"
+            event "snapshot"
+            event "upserted"
+            event "removed" description="{ kind, id } だけ。 サマリーは載せない"
+        }
+    }
+
+    organizations {
+        endpoint "POST /orgs" auth="user-jwt" description="個人 handle 必須。 owner 上限 3、同時作成も超過不可"
+        endpoint "GET /orgs" auth="user-jwt" description="所属 Org（role 付き）と本人宛て pending invites"
+        endpoint "GET /orgs/{handle}" auth="user-jwt" description="active member のみ。 invites は owner/admin のみ"
+        endpoint "POST /orgs/{handle}/invites" auth="user-jwt" description="owner/admin。 role は admin/member"
+        endpoint "POST /orgs/{handle}/invites/accept" auth="user-jwt" description="本人承認で membership 作成"
+        endpoint "DELETE /orgs/{handle}/invites/{user}" auth="user-jwt" description="本人辞退または owner/admin 取消"
+        endpoint "DELETE /orgs/{handle}/members/{user}" auth="user-jwt" description="本人退出または管理者除名。 最後の owner は不可"
+    }
+    rooms {
+        endpoint "POST /rooms" auth="user-jwt" description="name 1..100 文字。 optional org には active membership 必須"
+        endpoint "GET /rooms" auth="user-jwt" description="アクセス可能な Room と本人宛て pending invites"
+        endpoint "GET /rooms/{room_id}" auth="user-jwt" description="直接/Org active member のみ。 members/worlds/invites"
+        endpoint "POST /rooms/{room_id}/messages" auth="user-jwt" description="body 1..4000 Unicode scalar values、任意target 1..128 制御文字不可。201 RoomMessage、atomic seq"
+        endpoint "GET /rooms/{room_id}/messages" auth="user-jwt" description="after_seq=0、limit=100 (1..200)。seq > after_seq 昇順。messages/hasMore/lastSeq"
+        endpoint "DELETE /rooms/{room_id}/messages/{msg_id}" auth="user-jwt" description="本人/World所有者代理/Room管理者。body/target消去、seq保持、冪等tombstone"
+        endpoint "GET /rooms/{room_id}/events" auth="user-jwt" description="snapshot、message、message_deleted。現在アクセス喪失時revokedを送り終了"
+        endpoint "POST /rooms/{room_id}/invites" auth="user-jwt" description="active member による個人招待"
+        endpoint "POST /rooms/{room_id}/invites/accept" auth="user-jwt" description="本人承認"
+        endpoint "DELETE /rooms/{room_id}/invites/{user}" auth="user-jwt" description="本人辞退または直接 owner 取消"
+        endpoint "DELETE /rooms/{room_id}/members/{user}" auth="user-jwt" description="本人退出または owner/Org admin 除名。 最後の owner が単独なら Room 削除"
+        endpoint "POST /rooms/{room_id}/worlds" auth="user-jwt" description="Room owner または active Org member、かつ World 所有者の代理権必須"
+        endpoint "DELETE /rooms/{room_id}/worlds/{node_id}" auth="user-jwt" description="Room 管理者または World 所有者"
+        membership-change "Presence 購読者の groups を再取得し removed を配信。 未承認招待は権限なし"
     }
 
     egress-push {
@@ -801,6 +854,74 @@ resource-type "vp-node" {
     }
 }
 
+// ============================================================================
+// Presence (v0.4、 docs/spec/01-presence-and-audience.md) — Hub が揮発的に持つ在席カード
+// ----------------------------------------------------------------------------
+// 永続化しない (Hub 再起動で消え、 接続側が再送する)。 可視判定は resource-base の
+// visibility / audience と同じ規則で、 読み取りのたびに現在の値で評価する。
+// ============================================================================
+
+presence {
+    storage "memory"
+    grace-seconds 60 description="最後のセッションが明示退出なしに終わってから在席として配る時間"
+    lease-seconds 60 description="HTTP PUT の lease。 期限切れはセッションの不意の終了として猶予に入る"
+    liveness {
+        value "connected"
+        value "grace" description="graceUntil (epoch ms) を伴う"
+    }
+    card {
+        field "kind"       enum required=#true {
+            value "human"
+            value "vp-world"
+            value "club-field"
+        }
+        field "id"         string required=#true pattern=#"^[A-Za-z0-9_.:-]{1,128}$"# description="human は本人の usr_id"
+        field "owner"      ref target="user" key-field="usr_id" required=#true description="本人、 または本人が membership を持つ団体"
+        field "visibility" enum-ref="resource-base.visibility"
+        field "audience"   ref="resource-base.audience" description="オーナー本人にだけ返す"
+        field "liveness"   enum-ref="presence.liveness"
+        field "graceUntil" int
+        field "updatedAt"  int
+    }
+    summary kind="human" {
+        field "app"        string max-length=256
+        field "statusText" string max-length=256
+    }
+    summary kind="vp-world" {
+        field "name"          string max-length=256
+        field "activeLanes"   int
+        field "lanes"         list max-items=32 { element string max-length=256; }
+        field "hasWorldAgent" bool
+        field "endpoints"     list max-items=32 { element string max-length=256; }
+    }
+    summary kind="club-field" {
+        field "title"     string max-length=256
+        field "occupancy" int
+        field "performer" string max-length=256
+        field "endpoint"  string max-length=256
+    }
+    unison-channel "presence" protocol-version="0.9.0" {
+        request "Upsert"
+        request "Leave"
+        request "List"
+        request "Subscribe" description="応答が snapshot、 以降 Event upserted / removed を push"
+    }
+}
+
+room-mailbox {
+    sequence "per-room-contiguous" start=1
+    storage "room_message" migration="016_room_mailbox.surql"
+    deletion "tombstone" preserves="seq,senderKind,senderId,createdAt" clears="body,target"
+    catch-up "after_seq" comparison=">" order="ascending"
+    unison-channel "rooms" protocol-version="0.9.0" auth="user-jwt" {
+        request "ListRooms" description="Human membership + verified World enrollment; rooms/invites"
+        request "SendMessage" description="room_id/body/target?/as_world?。Worldはverified+在籍、Humanはactive membership"
+        request "ListMessages" description="room_id/after_seq?/limit?。messages/hasMore/lastSeq"
+        request "DeleteMessage" description="room_id/msg_id/as_world?。現在アクセス+送信者本人または管理者"
+        request "SubscribeRoom" description="room_id/after_seq?。最大200件snapshot応答、残りcatch-upと新着message/message_deleted Event、権限失効revokedで終了"
+    }
+}
+
 // G7: actor を vp-actor として正式 declaration
 resource-type "vp-actor" {
     product   "vp"
@@ -937,7 +1058,7 @@ resource-type "app" {
 // ============================================================================
 
 implementation {
-    spec-version-pin "0.3.0"
+    spec-version-pin "0.5.0"
     server "crates/chronista-hub-server" language="rust"
     schema "migrations/{NNN}_{name}.surql" description="forward-only・冪等、 手書き"
 }

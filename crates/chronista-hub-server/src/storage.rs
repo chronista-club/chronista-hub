@@ -1,3 +1,8 @@
+mod mailbox;
+pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, RoomMessage};
+mod rooms;
+pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault};
+
 // SurrealDB の id は予約名なので、product の resource id は rid に保持する。
 
 use serde::{Deserialize, Serialize};
@@ -8,6 +13,7 @@ use crate::model::{
     AppEntry, AppManifest, AppStatus, HandleReserve, Publication, RenameOutcome, Resource,
     UserEntry, Visibility,
 };
+use crate::presence::{Audience, ViewerContext, can_view_presence};
 
 // 未認証 REST への非 public endpoints 漏洩を防ぐため、旧 'vp-world' も guard に含める。
 const VP_NODE_REST_GUARD: &str =
@@ -18,6 +24,25 @@ pub struct TreeReadOptions {
     pub visibility: Option<Visibility>,
     pub r#type: Option<String>,
     pub limit: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeRegistration<'a> {
+    pub node_id: Option<&'a str>,
+    pub handle: &'a str,
+    pub name: &'a str,
+    pub endpoints: &'a [String],
+    pub owner: Option<&'a str>,
+    // 旧版が owner に生の sub を書いた行を同じ人が再登録できるよう、usr_id と sub の両方を渡す。
+    pub owner_aliases: &'a [String],
+    pub visibility: Visibility,
+    pub audience: Option<&'a Audience>,
+}
+
+#[derive(Debug, Clone)]
+pub struct NodeView {
+    pub resource: Resource,
+    pub audience: Audience,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -771,8 +796,6 @@ impl Storage {
         Ok(())
     }
 
-    // handle 改名で番地が変わらないよう、registry の record id は node_id を使う。
-    // 他人の node の owner/endpoints を奪えないよう、UPSERT 自体に owner 条件を付ける。
     pub async fn register_node(
         &self,
         node_id: Option<&str>,
@@ -782,30 +805,62 @@ impl Storage {
         owner: Option<&str>,
         visibility: Visibility,
     ) -> anyhow::Result<String> {
-        let rid = match node_id {
+        let aliases: Vec<String> = owner.map(str::to_string).into_iter().collect();
+        self.register_node_as(NodeRegistration {
+            node_id,
+            handle,
+            name,
+            endpoints,
+            owner,
+            owner_aliases: &aliases,
+            visibility,
+            audience: None,
+        })
+        .await
+    }
+
+    // handle 改名で番地が変わらないよう、registry の record id は node_id を使う。
+    // 他人の node の owner/endpoints を奪えないよう、UPSERT 自体に owner 条件を付ける。
+    pub async fn register_node_as(&self, reg: NodeRegistration<'_>) -> anyhow::Result<String> {
+        let rid = match reg.node_id {
             Some(w) => format!("vp-node:{w}"),
-            None => format!("vp-node:{handle}"),
+            None => format!("vp-node:{}", reg.handle),
         };
+        let audience = reg
+            .audience
+            .filter(|_| reg.visibility == Visibility::Shared)
+            .cloned()
+            .unwrap_or_default();
+        // CONTENT は行を丸ごと置き換えるため、shared でない登録では audience を書かず前回分を消す。
+        let audience_field = if reg.visibility == Visibility::Shared {
+            "audience: $audience,"
+        } else {
+            ""
+        };
+        let sql = format!(
+            "UPSERT type::record('hub_resource', $rid) CONTENT {{
+                rid: $rid, type: 'vp-node', path: '/', handle: $handle,
+                owner: $owner,
+                visibility: $visibility,
+                {audience_field}
+                payload: {{ name: $name, node_id: $node_id, endpoints: $endpoints }},
+                createdAt: <string> time::now(), updatedAt: <string> time::now()
+            }}
+            WHERE owner = NONE OR owner = NULL OR owner IN $aliases;"
+        );
         let rows: Vec<Value> = self
             .db
             .conn()
-            .query(
-                "UPSERT type::record('hub_resource', $rid) CONTENT {
-                    rid: $rid, type: 'vp-node', path: '/', handle: $handle,
-                    owner: $owner,
-                    visibility: $visibility,
-                    payload: { name: $name, node_id: $node_id, endpoints: $endpoints },
-                    createdAt: <string> time::now(), updatedAt: <string> time::now()
-                }
-                WHERE owner = NONE OR owner = NULL OR owner = $owner;",
-            )
+            .query(sql)
             .bind(("rid", rid))
-            .bind(("handle", handle.to_string()))
-            .bind(("name", name.to_string()))
-            .bind(("node_id", node_id.map(str::to_string)))
-            .bind(("endpoints", endpoints.to_vec()))
-            .bind(("owner", owner.map(str::to_string)))
-            .bind(("visibility", serde_json::to_value(visibility)?))
+            .bind(("handle", reg.handle.to_string()))
+            .bind(("name", reg.name.to_string()))
+            .bind(("node_id", reg.node_id.map(str::to_string)))
+            .bind(("endpoints", reg.endpoints.to_vec()))
+            .bind(("owner", reg.owner.map(str::to_string)))
+            .bind(("aliases", reg.owner_aliases.to_vec()))
+            .bind(("visibility", serde_json::to_value(reg.visibility)?))
+            .bind(("audience", serde_json::to_value(&audience)?))
             .await?
             .take(0)?;
         match rows
@@ -824,57 +879,110 @@ impl Storage {
         handle: Option<&str>,
         requester: Option<&str>,
     ) -> anyhow::Result<usize> {
+        let aliases: Vec<String> = requester.map(str::to_string).into_iter().collect();
+        self.unregister_node_as(node_id, handle, &aliases).await
+    }
+
+    pub async fn unregister_node_as(
+        &self,
+        node_id: Option<&str>,
+        handle: Option<&str>,
+        requester_aliases: &[String],
+    ) -> anyhow::Result<usize> {
         let rid = match (node_id, handle) {
             (Some(w), _) => format!("vp-node:{w}"),
             (None, Some(h)) => format!("vp-node:{h}"),
             (None, None) => anyhow::bail!("node_id or handle required for unregister"),
         };
         // owner 無しは列不在の NONE と、Option::None を bind した NULL の両方がある。
-        let sql = match requester {
-            Some(_) => {
-                "DELETE type::record('hub_resource', $rid)
-                 WHERE owner = NONE OR owner = NULL OR owner = $requester RETURN BEFORE"
-            }
-            None => {
-                "DELETE type::record('hub_resource', $rid)
-                 WHERE owner = NONE OR owner = NULL RETURN BEFORE"
-            }
-        };
         let removed: Vec<Value> = self
             .db
             .conn()
-            .query(sql)
+            .query(
+                "DELETE type::record('hub_resource', $rid)
+                 WHERE owner = NONE OR owner = NULL OR owner IN $aliases RETURN BEFORE",
+            )
             .bind(("rid", rid))
-            .bind(("requester", requester.map(str::to_string)))
+            .bind(("aliases", requester_aliases.to_vec()))
             .await?
             .take(0)?;
         Ok(removed.len())
+    }
+
+    pub async fn vp_node_owner(&self, node_id: &str) -> anyhow::Result<Option<Option<String>>> {
+        let rows: Vec<Value> = self
+            .db
+            .conn()
+            .query("SELECT owner FROM hub_resource WHERE rid = $rid LIMIT 1")
+            .bind(("rid", format!("vp-node:{node_id}")))
+            .await?
+            .take(0)?;
+        Ok(rows
+            .into_iter()
+            .next()
+            .map(|r| r.get("owner").and_then(|v| v.as_str()).map(str::to_string)))
     }
 
     pub async fn list_nodes_visible_to(
         &self,
         viewer: Option<&str>,
     ) -> anyhow::Result<Vec<Resource>> {
-        let sql = match viewer {
-            Some(_) => {
-                "SELECT * FROM hub_resource
-                 WHERE type = 'vp-node' AND (visibility = 'public' OR owner = $viewer)
-                 ORDER BY createdAt"
-            }
-            None => {
-                "SELECT * FROM hub_resource
-                 WHERE type = 'vp-node' AND visibility = 'public'
-                 ORDER BY createdAt"
-            }
+        let viewer = ViewerContext {
+            usr_id: viewer.map(str::to_string),
+            ..Default::default()
+        };
+        Ok(self
+            .list_nodes_for(&viewer)
+            .await?
+            .into_iter()
+            .map(|n| n.resource)
+            .collect())
+    }
+
+    // shared の絞り込みは Presence と同じ can_view_presence 一本に任せる。
+    pub async fn list_nodes_for(&self, viewer: &ViewerContext) -> anyhow::Result<Vec<NodeView>> {
+        let aliases: Vec<String> = viewer
+            .usr_id
+            .iter()
+            .chain(viewer.legacy_sub.iter().filter(|_| viewer.usr_id.is_some()))
+            .cloned()
+            .collect();
+        let sql = if aliases.is_empty() {
+            "SELECT * FROM hub_resource
+             WHERE type = 'vp-node' AND visibility = 'public'
+             ORDER BY createdAt"
+        } else {
+            "SELECT * FROM hub_resource
+             WHERE type = 'vp-node'
+               AND (visibility = 'public' OR visibility = 'shared' OR owner IN $aliases)
+             ORDER BY createdAt"
         };
         let rows: Vec<Value> = self
             .db
             .conn()
             .query(sql)
-            .bind(("viewer", viewer.map(str::to_string)))
+            .bind(("aliases", aliases))
             .await?
             .take(0)?;
-        rows_to_resources(rows)
+        let mut out = Vec::new();
+        for row in rows {
+            let audience = row
+                .get("audience")
+                .filter(|v| v.is_object())
+                .map(|v| serde_json::from_value::<Audience>(v.clone()))
+                .transpose()?
+                .unwrap_or_default();
+            let resource: Resource = serde_json::from_value::<ResourceRow>(row)?.into();
+            if can_view_presence(
+                resource.owner.as_deref(),
+                resource.visibility,
+                &audience,
+                viewer,
+            ) {
+                out.push(NodeView { resource, audience });
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -934,7 +1042,19 @@ fn is_conflict_msg(m: &str) -> bool {
     m.contains("Transaction conflict") || m.contains("can be retried")
 }
 
-async fn retry_on_conflict<T, F, Fut>(what: &str, mut f: F) -> anyhow::Result<T>
+async fn retry_on_conflict<T, F, Fut>(what: &str, f: F) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    retry_on_conflict_with_limit(what, 2, f).await
+}
+
+async fn retry_on_conflict_with_limit<T, F, Fut>(
+    what: &str,
+    retries: u64,
+    mut f: F,
+) -> anyhow::Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<T>>,
@@ -942,10 +1062,16 @@ where
     let mut attempt = 0;
     loop {
         match f().await {
-            Err(e) if attempt < 2 && is_conflict_msg(&e.to_string()) => {
+            Err(e) if attempt < retries && is_conflict_msg(&e.to_string()) => {
                 attempt += 1;
                 tracing::info!(what, attempt, "transaction conflict, retrying");
-                tokio::time::sleep(std::time::Duration::from_millis(10 * attempt)).await;
+                let delay = if retries > 2 {
+                    // Mailbox bursts should not retry every contending writer in lockstep.
+                    rand::random_range(5..=20) * attempt.min(8)
+                } else {
+                    10 * attempt
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
             r => return r,
         }
