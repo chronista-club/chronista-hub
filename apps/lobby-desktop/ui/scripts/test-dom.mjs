@@ -162,6 +162,19 @@ export async function runDomTests() {
         assert(!document.querySelector('[data-testid="open-settings"]'), "Settings hidden before handle exists");
         assert(!document.querySelector('[data-testid="toggle-new-org"]'), "+ Org hidden before handle exists");
 
+        // Regression: freshly deserialized me object on HostPush::State must not remount claim-handle-input
+        const claimInputBefore = document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement;
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            me: { ...state.snapshot.me! },
+          },
+        });
+        assert(
+          document.querySelector('[data-testid="claim-handle-input"]') === claimInputBefore,
+          "claim-handle-input DOM node preserved across state push",
+        );
+
         setInput(
           document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement,
           "@mito",
@@ -473,10 +486,13 @@ export async function runDomTests() {
           "sendMessage includes target: agent@world",
         );
 
-        // Deliver seq 3 with target and verify markRead advances to 3
+        // Deliver seq 3 with target and verify markRead advances to 3 without remounting textarea or scroll container
+        const textareaBefore = document.querySelector('[data-testid="message-input"]');
+        const scrollBefore = document.querySelector('[data-testid="room-messages"]');
         await pushState({
           snapshot: {
             ...state.snapshot,
+            me: { ...state.snapshot.me! },
             activeRoom: {
               ...state.snapshot.activeRoom!,
               lastSeq: 3,
@@ -499,6 +515,16 @@ export async function runDomTests() {
             },
           },
         });
+        const textareaAfter = document.querySelector('[data-testid="message-input"]');
+        const scrollAfter = document.querySelector('[data-testid="room-messages"]');
+        assert(
+          textareaBefore !== null && textareaBefore === textareaAfter,
+          "message-input textarea DOM node identity preserved across HostPush::State",
+        );
+        assert(
+          scrollBefore !== null && scrollBefore === scrollAfter,
+          "room-messages scroll container DOM node identity preserved across HostPush::State",
+        );
         assert(
           document.querySelector('[data-testid="msg-target-3"]')?.textContent?.includes("agent@world"),
           "Target chip rendered on message #3",

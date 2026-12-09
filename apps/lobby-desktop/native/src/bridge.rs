@@ -7,6 +7,7 @@
 use std::collections::BTreeMap;
 use std::process::Command as ProcessCommand;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chronista_hub_lobby_core::auth::{
@@ -16,7 +17,7 @@ use chronista_hub_lobby_core::auth::{
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::{
     Audience, HumanSummary, LobbyConfig, LobbyEngine, LobbyEvent, LobbySnapshot,
-    OrganizationDetail, RoomDetail, Visibility,
+    OrganizationDetail, RoomDetail, StoreError, Visibility,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -381,8 +382,52 @@ impl ActiveLogin {
 
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 
+/// Per-engine-generation write fence around `FileTokenStore` so an in-flight OIDC token refresh
+/// from a stopped or logged-out engine generation can never recreate `tokens.json` after `Logout`.
+struct RevocableTokenStore {
+    inner: Arc<FileTokenStore>,
+    revoked: AtomicBool,
+}
+
+impl RevocableTokenStore {
+    fn new(inner: Arc<FileTokenStore>) -> Self {
+        Self {
+            inner,
+            revoked: AtomicBool::new(false),
+        }
+    }
+
+    fn revoke(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
+    }
+}
+
+impl TokenStore for RevocableTokenStore {
+    fn load(&self) -> Result<Option<TokenSet>, StoreError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        self.inner.load()
+    }
+
+    fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.inner.save(tokens)
+    }
+
+    fn clear(&self) -> Result<(), StoreError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.inner.clear()
+    }
+}
+
 struct ActiveEngine {
     generation: u64,
+    token_gate: Arc<RevocableTokenStore>,
     authenticator: Arc<Authenticator>,
     engine: Arc<LobbyEngine>,
     cmd_tx: Option<mpsc::UnboundedSender<QueuedRpc>>,
@@ -393,6 +438,7 @@ struct ActiveEngine {
 
 impl ActiveEngine {
     async fn stop(mut self, clear_presence: bool) {
+        self.token_gate.revoke();
         for w in self.watchers {
             w.abort();
         }
@@ -492,16 +538,17 @@ impl LobbyBridgeHost {
         // LobbyEngine refreshes in the background and emits AuthenticationFailed if revoked.
         let redirect = format!("http://127.0.0.1:{}/callback", self.config.callback_port);
         let oidc = self.config.oidc_config(redirect);
-        let auth = Arc::new(Authenticator::new(
-            oidc,
-            Arc::clone(&self.token_store) as Arc<dyn TokenStore>,
-        ));
-        self.start_engine_with_auth(auth);
+        self.start_engine_with_oidc(oidc);
     }
 
-    fn start_engine_with_auth(&mut self, authenticator: Arc<Authenticator>) {
+    fn start_engine_with_oidc(&mut self, oidc: OidcConfig) {
         self.engine_gen = self.engine_gen.saturating_add(1);
         let generation = self.engine_gen;
+        let token_gate = Arc::new(RevocableTokenStore::new(Arc::clone(&self.token_store)));
+        let authenticator = Arc::new(Authenticator::new(
+            oidc,
+            Arc::clone(&token_gate) as Arc<dyn TokenStore>,
+        ));
 
         let lobby_cfg = LobbyConfig::new(
             self.config.unison_endpoint.clone(),
@@ -605,6 +652,7 @@ impl LobbyBridgeHost {
 
         self.active_engine = Some(ActiveEngine {
             generation,
+            token_gate,
             authenticator,
             engine,
             cmd_tx: Some(cmd_tx),
@@ -728,11 +776,7 @@ impl LobbyBridgeHost {
                     match result {
                         Ok(tokens) => match self.token_store.save(&tokens) {
                             Ok(()) => {
-                                let persistent_auth = Arc::new(Authenticator::new(
-                                    oidc,
-                                    Arc::clone(&self.token_store) as Arc<dyn TokenStore>,
-                                ));
-                                self.start_engine_with_auth(persistent_auth);
+                                self.start_engine_with_oidc(oidc);
                             }
                             Err(e) => {
                                 self.state.auth = AuthView {
@@ -883,7 +927,7 @@ impl LobbyBridgeHost {
                 self.push_event(event);
             }
             LobbyEvent::AuthenticationFailed { message } => {
-                let Some(active) = &self.active_engine else {
+                let Some(active) = self.active_engine.as_mut() else {
                     return;
                 };
                 if active.generation != generation {
@@ -893,7 +937,7 @@ impl LobbyBridgeHost {
                 let timeout_dur = self.config.connect_timeout;
                 let tx = self.self_tx.clone();
                 let msg = message.clone();
-                tokio::spawn(async move {
+                let check_task = tokio::spawn(async move {
                     let login_required = matches!(
                         tokio::time::timeout(timeout_dur, authenticator.valid_tokens()).await,
                         Ok(Err(AuthError::LoginRequired))
@@ -904,6 +948,7 @@ impl LobbyBridgeHost {
                         login_required,
                     });
                 });
+                active.watchers.push(check_task.abort_handle());
             }
             LobbyEvent::MessageReceived { room_id, message } => {
                 let entry = self.state.room_progress.entry(room_id.clone()).or_default();
@@ -1349,5 +1394,93 @@ mod tests {
         assert!(!js.contains('\u{2029}'));
         assert!(!js.contains("</script>"));
         assert!(js.starts_with("window.__LOBBY_PUSH__&&window.__LOBBY_PUSH__("));
+    }
+
+    #[tokio::test]
+    async fn revocable_token_store_blocks_in_flight_refresh_from_recreating_tokens_after_logout() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                let release = Arc::clone(&release_route);
+                async move {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    Json(json!({
+                        "access_token": "fresh-after-logout",
+                        "refresh_token": "rt-fresh",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-lobby-revocable-token-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let tokens_path = dir.join("tokens.json");
+        let file_store = Arc::new(FileTokenStore::new(&tokens_path));
+        file_store
+            .save(&TokenSet {
+                access_token: "stale".into(),
+                refresh_token: Some("rt-1".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+        assert!(tokens_path.is_file());
+
+        let gate = Arc::new(RevocableTokenStore::new(Arc::clone(&file_store)));
+        let mut oidc = OidcConfig::new("client", "http://127.0.0.1:32800/callback");
+        oidc.issuer = issuer;
+        let auth = Arc::new(Authenticator::new(
+            oidc,
+            Arc::clone(&gate) as Arc<dyn TokenStore>,
+        ));
+
+        let entered_wait = entered.notified();
+        let refresh_task = tokio::spawn({
+            let auth = Arc::clone(&auth);
+            async move { auth.valid_tokens().await }
+        });
+        entered_wait.await;
+
+        // Simulate Logout while refresh HTTP request is in-flight: revoke gate, then clear disk file.
+        gate.revoke();
+        file_store.clear().unwrap();
+        assert!(!tokens_path.exists());
+
+        // Allow the in-flight HTTP refresh to complete with 200 OK; disk file must remain absent.
+        release.notify_waiters();
+        let _ = refresh_task.await.unwrap();
+        assert!(
+            !tokens_path.exists(),
+            "revoked token gate must prevent in-flight refresh from recreating tokens.json"
+        );
+        assert_eq!(file_store.load().unwrap(), None);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

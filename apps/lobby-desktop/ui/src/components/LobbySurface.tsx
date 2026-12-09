@@ -129,6 +129,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const snapshot = createMemo(() => hostState().snapshot);
   const me = createMemo(() => snapshot().me);
   const myPresence = createMemo(() => snapshot().myPresence);
+  const activeRoom = createMemo<ActiveRoom | null>(
+    () => snapshot().activeRoom,
+  );
   const validGroupIds = createMemo(
     () =>
       new Set<string>([
@@ -702,7 +705,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
             <section class="lobby-card" data-testid="my-door-card">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">自分の扉</h2>
-                <Show when={me()} keyed>
+                <Show when={me()}>
                   {(profile) => (
                     <div class="lobby-inline-row">
                       <button
@@ -710,13 +713,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         class="lobby-btn lobby-btn-quiet"
                         data-testid="edit-display-name-btn"
                         onClick={() => {
-                          setDisplayNameDraft(profile.displayName ?? "");
+                          setDisplayNameDraft(profile().displayName ?? "");
                           setEditingDisplayName(!editingDisplayName());
                         }}
                       >
                         呼び名
                       </button>
-                      <Show when={profile.handle !== null}>
+                      <Show when={profile().handle !== null}>
                         <button
                           type="button"
                           class="lobby-btn lobby-btn-quiet"
@@ -735,7 +738,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
 
               <Show
                 when={me()}
-                keyed
                 fallback={
                   <span class="lobby-muted">プロフィールを同期しています…</span>
                 }
@@ -743,7 +745,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 {(profile) => (
                   <>
                     <Show
-                      when={profile.handle}
+                      when={profile().handle}
                       keyed
                       fallback={
                         <form
@@ -784,8 +786,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           data-testid="my-handle-display"
                         >
                           <strong>
-                            {profile.displayName
-                              ? `${profile.displayName} `
+                            {profile().displayName
+                              ? `${profile().displayName} `
                               : ""}
                           </strong>
                           <span class="lobby-muted">@{h}</span>
@@ -1398,9 +1400,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
                       >
                         <span class="lobby-inline-row">
                           <span># {room.name}</span>
-                          <Show when={org()} keyed>
+                          <Show when={org()}>
                             {(o) => (
-                              <span class="lobby-badge">@{o.handle}</span>
+                              <span class="lobby-badge">@{o().handle}</span>
                             )}
                           </Show>
                         </span>
@@ -1420,10 +1422,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
             </section>
           </aside>
 
-          {/* Right / Active Room Mailbox Pane */}
+          {/* Right / Active Room Mailbox Pane — keyed ONLY on primitive roomId so state pushes preserve focus & IME */}
           <main class="lobby-room-column" aria-label="Room 郵便受け">
             <Show
-              when={snapshot().activeRoom}
+              when={activeRoom()?.roomId}
               keyed
               fallback={
                 <div class="lobby-room-empty" data-testid="no-active-room">
@@ -1434,13 +1436,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 </div>
               }
             >
-              {(active: ActiveRoom) => (
+              {(activeRoomId: string) => (
                 <>
                   <div class="lobby-room-header">
                     <div class="lobby-inline-row">
-                      <strong># {activeRoomObj()?.name ?? active.roomId}</strong>
+                      <strong># {activeRoomObj()?.name ?? activeRoomId}</strong>
                       <span class="lobby-muted">
-                        {active.subscribed ? "購読中" : "同期待ち"}
+                        {activeRoom()?.subscribed ? "購読中" : "同期待ち"}
                       </span>
                     </div>
                     <div class="lobby-inline-row">
@@ -1455,7 +1457,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           if (next) {
                             void props.bridge.send({
                               cmd: "getRoomDetail",
-                              roomId: active.roomId,
+                              roomId: activeRoomId,
                             });
                           }
                         }}
@@ -1486,7 +1488,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         data-testid="room-messages"
                       >
                         <For
-                          each={active.messages}
+                          each={activeRoom()?.messages ?? []}
                           fallback={
                             <span class="lobby-muted">
                               まだメッセージはありません。最初の一言を置いてみましょう。
@@ -1536,7 +1538,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                     onClick={() =>
                                       void props.bridge.send({
                                         cmd: "deleteMessage",
-                                        roomId: active.roomId,
+                                        roomId: activeRoomId,
                                         msgId: msg.msgId,
                                       })
                                     }
@@ -1679,7 +1681,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               void props.bridge
                                 .send({
                                   cmd: "inviteRoomMember",
-                                  roomId: active.roomId,
+                                  roomId: activeRoomId,
                                   user: u,
                                 })
                                 .then((r) => {
@@ -1732,7 +1734,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                     onClick={() =>
                                       void props.bridge.send({
                                         cmd: "removeWorld",
-                                        roomId: active.roomId,
+                                        roomId: activeRoomId,
                                         nodeId,
                                       })
                                     }
@@ -1755,7 +1757,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                     onClick={() =>
                                       void props.bridge.send({
                                         cmd: "addWorld",
-                                        roomId: active.roomId,
+                                        roomId: activeRoomId,
                                         nodeId: w.id,
                                       })
                                     }
@@ -1777,7 +1779,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               void props.bridge
                                 .send({
                                   cmd: "addWorld",
-                                  roomId: active.roomId,
+                                  roomId: activeRoomId,
                                   nodeId: nd,
                                 })
                                 .then((r) => {
@@ -1806,7 +1808,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           </form>
                         </div>
 
-                        <Show when={me()} keyed>
+                        <Show when={me()}>
                           {(profile) => (
                             <button
                               type="button"
@@ -1816,8 +1818,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                 void props.bridge
                                   .send({
                                     cmd: "removeRoomMember",
-                                    roomId: active.roomId,
-                                    user: profile.usrId,
+                                    roomId: activeRoomId,
+                                    user: profile().usrId,
                                   })
                                   .then((r) => {
                                     if (r.ok) {
