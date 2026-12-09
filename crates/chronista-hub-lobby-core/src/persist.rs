@@ -49,6 +49,8 @@ pub(crate) fn write_json_atomic<T: Serialize>(
         .unwrap_or_else(|| "store".into());
     let tmp = dir.join(format!(".{name}.{}.tmp", rand::random::<u64>()));
     let result = (|| {
+        #[cfg(not(unix))]
+        let _ = private;
         let mut options = OpenOptions::new();
         options.write(true).create_new(true);
         #[cfg(unix)]
