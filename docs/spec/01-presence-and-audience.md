@@ -1,6 +1,6 @@
 # 01. Presence と Audience
 
-> **Status**: Draft
+> **Status**: Active
 > **Related**: `mem_1ChqHRE7ozQNHJTrHMJsk3`（アクション）、`mem_1Chp6LYZAMGR9EYZiEQ2sB`（構想背景）、design 01
 
 ## Abstract

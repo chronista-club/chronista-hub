@@ -160,9 +160,11 @@ curl -X POST http://localhost:3000/v1/events \
 純 Rust の単一 cargo workspace。
 
 - `crates/chronista-hub-server` — Hub server（axum + SurrealDB SDK 4 + Unison/QUIC）。`examples/quic_probe.rs` は本番 image 同梱の死活監視
+- `crates/chronista-hub-sdk` — Hub client SDK（Presence & Audience の HTTP/SSE・Unison 共通クライアント、[guide 01](docs/guide/01-presence-sdk.md)）
 - `migrations/` — SurrealQL migration（forward-only・冪等）
 - `scripts/` — `e2e.sh`（再起動永続化）/ `test-db-compat.sh`（SurrealDB 3.3.4 / 4.0.0）/ `smoke-image.sh` / `health.sh`
-- `docs/spec/` — Node Tree KDL spec v0.3、 `docs/adr/` — 設計判断の記録
+- `docs/spec/` — Node Tree KDL spec・機能仕様、`docs/design/` — 実装設計、`docs/guide/` — 利用ガイド、`docs/adr/` — 設計判断の記録
+- `formal/` — Lean 4 認可核モデル（`formal/lean/`）と Quint 状態機械モデル（`formal/quint/`）
 - `.fleetflow/` — live / scratch の配備定義
 
 開発規約と検証コマンドの正本は [`AGENTS.md`](./AGENTS.md)。常駐指示書のサイズと参照切れは `bash scripts/health.sh` で 1 秒以内に自己診断できる。
