@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+ロビーアプリの Hub 通信を Unison 1 本にする（[spec 03](./03-unison-lobby.md)、`mem_1ChrGL9eBVKgCicPsq64Lx`）。
+DB migration は追加しない（既存 `001..016` で表現できる）。
+
+### Added
+
+- Unison protocol `0.10.0`: channel `account`（`GetMe` / `UpdateDisplayName` / `ClaimInitialHandle`）。
+  初回 handle の claim だけを扱い、改名は Web `/settings` に残す。同じ handle の再送は冪等。
+- `rooms` チャネルの管理 RPC（`CreateOrg` / `ListOrgs` / `GetOrg` / `InviteOrgMember` / `AcceptOrgInvite` /
+  `CancelOrgInvite` / `RemoveOrgMember`、`CreateRoom` / `GetRoom` / `InviteRoomMember` / `AcceptRoomInvite` /
+  `CancelRoomInvite` / `RemoveRoomMember` / `AddWorld` / `RemoveWorld`）。HTTP `/v1/orgs/*`・`/v1/rooms/*` と
+  同じ実装（server `rooms::ops` / `account`）を通る。`GetRoom` は接続検証済みの在籍 World にも許す。
+- Rust SDK: `UnisonAccountSession`、`MeProfile` / `ReservedHandle`、`UnisonRoomsSession` の管理 14 メソッド
+  （`HttpRoomsClient` と同じシグネチャ）。
+- `crates/chronista-hub-lobby-core`: Creo ID OAuth2 + PKCE（loopback / custom scheme callback、refresh、0600 の
+  `FileTokenStore`）、後退しない既読カーソル（`CursorStore`）、Unison 1 本の `LobbyEngine`（自動再接続、扉の再送、
+  気配 3 セクション、after_seq 再購読、revoked での即時パージ）。[design 04](../design/04-unison-lobby-core.md)、
+  [guide 03](../guide/03-lobby-core.md)。
+- Quint `formal/quint/lobby.qnt`（現行 + 比較 4 モード）。
+
+### Changed（non-breaking）
+
+- `node-tree.kdl` の Unison チャネル `presence` / `rooms` の `protocol-version` を `0.10.0` に。既存 RPC の形は変わらない。
+
 ## [0.5.0] — 2026-12-09
 
 ### Added

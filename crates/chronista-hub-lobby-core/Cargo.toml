@@ -1,0 +1,24 @@
+[package]
+name = "chronista-hub-lobby-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Chronista Hub lobby client core — Creo ID PKCE, read cursors and a Unison-only lobby state engine shared by desktop and Apple apps"
+
+[dependencies]
+tokio = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = { workspace = true }
+rand = { workspace = true }
+sha2 = { workspace = true }
+reqwest = { workspace = true }
+tracing = { workspace = true }
+club-unison = { workspace = true }
+chronista-hub-sdk = { path = "../chronista-hub-sdk" }
+
+[dev-dependencies]
+anyhow = { workspace = true }
+axum = { workspace = true }
+chronista-hub-server = { path = "../chronista-hub-server" }
+rustls = { version = "0.23", features = ["ring"] }

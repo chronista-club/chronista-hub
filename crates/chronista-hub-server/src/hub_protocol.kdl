@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.9.0" {
+protocol "chronista-hub" version="0.10.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -102,6 +102,127 @@ protocol "chronista-hub" version="0.9.0" {
                 field "invites" type="json" required=#true
             }
         }
+        request "CreateOrg" description="Same contract as POST /v1/orgs: caller needs a personal handle, owns at most 3 orgs, display_name up to 100 characters. Returns the Organization with role owner." {
+            field "handle" type="string" required=#true
+            field "display_name" type="string"
+            returns "Organization" {
+                field "usrId" type="string" required=#true
+                field "handle" type="string" required=#true
+                field "displayName" type="json"
+                field "canonicalPath" type="string" required=#true
+                field "accountType" type="string" required=#true
+                field "role" type="string" required=#true
+            }
+        }
+        request "ListOrgs" description="Organizations the caller belongs to (with role) and pending organization invites addressed to the caller." {
+            returns "Organizations" {
+                field "orgs" type="json" required=#true
+                field "invites" type="json" required=#true
+            }
+        }
+        request "GetOrg" description="Members only. invites are returned to owner/admin; members receive an empty list." {
+            field "handle" type="string" required=#true
+            returns "OrganizationDetail" {
+                field "usrId" type="string" required=#true
+                field "handle" type="string" required=#true
+                field "role" type="string" required=#true
+                field "members" type="json" required=#true
+                field "invites" type="json" required=#true
+            }
+        }
+        request "InviteOrgMember" description="Owner/admin invite a person (@handle, usr_ id or me). role: member (default) | admin. Invitations grant nothing until accepted." {
+            field "handle" type="string" required=#true
+            field "user" type="string" required=#true
+            field "role" type="string"
+            returns "Invited" {
+                field "inviteeUser" type="string" required=#true
+            }
+        }
+        request "AcceptOrgInvite" description="The invitee accepts; membership generation is bumped so live subscriptions re-evaluate." {
+            field "handle" type="string" required=#true
+            returns "Accepted" {
+                field "accepted" type="json" required=#true
+            }
+        }
+        request "CancelOrgInvite" description="Owner/admin or the invitee withdraws a pending invite." {
+            field "handle" type="string" required=#true
+            field "user" type="string" required=#true
+            returns "Cancelled" {
+                field "cancelled" type="json" required=#true
+            }
+        }
+        request "RemoveOrgMember" description="Owner/admin removal or self-leave; the last owner cannot leave. Live room and presence subscriptions are revoked." {
+            field "handle" type="string" required=#true
+            field "user" type="string" required=#true
+            returns "Removed" {
+                field "removed" type="json" required=#true
+            }
+        }
+        request "CreateRoom" description="Same contract as POST /v1/rooms: name 1..100 characters after trim; org (handle) requires active org membership. Caller becomes room owner." {
+            field "name" type="string" required=#true
+            field "org" type="string"
+            returns "Room" {
+                field "roomId" type="string" required=#true
+                field "name" type="string" required=#true
+                field "orgUser" type="json"
+                field "createdBy" type="string" required=#true
+                field "createdAt" type="string" required=#true
+            }
+        }
+        request "GetRoom" description="Direct or org active member, or a World verified on this connection and enrolled in the room." {
+            field "room_id" type="string" required=#true
+            returns "RoomDetail" {
+                field "roomId" type="string" required=#true
+                field "name" type="string" required=#true
+                field "orgUser" type="json"
+                field "createdBy" type="string" required=#true
+                field "createdAt" type="string" required=#true
+                field "members" type="json" required=#true
+                field "invites" type="json" required=#true
+                field "worlds" type="json" required=#true
+            }
+        }
+        request "InviteRoomMember" description="An active room member invites a person who is not already a member." {
+            field "room_id" type="string" required=#true
+            field "user" type="string" required=#true
+            returns "Invited" {
+                field "inviteeUser" type="string" required=#true
+            }
+        }
+        request "AcceptRoomInvite" {
+            field "room_id" type="string" required=#true
+            returns "Accepted" {
+                field "accepted" type="json" required=#true
+            }
+        }
+        request "CancelRoomInvite" description="Room owner or the invitee." {
+            field "room_id" type="string" required=#true
+            field "user" type="string" required=#true
+            returns "Cancelled" {
+                field "cancelled" type="json" required=#true
+            }
+        }
+        request "RemoveRoomMember" description="Manager removal or self-leave. The last owner leaving an otherwise empty room deletes it." {
+            field "room_id" type="string" required=#true
+            field "user" type="string" required=#true
+            returns "Removed" {
+                field "removed" type="json" required=#true
+            }
+        }
+        request "AddWorld" description="Enroll a VP World (nd_ id). Caller must be able to enroll in the room and own the node (persisted owner or active presence owner, directly or via org)." {
+            field "room_id" type="string" required=#true
+            field "node_id" type="string" required=#true
+            returns "WorldAdded" {
+                field "nodeId" type="string" required=#true
+            }
+        }
+        request "RemoveWorld" description="Room manager or the World owner. Subscriptions relying on the World are revoked." {
+            field "room_id" type="string" required=#true
+            field "node_id" type="string" required=#true
+            returns "Removed" {
+                field "removed" type="json" required=#true
+            }
+        }
         request "SendMessage" description="Persist text with an atomic per-room seq. as_world requires a verified, enrolled World; absent means current Human membership." {
             field "room_id" type="string" required=#true
             field "body" type="string" required=#true
@@ -155,6 +276,44 @@ protocol "chronista-hub" version="0.9.0" {
                 field "roomId" type="string" required=#true
                 field "lastSeq" type="json" required=#true
                 field "messages" type="json" required=#true
+            }
+        }
+    }
+
+    channel "account" from="client" lifetime="persistent" {
+        request "GetMe" description="The authenticated user's own profile (same shape as GET /v1/me). Errors come back as { error }." {
+            returns "MeProfile" {
+                field "usrId" type="string" required=#true
+                field "handle" type="json"
+                field "displayName" type="json"
+                field "canonicalPath" type="json"
+                field "creoSub" type="json"
+                field "handleChangedAt" type="json"
+                field "reservedHandle" type="json"
+            }
+        }
+        request "UpdateDisplayName" description="display_name is required (string or null). Trimmed; blank clears it; more than 80 Unicode scalar values is rejected." {
+            field "display_name" type="json" required=#true
+            returns "MeProfile" {
+                field "usrId" type="string" required=#true
+                field "handle" type="json"
+                field "displayName" type="json"
+                field "canonicalPath" type="json"
+                field "creoSub" type="json"
+                field "handleChangedAt" type="json"
+                field "reservedHandle" type="json"
+            }
+        }
+        request "ClaimInitialHandle" description="First @handle claim only, for a user without a handle. Re-sending the current handle is a no-op; any other handle is rejected with 'handle already set; use /settings to rename'." {
+            field "handle" type="string" required=#true
+            returns "MeProfile" {
+                field "usrId" type="string" required=#true
+                field "handle" type="json"
+                field "displayName" type="json"
+                field "canonicalPath" type="json"
+                field "creoSub" type="json"
+                field "handleChangedAt" type="json"
+                field "reservedHandle" type="json"
             }
         }
     }

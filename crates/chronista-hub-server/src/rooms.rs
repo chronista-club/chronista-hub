@@ -8,12 +8,11 @@ use axum::{
     routing::{delete, get, post},
 };
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use crate::{
     app::{AppError, AppState, require_user},
-    model::UserEntry,
-    presence::{Caller, PresenceHub, PresenceKind, is_presence_id, resolve_caller},
+    presence::{Caller, PresenceHub, PresenceKind, resolve_caller},
     storage::{MembershipScope, MessageDeletion, MessageInput, RoomFault},
 };
 
@@ -90,28 +89,211 @@ async fn caller(st: &RoomsState, headers: &HeaderMap) -> Result<Caller, ApiError
         .map_err(ApiError::Auth)?;
     Ok(resolve_caller(&st.app.storage, &sub).await?)
 }
-async fn org(st: &RoomsState, handle: &str) -> Result<UserEntry, ApiError> {
-    st.app
-        .storage
-        .resolve_room_account(handle, "")
-        .await?
-        .filter(UserEntry::is_organization)
-        .ok_or(RoomFault::NotFound.into())
-}
-async fn target(st: &RoomsState, input: &str, caller: &Caller) -> Result<String, ApiError> {
-    Ok(st
-        .app
-        .storage
-        .resolve_room_account(input, &caller.usr_id)
-        .await?
-        .filter(|u| u.account_type == "user")
-        .ok_or(RoomFault::BadRequest)?
-        .usr_id)
-}
-fn org_json(org: &UserEntry, role: &str) -> Value {
-    let mut v = json!(org.public());
-    v["role"] = json!(role);
-    v
+
+// HTTP `/v1/orgs/*`・`/v1/rooms/*` と Unison `rooms` チャネルが共有する管理操作。
+// 認可とトランザクションは storage、membership 世代の更新（bump_memberships）はここで一度だけ行う。
+// Related: mem_1ChrGL9eBVKgCicPsq64Lx
+pub mod ops {
+    use std::collections::BTreeSet;
+
+    use serde_json::{Value, json};
+
+    use crate::{
+        model::UserEntry,
+        presence::{Caller, PresenceHub, PresenceKind, is_presence_id},
+        storage::{MembershipScope, Room, RoomFault, Storage},
+    };
+
+    pub const MAX_ORG_DISPLAY_NAME_CHARS: usize = 100;
+
+    pub async fn org(storage: &Storage, handle: &str) -> anyhow::Result<UserEntry> {
+        Ok(storage
+            .resolve_room_account(handle, "")
+            .await?
+            .filter(UserEntry::is_organization)
+            .ok_or(RoomFault::NotFound)?)
+    }
+
+    pub async fn org_scope(storage: &Storage, handle: &str) -> anyhow::Result<MembershipScope> {
+        Ok(MembershipScope::Org(org(storage, handle).await?.usr_id))
+    }
+
+    async fn target(storage: &Storage, input: &str, caller: &Caller) -> anyhow::Result<String> {
+        Ok(storage
+            .resolve_room_account(input, &caller.usr_id)
+            .await?
+            .filter(|u| u.account_type == "user")
+            .ok_or(RoomFault::BadRequest)?
+            .usr_id)
+    }
+
+    fn org_json(org: &UserEntry, role: &str) -> Value {
+        let mut v = json!(org.public());
+        v["role"] = json!(role);
+        v
+    }
+
+    pub async fn create_org(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: &Caller,
+        handle: &str,
+        display_name: Option<&str>,
+    ) -> anyhow::Result<Value> {
+        if display_name.is_some_and(|n| n.chars().count() > MAX_ORG_DISPLAY_NAME_CHARS) {
+            return Err(RoomFault::BadRequest.into());
+        }
+        let org = storage
+            .create_organization(&caller.usr_id, handle, display_name)
+            .await?;
+        hub.bump_memberships();
+        Ok(org_json(&org, "owner"))
+    }
+
+    pub async fn list_orgs(storage: &Storage, caller: &Caller) -> anyhow::Result<Value> {
+        let orgs: Vec<Value> = storage
+            .orgs_of(&caller.usr_id)
+            .await?
+            .iter()
+            .map(|(o, r)| org_json(o, r))
+            .collect();
+        let invites = storage.pending_invites(true, &caller.usr_id).await?;
+        Ok(json!({ "orgs": orgs, "invites": invites }))
+    }
+
+    pub async fn org_detail(
+        storage: &Storage,
+        caller: &Caller,
+        handle: &str,
+    ) -> anyhow::Result<Value> {
+        let org = org(storage, handle).await?;
+        let role = storage
+            .membership_role(&org.usr_id, &caller.usr_id)
+            .await?
+            .ok_or(RoomFault::Forbidden)?;
+        let scope = MembershipScope::Org(org.usr_id.clone());
+        let mut v = org_json(&org, &role);
+        v["members"] = json!(storage.scope_members(&scope).await?);
+        v["invites"] = if matches!(role.as_str(), "owner" | "admin") {
+            json!(storage.scope_invites(&scope).await?)
+        } else {
+            json!([])
+        };
+        Ok(v)
+    }
+
+    /// 招待相手の `usr_id` を返す。招待だけでは権限が増えないため membership 世代は変えない。
+    pub async fn invite(
+        storage: &Storage,
+        caller: &Caller,
+        scope: &MembershipScope,
+        user: &str,
+        role: &str,
+    ) -> anyhow::Result<String> {
+        let target = target(storage, user, caller).await?;
+        storage
+            .invite_member(scope, &caller.usr_id, &target, role)
+            .await?;
+        Ok(target)
+    }
+
+    pub async fn accept(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: &Caller,
+        scope: &MembershipScope,
+    ) -> anyhow::Result<()> {
+        storage.accept_invite(scope, &caller.usr_id).await?;
+        hub.bump_memberships();
+        Ok(())
+    }
+
+    pub async fn cancel(
+        storage: &Storage,
+        caller: &Caller,
+        scope: &MembershipScope,
+        user: &str,
+    ) -> anyhow::Result<()> {
+        let target = target(storage, user, caller).await?;
+        storage.cancel_invite(scope, &caller.usr_id, &target).await
+    }
+
+    pub async fn remove(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: &Caller,
+        scope: &MembershipScope,
+        user: &str,
+    ) -> anyhow::Result<()> {
+        let target = target(storage, user, caller).await?;
+        storage
+            .remove_member(scope, &caller.usr_id, &target)
+            .await?;
+        hub.bump_memberships();
+        Ok(())
+    }
+
+    pub async fn create_room(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: &Caller,
+        name: &str,
+        org_ref: Option<&str>,
+    ) -> anyhow::Result<Room> {
+        let org_id = match org_ref {
+            Some(reference) => Some(org(storage, reference).await?.usr_id),
+            None => None,
+        };
+        let room = storage
+            .create_room(&caller.usr_id, name, org_id.as_deref())
+            .await?;
+        hub.bump_memberships();
+        Ok(room)
+    }
+
+    /// 直接/Org の active member、またはこの接続で検証済みの在籍 World が読める。
+    pub async fn room_detail(
+        storage: &Storage,
+        caller: &Caller,
+        room: &str,
+        worlds: &BTreeSet<String>,
+    ) -> anyhow::Result<Value> {
+        let found = storage.get_room(room).await?.ok_or(RoomFault::NotFound)?;
+        let allowed = caller.rooms.contains(room)
+            || (!worlds.is_empty()
+                && storage
+                    .room_groups(&caller.usr_id, worlds)
+                    .await?
+                    .contains(room));
+        if !allowed {
+            return Err(RoomFault::Forbidden.into());
+        }
+        let scope = MembershipScope::Room(room.to_string());
+        let mut v = json!(found);
+        v["members"] = json!(storage.scope_members(&scope).await?);
+        v["invites"] = json!(storage.scope_invites(&scope).await?);
+        v["worlds"] = json!(storage.room_worlds(room).await?);
+        Ok(v)
+    }
+
+    pub async fn change_world(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: &Caller,
+        room: &str,
+        node: &str,
+        enroll: bool,
+    ) -> anyhow::Result<()> {
+        if !node.starts_with("nd_") || !is_presence_id(node) {
+            return Err(RoomFault::BadRequest.into());
+        }
+        let owner = hub.owner_of(PresenceKind::VpWorld, node);
+        storage
+            .change_room_world(room, caller, node, owner.as_deref(), enroll)
+            .await?;
+        hub.bump_memberships();
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -126,33 +308,19 @@ async fn create_org(
     Json(req): Json<NewOrg>,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    if req
-        .display_name
-        .as_ref()
-        .is_some_and(|n| n.chars().count() > 100)
-    {
-        return Err(RoomFault::BadRequest.into());
-    }
-    let org = st
-        .app
-        .storage
-        .create_organization(&c.usr_id, &req.handle, req.display_name.as_deref())
-        .await?;
-    st.hub.bump_memberships();
-    Ok((StatusCode::CREATED, Json(org_json(&org, "owner"))).into_response())
+    let org = ops::create_org(
+        &st.app.storage,
+        &st.hub,
+        &c,
+        &req.handle,
+        req.display_name.as_deref(),
+    )
+    .await?;
+    Ok((StatusCode::CREATED, Json(org)).into_response())
 }
 async fn list_orgs(State(st): State<RoomsState>, headers: HeaderMap) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let orgs: Vec<Value> = st
-        .app
-        .storage
-        .orgs_of(&c.usr_id)
-        .await?
-        .iter()
-        .map(|(o, r)| org_json(o, r))
-        .collect();
-    let invites = st.app.storage.pending_invites(true, &c.usr_id).await?;
-    Ok(Json(json!({"orgs":orgs,"invites":invites})).into_response())
+    Ok(Json(ops::list_orgs(&st.app.storage, &c).await?).into_response())
 }
 async fn org_detail(
     State(st): State<RoomsState>,
@@ -160,22 +328,7 @@ async fn org_detail(
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let org = org(&st, &handle).await?;
-    let role = st
-        .app
-        .storage
-        .membership_role(&org.usr_id, &c.usr_id)
-        .await?
-        .ok_or(RoomFault::Forbidden)?;
-    let scope = MembershipScope::Org(org.usr_id.clone());
-    let mut v = org_json(&org, &role);
-    v["members"] = json!(st.app.storage.scope_members(&scope).await?);
-    v["invites"] = if matches!(role.as_str(), "owner" | "admin") {
-        json!(st.app.storage.scope_invites(&scope).await?)
-    } else {
-        json!([])
-    };
-    Ok(Json(v).into_response())
+    Ok(Json(ops::org_detail(&st.app.storage, &c, &handle).await?).into_response())
 }
 
 #[derive(Deserialize)]
@@ -194,11 +347,7 @@ async fn send_invite(
     scope: MembershipScope,
     req: Invite,
 ) -> ApiResult {
-    let target = target(st, &req.user, c).await?;
-    st.app
-        .storage
-        .invite_member(&scope, &c.usr_id, &target, &req.role)
-        .await?;
+    let target = ops::invite(&st.app.storage, c, &scope, &req.user, &req.role).await?;
     Ok((StatusCode::CREATED, Json(json!({"inviteeUser":target}))).into_response())
 }
 async fn org_invite(
@@ -208,8 +357,8 @@ async fn org_invite(
     Json(req): Json<Invite>,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let org = org(&st, &handle).await?;
-    send_invite(&st, &c, MembershipScope::Org(org.usr_id), req).await
+    let scope = ops::org_scope(&st.app.storage, &handle).await?;
+    send_invite(&st, &c, scope, req).await
 }
 async fn room_invite(
     State(st): State<RoomsState>,
@@ -221,8 +370,7 @@ async fn room_invite(
     send_invite(&st, &c, MembershipScope::Room(room), req).await
 }
 async fn accept(st: &RoomsState, c: &Caller, scope: MembershipScope) -> ApiResult {
-    st.app.storage.accept_invite(&scope, &c.usr_id).await?;
-    st.hub.bump_memberships();
+    ops::accept(&st.app.storage, &st.hub, c, &scope).await?;
     Ok(Json(json!({"accepted":true})).into_response())
 }
 async fn org_accept(
@@ -231,8 +379,8 @@ async fn org_accept(
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let org = org(&st, &handle).await?;
-    accept(&st, &c, MembershipScope::Org(org.usr_id)).await
+    let scope = ops::org_scope(&st.app.storage, &handle).await?;
+    accept(&st, &c, scope).await
 }
 async fn room_accept(
     State(st): State<RoomsState>,
@@ -243,11 +391,7 @@ async fn room_accept(
     accept(&st, &c, MembershipScope::Room(room)).await
 }
 async fn cancel(st: &RoomsState, c: &Caller, scope: MembershipScope, user: &str) -> ApiResult {
-    let target = target(st, user, c).await?;
-    st.app
-        .storage
-        .cancel_invite(&scope, &c.usr_id, &target)
-        .await?;
+    ops::cancel(&st.app.storage, c, &scope, user).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 async fn org_cancel(
@@ -256,8 +400,8 @@ async fn org_cancel(
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let org = org(&st, &handle).await?;
-    cancel(&st, &c, MembershipScope::Org(org.usr_id), &user).await
+    let scope = ops::org_scope(&st.app.storage, &handle).await?;
+    cancel(&st, &c, scope, &user).await
 }
 async fn room_cancel(
     State(st): State<RoomsState>,
@@ -268,12 +412,7 @@ async fn room_cancel(
     cancel(&st, &c, MembershipScope::Room(room), &user).await
 }
 async fn remove(st: &RoomsState, c: &Caller, scope: MembershipScope, user: &str) -> ApiResult {
-    let target = target(st, user, c).await?;
-    st.app
-        .storage
-        .remove_member(&scope, &c.usr_id, &target)
-        .await?;
-    st.hub.bump_memberships();
+    ops::remove(&st.app.storage, &st.hub, c, &scope, user).await?;
     Ok(StatusCode::NO_CONTENT.into_response())
 }
 async fn org_remove(
@@ -282,8 +421,8 @@ async fn org_remove(
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let org = org(&st, &handle).await?;
-    remove(&st, &c, MembershipScope::Org(org.usr_id), &user).await
+    let scope = ops::org_scope(&st.app.storage, &handle).await?;
+    remove(&st, &c, scope, &user).await
 }
 async fn room_remove(
     State(st): State<RoomsState>,
@@ -306,16 +445,8 @@ async fn create_room(
     Json(req): Json<NewRoom>,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let org_id = match req.org {
-        Some(reference) => Some(org(&st, &reference).await?.usr_id),
-        None => None,
-    };
-    let room = st
-        .app
-        .storage
-        .create_room(&c.usr_id, &req.name, org_id.as_deref())
-        .await?;
-    st.hub.bump_memberships();
+    let room =
+        ops::create_room(&st.app.storage, &st.hub, &c, &req.name, req.org.as_deref()).await?;
     Ok((StatusCode::CREATED, Json(room)).into_response())
 }
 async fn list_rooms(State(st): State<RoomsState>, headers: HeaderMap) -> ApiResult {
@@ -334,21 +465,8 @@ async fn room_detail(
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let room = st
-        .app
-        .storage
-        .get_room(&id)
-        .await?
-        .ok_or(RoomFault::NotFound)?;
-    if !c.rooms.contains(&id) {
-        return Err(RoomFault::Forbidden.into());
-    }
-    let scope = MembershipScope::Room(id.clone());
-    let mut v = json!(room);
-    v["members"] = json!(st.app.storage.scope_members(&scope).await?);
-    v["invites"] = json!(st.app.storage.scope_invites(&scope).await?);
-    v["worlds"] = json!(st.app.storage.room_worlds(&id).await?);
-    Ok(Json(v).into_response())
+    let detail = ops::room_detail(&st.app.storage, &c, &id, &BTreeSet::new()).await?;
+    Ok(Json(detail).into_response())
 }
 
 #[derive(Deserialize)]
@@ -363,15 +481,7 @@ async fn change_world(
     node: &str,
     enroll: bool,
 ) -> ApiResult {
-    if !node.starts_with("nd_") || !is_presence_id(node) {
-        return Err(RoomFault::BadRequest.into());
-    }
-    let owner = st.hub.owner_of(PresenceKind::VpWorld, node);
-    st.app
-        .storage
-        .change_room_world(room, c, node, owner.as_deref(), enroll)
-        .await?;
-    st.hub.bump_memberships();
+    ops::change_world(&st.app.storage, &st.hub, c, room, node, enroll).await?;
     Ok(if enroll {
         (StatusCode::CREATED, Json(json!({"nodeId":node}))).into_response()
     } else {
