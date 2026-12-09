@@ -28,6 +28,7 @@ type RelayRegistry = Arc<RwLock<HashMap<String, Arc<ConnectionContext>>>>;
 
 // nodes と presence の両チャネルが同じ接続の verified_worlds を共有するための接続単位の状態。
 struct ConnState {
+    verification_gate: RwLock<()>,
     verified: std::sync::Mutex<BTreeSet<String>>,
     changed: watch::Sender<u64>,
 }
@@ -35,6 +36,7 @@ struct ConnState {
 impl ConnState {
     fn new() -> Self {
         Self {
+            verification_gate: RwLock::new(()),
             verified: std::sync::Mutex::new(BTreeSet::new()),
             changed: watch::channel(0).0,
         }
@@ -310,6 +312,7 @@ pub async fn spawn_unison_with_presence(
                                 let principal = ctx.principal().await;
                                 let live_nodes: HashSet<String> =
                                     relay_registry.read().await.keys().cloned().collect();
+                                let _verification = conn.verification_gate.write().await;
                                 let reply = handle_nodes(
                                     &storage,
                                     principal.as_ref(),
@@ -366,6 +369,20 @@ pub async fn spawn_unison_with_presence(
     }
 
     {
+        let storage = storage.clone();
+        let hub = presence.clone();
+        let conns = conns.clone();
+        server
+            .register_channel("rooms", move |ctx, stream| {
+                let storage = storage.clone();
+                let hub = hub.clone();
+                let conn = conns.get(&ctx);
+                async move { serve_rooms(storage, hub, conn, ctx, auth_required, stream).await }
+            })
+            .await;
+    }
+
+    {
         let relay_registry = relay_registry.clone();
         server
             .register_channel("relay", move |ctx, stream| {
@@ -383,7 +400,7 @@ pub async fn spawn_unison_with_presence(
         .await?;
     tracing::info!(
         %addr,
-        "Unison surface listening (channels: unison.discovery, nodes, presence, relay)"
+        "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, relay)"
     );
     Ok(handle)
 }
@@ -443,6 +460,7 @@ async fn serve_presence(
                     session,
                     auth_required,
                 };
+                let _verification = conn.verification_gate.write().await;
                 let reply =
                     handle_presence(&cx, principal.as_ref(), &msg.method, payload, &mut sub)
                         .await
@@ -1071,5 +1089,203 @@ mod tests {
         );
         let pl = json!({ "visibility": "friends" });
         assert!(parse_visibility(&pl, Some("usr_a")).is_err());
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RoomsRequest {
+    room_id: Option<String>,
+    body: Option<String>,
+    target: Option<String>,
+    as_world: Option<String>,
+    after_seq: Option<u64>,
+    limit: Option<usize>,
+    msg_id: Option<String>,
+}
+
+enum RoomStep {
+    Message(std::result::Result<ProtocolMessage, NetworkError>),
+    Event(anyhow::Result<Option<crate::mailbox::RoomEvent>>),
+    ConnectionChanged,
+}
+
+async fn next_room_event(
+    sub: &mut Option<crate::mailbox::RoomSubscription>,
+    worlds: &BTreeSet<String>,
+) -> anyhow::Result<Option<crate::mailbox::RoomEvent>> {
+    match sub {
+        Some(s) => s.next_event(worlds).await,
+        None => std::future::pending().await,
+    }
+}
+
+async fn serve_rooms(
+    storage: Storage,
+    hub: PresenceHub,
+    conn: Arc<ConnState>,
+    ctx: Arc<ConnectionContext>,
+    auth_required: bool,
+    stream: UnisonStream,
+) -> std::result::Result<(), NetworkError> {
+    let channel = UnisonChannel::new(stream);
+    let mut sub = None;
+    let mut changed = conn.changed.subscribe();
+    loop {
+        let worlds = conn.verified();
+        let step = tokio::select! {
+            biased;
+            _ = changed.changed() => RoomStep::ConnectionChanged,
+            event = next_room_event(&mut sub, &worlds) => RoomStep::Event(event),
+            msg = channel.recv() => RoomStep::Message(msg),
+        };
+        match step {
+            RoomStep::ConnectionChanged => continue,
+            RoomStep::Event(Ok(Some(mut event))) => {
+                if let Some(s) = sub.as_mut() {
+                    loop {
+                        let current = conn.verified();
+                        event = match s.refresh_event(event, &current).await {
+                            Ok(e) => e,
+                            Err(e) => {
+                                tracing::warn!(error = %e, "closing Unison mailbox");
+                                return Ok(());
+                            }
+                        };
+                        if current == conn.verified() {
+                            break;
+                        }
+                    }
+                }
+                channel.send_event(event.name, &event.data).await?;
+                if event.name == "revoked" {
+                    return Ok(());
+                }
+            }
+            RoomStep::Event(Ok(None)) => return Ok(()),
+            RoomStep::Event(Err(e)) => {
+                tracing::warn!(error = %e, "closing Unison mailbox");
+                return Ok(());
+            }
+            RoomStep::Message(Ok(msg)) if msg.msg_type == MessageType::Request => {
+                let reply = async {
+                    let principal = ctx.principal().await;
+                    authorize_federation(principal.as_ref(), "federation.read", auth_required)?;
+                    let caller = principal_caller(&storage, principal.as_ref())
+                        .await?
+                        .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
+                    // Serialize verified-identity changes with the DB transaction using it.
+                    let _verification = conn.verification_gate.read().await;
+                    let cx = RoomsCx {
+                        storage: &storage,
+                        hub: &hub,
+                        conn: &conn,
+                        caller: &caller,
+                    };
+                    handle_rooms(&cx, &msg.method, msg.payload_as_value()?, &mut sub).await
+                }
+                .await
+                .unwrap_or_else(|e: anyhow::Error| error_reply(&storage, &e));
+                channel.send_response(msg.id, &msg.method, &reply).await?;
+            }
+            RoomStep::Message(Ok(_)) => {}
+            RoomStep::Message(Err(e)) if e.is_normal_close() => return Ok(()),
+            RoomStep::Message(Err(e)) => return Err(e),
+        }
+    }
+}
+
+struct RoomsCx<'a> {
+    storage: &'a Storage,
+    hub: &'a PresenceHub,
+    conn: &'a ConnState,
+    caller: &'a Caller,
+}
+
+async fn handle_rooms(
+    cx: &RoomsCx<'_>,
+    method: &str,
+    payload: Value,
+    sub: &mut Option<crate::mailbox::RoomSubscription>,
+) -> Result<Value> {
+    use crate::storage::{MessageDeletion, MessageInput, RoomFault};
+    let req: RoomsRequest = serde_json::from_value(payload)?;
+    let worlds = cx.conn.verified();
+    if method == "ListRooms" {
+        return Ok(json!({
+            "rooms": cx.storage.accessible_rooms(&cx.caller.usr_id, &worlds).await?,
+            "invites": cx.storage.pending_invites(false, &cx.caller.usr_id).await?,
+        }));
+    }
+    let room = req.room_id.as_deref().ok_or(RoomFault::BadRequest)?;
+    match method {
+        "SendMessage" => {
+            let input = MessageInput {
+                body: req.body.ok_or(RoomFault::BadRequest)?,
+                target: req.target,
+                as_world: req.as_world,
+            };
+            let result = cx
+                .storage
+                .send_room_message(room, cx.caller, &worlds, &input)
+                .await?;
+            cx.hub.notify_mailbox();
+            Ok(json!(result))
+        }
+        "ListMessages" => Ok(json!(
+            cx.storage
+                .list_room_messages(
+                    room,
+                    cx.caller,
+                    &worlds,
+                    req.after_seq.unwrap_or(0),
+                    req.limit.unwrap_or(100)
+                )
+                .await?
+        )),
+        "DeleteMessage" => {
+            let id = req.msg_id.as_deref().ok_or(RoomFault::BadRequest)?;
+            let current = cx
+                .storage
+                .room_message(room, cx.caller, &worlds, id)
+                .await?;
+            let owner = cx.hub.owner_of(PresenceKind::VpWorld, &current.sender_id);
+            let result = cx
+                .storage
+                .delete_room_message(
+                    room,
+                    cx.caller,
+                    &worlds,
+                    MessageDeletion {
+                        msg_id: id,
+                        as_world: req.as_world.as_deref(),
+                        active_owner: owner.as_deref(),
+                    },
+                )
+                .await?;
+            cx.hub.notify_mailbox();
+            Ok(json!(result))
+        }
+        "SubscribeRoom" => {
+            let mut subscription = crate::mailbox::RoomSubscription::open(
+                cx.storage.clone(),
+                cx.hub.clone(),
+                room.into(),
+                cx.caller.clone(),
+                &worlds,
+                req.after_seq,
+            )
+            .await?;
+            let event = subscription
+                .next_event(&worlds)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("missing snapshot"))?;
+            let event = subscription.refresh_event(event, &worlds).await?;
+            let mut response = event.data;
+            response["event"] = json!(event.name);
+            *sub = Some(subscription);
+            Ok(response)
+        }
+        other => anyhow::bail!("unknown method '{other}' on channel 'rooms'"),
     }
 }

@@ -1,3 +1,5 @@
+mod mailbox;
+pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, RoomMessage};
 mod rooms;
 pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault};
 
@@ -1040,7 +1042,19 @@ fn is_conflict_msg(m: &str) -> bool {
     m.contains("Transaction conflict") || m.contains("can be retried")
 }
 
-async fn retry_on_conflict<T, F, Fut>(what: &str, mut f: F) -> anyhow::Result<T>
+async fn retry_on_conflict<T, F, Fut>(what: &str, f: F) -> anyhow::Result<T>
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = anyhow::Result<T>>,
+{
+    retry_on_conflict_with_limit(what, 2, f).await
+}
+
+async fn retry_on_conflict_with_limit<T, F, Fut>(
+    what: &str,
+    retries: u64,
+    mut f: F,
+) -> anyhow::Result<T>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = anyhow::Result<T>>,
@@ -1048,10 +1062,16 @@ where
     let mut attempt = 0;
     loop {
         match f().await {
-            Err(e) if attempt < 2 && is_conflict_msg(&e.to_string()) => {
+            Err(e) if attempt < retries && is_conflict_msg(&e.to_string()) => {
                 attempt += 1;
                 tracing::info!(what, attempt, "transaction conflict, retrying");
-                tokio::time::sleep(std::time::Duration::from_millis(10 * attempt)).await;
+                let delay = if retries > 2 {
+                    // Mailbox bursts should not retry every contending writer in lockstep.
+                    rand::random_range(5..=20) * attempt.min(8)
+                } else {
+                    10 * attempt
+                };
+                tokio::time::sleep(std::time::Duration::from_millis(delay)).await;
             }
             r => return r,
         }

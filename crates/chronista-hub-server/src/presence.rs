@@ -678,6 +678,14 @@ impl PresenceHub {
         }
     }
 
+    pub fn mailbox_watch(&self) -> watch::Receiver<u64> {
+        self.inner.version.subscribe()
+    }
+
+    pub fn notify_mailbox(&self) {
+        self.bump();
+    }
+
     pub fn membership_version(&self) -> u64 {
         self.inner.membership_version.load(Ordering::SeqCst)
     }

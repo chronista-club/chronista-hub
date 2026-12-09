@@ -1,0 +1,587 @@
+//! Organization, Room and durable mailbox clients. Subscriptions own dedicated channels.
+use reqwest::{Method, Url};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
+use unison::{
+    ProtocolClient,
+    network::{MessageType, channel::UnisonChannel},
+};
+
+use crate::{
+    HttpPresenceClient, SdkError, check_error_envelope, read_json_response, sse::SseDecoder,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Organization {
+    pub usr_id: String,
+    pub handle: String,
+    pub display_name: Option<String>,
+    pub canonical_path: String,
+    pub account_type: String,
+    pub role: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    pub member_user: String,
+    pub role: String,
+    pub joined_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    pub org_user: Option<String>,
+    pub room_id: Option<String>,
+    pub invitee_user: String,
+    pub inviter_user: String,
+    pub role: Option<String>,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationList {
+    pub orgs: Vec<Organization>,
+    pub invites: Vec<Invite>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OrganizationDetail {
+    #[serde(flatten)]
+    pub organization: Organization,
+    pub members: Vec<Member>,
+    pub invites: Vec<Invite>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Room {
+    pub room_id: String,
+    pub name: String,
+    pub org_user: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomList {
+    pub rooms: Vec<Room>,
+    pub invites: Vec<Invite>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RoomDetail {
+    #[serde(flatten)]
+    pub room: Room,
+    pub members: Vec<Member>,
+    pub worlds: Vec<String>,
+    pub invites: Vec<Invite>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SenderKind {
+    #[serde(rename = "human")]
+    Human,
+    #[serde(rename = "vp-world")]
+    VpWorld,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomMessage {
+    pub msg_id: String,
+    pub room_id: String,
+    pub seq: u64,
+    pub sender_kind: SenderKind,
+    pub sender_id: String,
+    pub body: Option<String>,
+    pub target: Option<String>,
+    pub deleted: bool,
+    pub created_at: String,
+    pub deleted_at: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessagePage {
+    pub messages: Vec<RoomMessage>,
+    pub has_more: bool,
+    pub last_seq: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomSnapshot {
+    pub room_id: String,
+    pub last_seq: u64,
+    pub messages: Vec<RoomMessage>,
+}
+
+#[derive(Debug, Clone)]
+pub enum RoomStreamEvent {
+    Snapshot(Box<RoomSnapshot>),
+    Message(Box<RoomMessage>),
+    MessageDeleted(Box<RoomMessage>),
+    Revoked { room_id: String },
+}
+
+fn parse<T: DeserializeOwned>(value: Value) -> Result<T, SdkError> {
+    check_error_envelope(&value)?;
+    serde_json::from_value(value).map_err(|e| SdkError::Protocol(e.to_string()))
+}
+fn decode(name: &str, value: Value) -> Result<Option<RoomStreamEvent>, SdkError> {
+    Ok(Some(match name {
+        "snapshot" => RoomStreamEvent::Snapshot(Box::new(parse(value)?)),
+        "message" => RoomStreamEvent::Message(Box::new(parse(value)?)),
+        "message_deleted" => RoomStreamEvent::MessageDeleted(Box::new(parse(value)?)),
+        "revoked" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Revoked {
+                room_id: String,
+            }
+            RoomStreamEvent::Revoked {
+                room_id: parse::<Revoked>(value)?.room_id,
+            }
+        }
+        _ => return Ok(None),
+    }))
+}
+
+pub struct HttpRoomsClient {
+    transport: HttpPresenceClient,
+}
+
+impl HttpRoomsClient {
+    pub fn new(
+        base_url: impl Into<String>,
+        bearer_token: Option<String>,
+    ) -> Result<Self, SdkError> {
+        Ok(Self {
+            transport: HttpPresenceClient::new(base_url, bearer_token)?,
+        })
+    }
+
+    fn url(&self, path: &[&str]) -> Result<Url, SdkError> {
+        let mut url = Url::parse(&format!("{}/", self.transport.base_url))
+            .map_err(|e| SdkError::Protocol(e.to_string()))?;
+        if path
+            .iter()
+            .any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains('/'))
+        {
+            return Err(SdkError::Protocol("invalid URL path segment".into()));
+        }
+        url.path_segments_mut()
+            .map_err(|_| SdkError::Protocol("invalid base URL".into()))?
+            .pop_if_empty()
+            .extend(path);
+        Ok(url)
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        method: Method,
+        path: &[&str],
+        body: Option<Value>,
+    ) -> Result<T, SdkError> {
+        let mut request = self
+            .transport
+            .apply_auth(self.transport.http.request(method, self.url(path)?));
+        if let Some(body) = body {
+            request = request.json(&body);
+        }
+        let response = request
+            .send()
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        parse(read_json_response(response).await?)
+    }
+
+    pub async fn create_organization(
+        &self,
+        handle: &str,
+        display_name: Option<&str>,
+    ) -> Result<Organization, SdkError> {
+        self.request(
+            Method::POST,
+            &["v1", "orgs"],
+            Some(json!({"handle":handle,"displayName":display_name})),
+        )
+        .await
+    }
+    pub async fn list_organizations(&self) -> Result<OrganizationList, SdkError> {
+        self.request(Method::GET, &["v1", "orgs"], None).await
+    }
+    pub async fn organization(&self, handle: &str) -> Result<OrganizationDetail, SdkError> {
+        self.request(Method::GET, &["v1", "orgs", handle], None)
+            .await
+    }
+    pub async fn invite_organization_member(
+        &self,
+        handle: &str,
+        user: &str,
+        role: &str,
+    ) -> Result<(), SdkError> {
+        self.request::<Value>(
+            Method::POST,
+            &["v1", "orgs", handle, "invites"],
+            Some(json!({"user":user,"role":role})),
+        )
+        .await
+        .map(|_| ())
+    }
+    pub async fn accept_organization_invite(&self, handle: &str) -> Result<(), SdkError> {
+        self.request::<Value>(
+            Method::POST,
+            &["v1", "orgs", handle, "invites", "accept"],
+            Some(json!({})),
+        )
+        .await
+        .map(|_| ())
+    }
+    pub async fn cancel_organization_invite(
+        &self,
+        handle: &str,
+        user: &str,
+    ) -> Result<(), SdkError> {
+        self.request(
+            Method::DELETE,
+            &["v1", "orgs", handle, "invites", user],
+            None,
+        )
+        .await
+    }
+    pub async fn remove_organization_member(
+        &self,
+        handle: &str,
+        user: &str,
+    ) -> Result<(), SdkError> {
+        self.request(
+            Method::DELETE,
+            &["v1", "orgs", handle, "members", user],
+            None,
+        )
+        .await
+    }
+    pub async fn create_room(&self, name: &str, org: Option<&str>) -> Result<Room, SdkError> {
+        self.request(
+            Method::POST,
+            &["v1", "rooms"],
+            Some(json!({"name":name,"org":org})),
+        )
+        .await
+    }
+    pub async fn list_rooms(&self) -> Result<RoomList, SdkError> {
+        self.request(Method::GET, &["v1", "rooms"], None).await
+    }
+    pub async fn room(&self, room: &str) -> Result<RoomDetail, SdkError> {
+        self.request(Method::GET, &["v1", "rooms", room], None)
+            .await
+    }
+    pub async fn invite_room_member(&self, room: &str, user: &str) -> Result<(), SdkError> {
+        self.request::<Value>(
+            Method::POST,
+            &["v1", "rooms", room, "invites"],
+            Some(json!({"user":user})),
+        )
+        .await
+        .map(|_| ())
+    }
+    pub async fn accept_room_invite(&self, room: &str) -> Result<(), SdkError> {
+        self.request::<Value>(
+            Method::POST,
+            &["v1", "rooms", room, "invites", "accept"],
+            Some(json!({})),
+        )
+        .await
+        .map(|_| ())
+    }
+    pub async fn cancel_room_invite(&self, room: &str, user: &str) -> Result<(), SdkError> {
+        self.request(
+            Method::DELETE,
+            &["v1", "rooms", room, "invites", user],
+            None,
+        )
+        .await
+    }
+    pub async fn remove_room_member(&self, room: &str, user: &str) -> Result<(), SdkError> {
+        self.request(
+            Method::DELETE,
+            &["v1", "rooms", room, "members", user],
+            None,
+        )
+        .await
+    }
+    pub async fn add_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+        self.request::<Value>(
+            Method::POST,
+            &["v1", "rooms", room, "worlds"],
+            Some(json!({"nodeId":node_id})),
+        )
+        .await
+        .map(|_| ())
+    }
+    pub async fn remove_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+        self.request(
+            Method::DELETE,
+            &["v1", "rooms", room, "worlds", node_id],
+            None,
+        )
+        .await
+    }
+    pub async fn send_message(
+        &self,
+        room: &str,
+        body: &str,
+        target: Option<&str>,
+    ) -> Result<RoomMessage, SdkError> {
+        self.request(
+            Method::POST,
+            &["v1", "rooms", room, "messages"],
+            Some(json!({"body":body,"target":target})),
+        )
+        .await
+    }
+    pub async fn list_messages(
+        &self,
+        room: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<MessagePage, SdkError> {
+        let request = self
+            .transport
+            .http
+            .get(self.url(&["v1", "rooms", room, "messages"])?)
+            .query(&[
+                ("after_seq", after_seq.to_string()),
+                ("limit", limit.to_string()),
+            ]);
+        let response = self
+            .transport
+            .apply_auth(request)
+            .send()
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        parse(read_json_response(response).await?)
+    }
+    pub async fn delete_message(&self, room: &str, msg_id: &str) -> Result<RoomMessage, SdkError> {
+        self.request(
+            Method::DELETE,
+            &["v1", "rooms", room, "messages", msg_id],
+            None,
+        )
+        .await
+    }
+    pub async fn subscribe(
+        &self,
+        room: &str,
+        after_seq: Option<u64>,
+    ) -> Result<HttpRoomSubscription, SdkError> {
+        let mut request = self
+            .transport
+            .http
+            .get(self.url(&["v1", "rooms", room, "events"])?)
+            .header(reqwest::header::ACCEPT, "text/event-stream");
+        if let Some(seq) = after_seq {
+            request = request.query(&[("after_seq", seq)]);
+        }
+        let response = self
+            .transport
+            .apply_auth(request)
+            .send()
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        if !response.status().is_success() {
+            read_json_response(response).await?;
+            return Err(SdkError::Protocol("unsuccessful room stream".into()));
+        }
+        Ok(HttpRoomSubscription {
+            response,
+            decoder: SseDecoder::default(),
+            finished: false,
+        })
+    }
+}
+
+pub struct HttpRoomSubscription {
+    response: reqwest::Response,
+    decoder: SseDecoder,
+    finished: bool,
+}
+impl HttpRoomSubscription {
+    pub async fn next_event(&mut self) -> Result<Option<RoomStreamEvent>, SdkError> {
+        loop {
+            if let Some(frame) = self.decoder.pop_frame() {
+                let value = serde_json::from_str(&frame.data)
+                    .map_err(|e| SdkError::Protocol(format!("invalid room event: {e}")))?;
+                if let Some(event) = decode(&frame.event, value)? {
+                    if matches!(event, RoomStreamEvent::Revoked { .. }) {
+                        self.finished = true;
+                        self.decoder = SseDecoder::default();
+                    }
+                    return Ok(Some(event));
+                }
+                continue;
+            }
+            if self.finished {
+                return Ok(None);
+            }
+            match self
+                .response
+                .chunk()
+                .await
+                .map_err(|e| SdkError::Transport(e.to_string()))?
+            {
+                Some(bytes) => self.decoder.push(&bytes)?,
+                None => {
+                    self.decoder.finish()?;
+                    self.finished = true;
+                }
+            }
+        }
+    }
+}
+
+pub struct UnisonRoomsSession {
+    channel: UnisonChannel,
+}
+impl UnisonRoomsSession {
+    pub async fn open(client: &ProtocolClient) -> Result<Self, SdkError> {
+        Ok(Self {
+            channel: client
+                .open_channel("rooms")
+                .await
+                .map_err(|e| SdkError::Transport(e.to_string()))?,
+        })
+    }
+    async fn request<T: DeserializeOwned>(
+        &self,
+        method: &str,
+        value: Value,
+    ) -> Result<T, SdkError> {
+        let response: Value = self
+            .channel
+            .request(method, &value)
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        parse(response)
+    }
+    pub async fn list_rooms(&self) -> Result<RoomList, SdkError> {
+        self.request("ListRooms", json!({})).await
+    }
+    pub async fn send_message(
+        &self,
+        room: &str,
+        body: &str,
+        target: Option<&str>,
+        as_world: Option<&str>,
+    ) -> Result<RoomMessage, SdkError> {
+        self.request(
+            "SendMessage",
+            json!({"room_id":room,"body":body,"target":target,"as_world":as_world}),
+        )
+        .await
+    }
+    pub async fn list_messages(
+        &self,
+        room: &str,
+        after_seq: u64,
+        limit: usize,
+    ) -> Result<MessagePage, SdkError> {
+        self.request(
+            "ListMessages",
+            json!({"room_id":room,"after_seq":after_seq,"limit":limit}),
+        )
+        .await
+    }
+    pub async fn delete_message(
+        &self,
+        room: &str,
+        msg_id: &str,
+        as_world: Option<&str>,
+    ) -> Result<RoomMessage, SdkError> {
+        self.request(
+            "DeleteMessage",
+            json!({"room_id":room,"msg_id":msg_id,"as_world":as_world}),
+        )
+        .await
+    }
+    pub async fn close(self) -> Result<(), SdkError> {
+        self.channel
+            .close()
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))
+    }
+}
+
+pub struct UnisonRoomSubscription {
+    channel: UnisonChannel,
+    finished: bool,
+}
+impl UnisonRoomSubscription {
+    pub async fn subscribe(
+        client: &ProtocolClient,
+        room: &str,
+        after_seq: Option<u64>,
+    ) -> Result<(RoomSnapshot, Self), SdkError> {
+        let channel = client
+            .open_channel("rooms")
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        let response: Value = channel
+            .request(
+                "SubscribeRoom",
+                &json!({"room_id":room,"after_seq":after_seq}),
+            )
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        check_error_envelope(&response)?;
+        if response.get("event").and_then(Value::as_str) != Some("snapshot") {
+            return Err(SdkError::Protocol(
+                "room subscription revoked before snapshot".into(),
+            ));
+        }
+        Ok((
+            parse(response)?,
+            Self {
+                channel,
+                finished: false,
+            },
+        ))
+    }
+    pub async fn next_event(&mut self) -> Result<Option<RoomStreamEvent>, SdkError> {
+        loop {
+            if self.finished {
+                return Ok(None);
+            }
+            let message = match self.channel.recv().await {
+                Ok(m) => m,
+                Err(e) if e.is_normal_close() => {
+                    self.finished = true;
+                    return Ok(None);
+                }
+                Err(e) => return Err(SdkError::Transport(e.to_string())),
+            };
+            if message.msg_type != MessageType::Event {
+                continue;
+            }
+            let value = message
+                .payload_as_value()
+                .map_err(|e| SdkError::Protocol(e.to_string()))?;
+            if let Some(event) = decode(&message.method, value)? {
+                if matches!(event, RoomStreamEvent::Revoked { .. }) {
+                    self.finished = true;
+                }
+                return Ok(Some(event));
+            }
+        }
+    }
+    pub async fn close(self) -> Result<(), SdkError> {
+        self.channel
+            .close()
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))
+    }
+}

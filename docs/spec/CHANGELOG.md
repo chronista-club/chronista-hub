@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+## [0.5.0] — 2026-12-09
+
+### Added
+
+- Room mailbox の連続 seq、任意 target、after_seq ページング、DB 上の本文消去を伴う tombstone。
+- Room の HTTP/SSE メッセージ API と Unison protocol 0.9.0 `rooms` チャネル。
+- 現在の membership と接続検証済み World による投稿/読取/削除、購読の revoked 終了。
+- Rust SDK の Organization/Room/Mailbox クライアントと [guide 02](../guide/02-rooms-and-mailbox-sdk.md)。
+- Lean MailboxCore と Quint mailbox の現行/比較モデル、HTTP/SSE・Unison・再起動の統合テスト。
+
+
 ### Added
 
 - Organization の handle/所有上限 3 を満たす作成、招待・本人承認・退出/除名 API。

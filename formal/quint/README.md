@@ -57,7 +57,7 @@ bun formal/quint/check.ts
 ## Room / Organization 状態機械
 
 `rooms.qnt`（Related: `mem_1ChqdipcHPGHz7NodRjagE`）を同じ runner で追加検査する。
-合計 10 モード、65 シナリオ、50 不変条件検査を要求する。
+Presence / Room 合計 10 モード、65 シナリオ、50 不変条件検査を要求する。
 
 | モード | 外す規則 | ng になる不変条件（ほかは ok） |
 |---|---|---|
@@ -88,4 +88,72 @@ bun formal/quint/check.ts
 信頼境界: 3 人・2 種の場・2 World・所有数最大 4 の有限モデルを乱数探索する。
 World の owner 代理権は固定 ownership に抽象化する。招待取消・owner 最後の 1 人・
 DB 同時書き込み・通信順序・メールボックスの seq は対象外。これらのうち PR 2-1 の境界は
-Rust 統合テスト、seq は PR 2-2 で扱う。純粋な Room アクセスの和は Lean が扱う。
+Rust 統合テスト、seq は下の mailbox モデルで扱う。純粋な Room アクセスの和は Lean が扱う。
+
+
+## Mailbox 状態機械
+
+`mailbox.qnt`（Related: `mem_1ChqdipcHPGHz7NodRjagE`）を同じ runner に登録する。
+追加 8 モード × 9 シナリオ = 72 件、8 モード × 7 不変条件 = 56 件。
+全体の合格条件は **18 モード / 137 シナリオ / 106 不変条件検査**。
+既存と同じ固定 seed、samples、steps と exit code / `Invariant violated` 判定を使う。
+
+| モード | 外す規則 | ng の不変条件（ほかは ok） |
+|---|---|---|
+| `mailboxCurrent` | なし | なし |
+| `staleSequence` | `ATOMIC_SEQUENCE` | `inv_contiguous_sequence` |
+| `inclusiveCursor` | `STRICT_AFTER_SEQ` | `inv_exact_catchup` |
+| `retainedPayload` | `ERASE_DELETED` | `inv_tombstone_redacts` |
+| `cachedRoomAccess` | `RECHECK_ACCESS` | `inv_no_revoked_delivery` |
+| `rewindFutureCursor` | `PRESERVE_FUTURE_CURSOR` | `inv_cursor_never_rewinds` |
+| `skipUnreadBatch` | `USE_BATCH_CURSOR` | `inv_no_cursor_skip` |
+| `naiveMailbox` | 全部 | 上の 6 不変条件すべて |
+
+全比較モードで `allInvariants` も ng。
+`inv_contiguous_sequence` は各 Room の保存順の i 番目が seq i+1、last_seq が件数と一致することを
+検査する。Prepare → 他の Append → CommitPrepared の順序で、事前 SELECT の採番競合を再現する。
+`inv_exact_catchup` は cursor より大きい保存済みメッセージの昇順先頭 batch（最大 2 件）と返却列の完全一致を検査する。
+削除済み行も列から落とさず、`inv_tombstone_redacts` が保存時の body/target 消去を検査する。
+`inv_no_revoked_delivery` は送信時点の現在アクセスを ghost `leaked` に記録し、一度でも権限なしで
+本文を返した履歴を拒否する。フラグそのものを不変条件の判定に使わない。
+
+9 シナリオは分割回収、未来の cursor、並列採番、sleep 中の 2 件回収、cursor 復帰で重複なし、削除 seq 保持、
+Human 退出/除名、World 除外、接続の World 検証喪失を具体的に通す。
+
+| モデル | `crates/chronista-hub-server/src/` の実装 |
+|---|---|
+| `Prepare` / `Append` / `CommitPrepared` | `storage/mailbox.rs::Storage::send_room_message` / `mailbox_transaction` の Room/Org 行直列化、認可再検査、採番と CREATE の同一トランザクション |
+| `Fetch` / `cursor` | `Storage::list_room_messages` / `mailbox_snapshot` の `seq > after_seq` 昇順読取、`mailbox.rs::RoomSubscription::next_event` の復帰 cursor |
+| `Delete` / `visible` | `Storage::delete_room_message` の DB body/target 消去、`storage/mailbox.rs::FIELDS` の tombstone JSON 変換 |
+| `Subscribe` / `Deliver` / `LeaveOrRemove` / `ExcludeWorld` / `LoseVerification` | `mailbox.rs::RoomSubscription::next_event` / `refresh_event` の購読再認可と `unison_server.rs::serve_rooms` の接続変更通知 |
+
+信頼境界: Room 2 個・各 4 メッセージまで・1 viewer と 1 World の有限構成で、
+3000 samples × 20 steps の乱数探索を行う。全状態の網羅検証ではない。
+投稿者は常に認可済みの別 actor として抽象化し、購読 viewer の権限変更と並行投稿を扱う。
+投稿・削除主体の純粋認可は Lean、DB isolation/retry と実 HTTP/SSE/Unison の配送順序は
+Rust 統合テストで確かめる。本文・target の null は空文字に抽象化する（Lean は Option で区別）。
+権限変更そのものがネットワークを同期停止するとは仮定せず、次の Fetch/Deliver で現在の
+アクセスを再確認して revoked にし、以後の購読を閉じる。OS socket の既送信バイトは対象外。
+
+`RoomSubscription` は取得済みの未送信イベントも `room_message` で再読取し、membership 世代が
+変わった場合は再評価する。Quint の Fetch/Deliver はこの再読取と出力を単一遷移へ抽象化する。
+既読 seq の削除通知追跡（`deleted` ID 集合）、page limit の入力検証、watch の取りこぼし防止はモデル外で、
+Rust の Room mailbox / SDK 統合テストを用いる。
+
+`ResumeFrom(room, n)` はクライアントの復帰 cursor（0..6、現在値以上）を入力する。
+保存メッセージは最大 4 件なので未来 cursor も探索に含まれる。
+`highWater` は入力/配送で到達した最大 cursor の ghost 履歴で、
+`inv_cursor_never_rewinds` は実 cursor がこれを下回らないことを検査する。
+`Fetch` の cursor 更新は実 batch の最後の seq、空なら元の cursor に対応し、
+`rewindFutureCursor` 比較モードは空 batch 時に `last_seq` で上書きする。
+`futureCursorTest` は cursor 5 → seq 1 投稿 → 復帰を通す。
+実装対応は `RoomSubscription::next_event` / `refresh_event` の snapshot cursor 更新である。
+
+`Fetch` は after_seq 指定 snapshot と後続 delta batch の共通部分をモデル化する。
+本番 snapshot の上限 200 件をモデル内の上限 2 件へ縮約し、4 件の蓄積で 2 batch を通す。
+`skipped` は未返却 seq を cursor が飛び越えた時点を記録する ghost 履歴で、
+`inv_no_cursor_skip` が一度でも起きた欠落を拒否する。
+`skipUnreadBatch` は返却件数が正しくても cursor を DB 最新 last_seq へ進める誤実装を再現する。
+`pagedCatchupTest` は 4 投稿 → 先頭 2 件 → 次の 2 件を確認する。
+実装対応は `Storage::mailbox_snapshot` の LIMIT 200 と `RoomSubscription` の snapshot cursor。
+after_seq 未指定の空 snapshot / lastSeq 初期化は Rust 統合テストで検査する。

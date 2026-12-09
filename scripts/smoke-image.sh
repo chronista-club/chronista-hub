@@ -41,8 +41,13 @@ for _ in $(seq 1 30); do
   sleep 1
 done
 [[ "$found" == true ]]
+MAILBOX_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJtYWlsYm94LWUyZSJ9.sig'
+AUTH="Authorization: Bearer $MAILBOX_JWT"
+ROOM=$(curl -fs -X POST "$BASE/v1/rooms" -H "$AUTH" -H 'Content-Type: application/json' -d '{"name":"Image mailbox"}' | jq -er '.roomId')
+curl -fs -X POST "$BASE/v1/rooms/$ROOM/messages" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"image restart","target":"agent@world"}' | jq -e '.seq == 1'
 "$ENGINE" restart "$CONTAINER" >/dev/null
 BASE=$(base_url)
 wait_for_health
 curl --silent --fail --max-time 2 "$BASE/v1/tree/@mito" | grep -q 'atlas_smoke'
+curl -fs "$BASE/v1/rooms/$ROOM/messages?after_seq=0" -H "$AUTH" | jq -e '.lastSeq == 1 and .messages[0].body == "image restart" and .messages[0].target == "agent@world"'
 echo 'Image smoke passed: health, event ingestion, tree read, restart persistence'

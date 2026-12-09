@@ -1,6 +1,8 @@
 // mem_1ChqHRE7ozQNHJTrHMJsk3 — Chronista Hub 共通クライアント SDK（HTTP/SSE & Unison）。
 
+mod rooms;
 mod sse;
+pub use rooms::*;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};
 use serde::{Deserialize, Serialize};

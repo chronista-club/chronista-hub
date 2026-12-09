@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Binary e2e — embedded RocksDB に対し publish → consumer → tree read、
+# Binary e2e — embedded SurrealKV に対し publish → consumer → tree read、
 # さらに server 再起動後もデータが残存することを検証する (永続化の核心)。
 set -euo pipefail
 
@@ -8,7 +8,15 @@ cd "$ROOT"
 
 PORT="${PORT:-3999}"
 DB_DIR="$(mktemp -d)/hub.rocksdb"
-BIN="$ROOT/target/debug/chronista-hub-server"
+BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug/chronista-hub-server"
+
+PID1=""
+PID2=""
+cleanup() {
+  [[ -z "$PID1" ]] || kill "$PID1" 2>/dev/null || true
+  [[ -z "$PID2" ]] || kill "$PID2" 2>/dev/null || true
+}
+trap cleanup EXIT
 
 echo "==> cargo build"
 cargo build -q
@@ -45,7 +53,17 @@ echo "==> GET /v1/tree/@mito (before restart)"
 BEFORE=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$BEFORE"
 echo "$BEFORE" | grep -q "atlas_e2e" || { echo "FAIL: resource not found before restart"; kill $PID1; exit 1; }
 
+# Synthetic unsigned identity is accepted only by the local StubVerifier.
+MAILBOX_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJtYWlsYm94LWUyZSJ9.sig'
+AUTH="Authorization: Bearer $MAILBOX_JWT"
+ROOM=$(curl -fs -X POST "http://127.0.0.1:$PORT/v1/rooms" -H "$AUTH" -H 'Content-Type: application/json' -d '{"name":"Restart mailbox"}' | jq -er '.roomId')
+MAILBOX="http://127.0.0.1:$PORT/v1/rooms/$ROOM/messages"
+MSG=$(curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"erase","target":"agent@world"}' | jq -er '.msgId')
+curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"offline delivery","target":"agent@world"}' | jq -e '.seq == 2'
+curl -fs -X DELETE "$MAILBOX/$MSG" -H "$AUTH" | jq -e '.deleted and .body == null and .target == null'
+
 kill $PID1; wait $PID1 2>/dev/null || true
+PID1=""
 
 echo "==> boot #2 (no migrate, same DB dir)"
 STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR" CHRONISTA_HUB_PORT="$PORT" "$BIN" >/tmp/hub-rust-2.log 2>&1 &
@@ -54,7 +72,11 @@ wait_health
 
 echo "==> GET /v1/tree/@mito (after restart — must still contain atlas_e2e)"
 AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$AFTER"
+curl -fs "$MAILBOX?after_seq=0&limit=1" -H "$AUTH" | jq -e '.lastSeq == 2 and .hasMore and .messages[0].seq == 1 and .messages[0].deleted and .messages[0].body == null and .messages[0].target == null'
+curl -fs "$MAILBOX?after_seq=1" -H "$AUTH" | jq -e '.lastSeq == 2 and (.hasMore | not) and .messages[0].body == "offline delivery" and .messages[0].target == "agent@world"'
+curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"after restart"}' | jq -e '.seq == 3'
 kill $PID2; wait $PID2 2>/dev/null || true
+PID2=""
 
 if echo "$AFTER" | grep -q "atlas_e2e"; then
   echo "✅ E2E PASS — data persisted across restart"

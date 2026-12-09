@@ -30,7 +30,7 @@
 // ============================================================================
 
 meta {
-    version "0.4.0"
+    version "0.5.0"
     domain "chronista.club"
     title "Chronista Hub — Node Tree"
     description "Identity + stateful resource meta-registry for Chronista ecosystem"
@@ -274,6 +274,10 @@ api {
         endpoint "POST /rooms" auth="user-jwt" description="name 1..100 文字。 optional org には active membership 必須"
         endpoint "GET /rooms" auth="user-jwt" description="アクセス可能な Room と本人宛て pending invites"
         endpoint "GET /rooms/{room_id}" auth="user-jwt" description="直接/Org active member のみ。 members/worlds/invites"
+        endpoint "POST /rooms/{room_id}/messages" auth="user-jwt" description="body 1..4000 Unicode scalar values、任意target 1..128 制御文字不可。201 RoomMessage、atomic seq"
+        endpoint "GET /rooms/{room_id}/messages" auth="user-jwt" description="after_seq=0、limit=100 (1..200)。seq > after_seq 昇順。messages/hasMore/lastSeq"
+        endpoint "DELETE /rooms/{room_id}/messages/{msg_id}" auth="user-jwt" description="本人/World所有者代理/Room管理者。body/target消去、seq保持、冪等tombstone"
+        endpoint "GET /rooms/{room_id}/events" auth="user-jwt" description="snapshot、message、message_deleted。現在アクセス喪失時revokedを送り終了"
         endpoint "POST /rooms/{room_id}/invites" auth="user-jwt" description="active member による個人招待"
         endpoint "POST /rooms/{room_id}/invites/accept" auth="user-jwt" description="本人承認"
         endpoint "DELETE /rooms/{room_id}/invites/{user}" auth="user-jwt" description="本人辞退または直接 owner 取消"
@@ -896,11 +900,25 @@ presence {
         field "performer" string max-length=256
         field "endpoint"  string max-length=256
     }
-    unison-channel "presence" protocol-version="0.8.0" {
+    unison-channel "presence" protocol-version="0.9.0" {
         request "Upsert"
         request "Leave"
         request "List"
         request "Subscribe" description="応答が snapshot、 以降 Event upserted / removed を push"
+    }
+}
+
+room-mailbox {
+    sequence "per-room-contiguous" start=1
+    storage "room_message" migration="016_room_mailbox.surql"
+    deletion "tombstone" preserves="seq,senderKind,senderId,createdAt" clears="body,target"
+    catch-up "after_seq" comparison=">" order="ascending"
+    unison-channel "rooms" protocol-version="0.9.0" auth="user-jwt" {
+        request "ListRooms" description="Human membership + verified World enrollment; rooms/invites"
+        request "SendMessage" description="room_id/body/target?/as_world?。Worldはverified+在籍、Humanはactive membership"
+        request "ListMessages" description="room_id/after_seq?/limit?。messages/hasMore/lastSeq"
+        request "DeleteMessage" description="room_id/msg_id/as_world?。現在アクセス+送信者本人または管理者"
+        request "SubscribeRoom" description="room_id/after_seq?。最大200件snapshot応答、残りcatch-upと新着message/message_deleted Event、権限失効revokedで終了"
     }
 }
 
@@ -1040,7 +1058,7 @@ resource-type "app" {
 // ============================================================================
 
 implementation {
-    spec-version-pin "0.4.0"
+    spec-version-pin "0.5.0"
     server "crates/chronista-hub-server" language="rust"
     schema "migrations/{NNN}_{name}.surql" description="forward-only・冪等、 手書き"
 }
