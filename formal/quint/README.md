@@ -95,7 +95,7 @@ Rust 統合テスト、seq は下の mailbox モデルで扱う。純粋な Room
 
 `mailbox.qnt`（Related: `mem_1ChqdipcHPGHz7NodRjagE`）を同じ runner に登録する。
 追加 8 モード × 9 シナリオ = 72 件、8 モード × 7 不変条件 = 56 件。
-全体の合格条件は **18 モード / 137 シナリオ / 106 不変条件検査**。
+全体の合格条件は **23 モード / 182 シナリオ / 131 不変条件検査**（下の Lobby 節の 5 モード / 45 シナリオ / 25 件を含む）。
 既存と同じ固定 seed、samples、steps と exit code / `Invariant violated` 判定を使う。
 
 | モード | 外す規則 | ng の不変条件（ほかは ok） |
@@ -157,3 +157,79 @@ Rust の Room mailbox / SDK 統合テストを用いる。
 `pagedCatchupTest` は 4 投稿 → 先頭 2 件 → 次の 2 件を確認する。
 実装対応は `Storage::mailbox_snapshot` の LIMIT 200 と `RoomSubscription` の snapshot cursor。
 after_seq 未指定の空 snapshot / lastSeq 初期化は Rust 統合テストで検査する。
+
+
+## Lobby クライアント状態機械
+
+`lobby.qnt`（Related: `mem_1ChrGL9eBVKgCicPsq64Lx`）を同じ runner に登録する。
+対象は server ではなくクライアント側の `LobbyEngine`（`crates/chronista-hub-lobby-core`）で、
+1 本の Unison QUIC 接続が切断・再接続をまたぐときに、DesiredPresence・Room 購読・既読 cursor・
+revoked 時のローカル消去を保てるかを状態機械として書く。
+追加 5 モード × 9 シナリオ = 45 件、5 モード × 5 不変条件 = 25 件。
+全体の合格条件は **23 モード / 182 シナリオ / 131 不変条件検査**。
+
+| モード | 外す規則 | ng の不変条件（ほかは ok） |
+|---|---|---|
+| `lobbyCurrent` | なし | なし |
+| `forgetPresenceOnReconnect` | `RESTORE_DESIRED_PRESENCE` | `inv_presence_restored_after_reconnect` |
+| `resetCursorOnReconnect` | `RESUME_FROM_READ_CURSOR` | `inv_read_cursor_monotonic`、`inv_exact_catchup_after_reconnect` |
+| `skipGapOnReconnect` | `RECOVER_OFFLINE_GAP` | `inv_exact_catchup_after_reconnect` |
+| `retainRevokedRoomCache` | `PURGE_ON_REVOKE` | `inv_revoked_room_purged` |
+
+全比較モードで `allInvariants` も ng。`resetCursorOnReconnect` だけは 1 つの規則で 2 つの不変条件が破れる。
+再接続時に `CursorStore` を読まず readSeq を 0 から作り直し after_seq = 0 で再購読すると、
+cursor の巻き戻り（monotonic）と既受信分の重複（exact catch-up）が同時に起きるため。
+`skipGapOnReconnect` は after_seq を server の最新 seq にする逆向きの誤実装で、cursor は前進する
+（monotonic は ok）が、切断中に届いたメッセージを取りこぼす（exact catch-up だけ ng）。
+欠落と重複を別モードで分けて検出する。
+
+### 不変条件
+
+- `inv_presence_restored_after_reconnect`: 接続中かつ再接続同期（`Sync`）済みなら、server 側 card が
+  DesiredPresence（`lit` / `vis` / `summary`）と一致する。DesiredPresence が Leave（`DARK`）なら server も消えている。
+  加えて、DesiredPresence と食い違う card が点いていてよいのは切断で残った旧セッションの残骸（`orphaned`）だけで、
+  Leave 後に再 Set なしで再点灯しない。server card は切断で即消えず、`GraceExpire`（旧セッションの猶予満了）で消える。
+- `inv_read_cursor_monotonic`: 各 Room の readSeq（`cursor`）が ghost `highWater`（到達最大値）を下回らない。
+  revoked による `CursorStore::remove_room` だけが cursor と `highWater` をそろって 0 に戻す正規の消去。
+- `inv_exact_catchup_after_reconnect`: 接続中かつ同期済みで購読中の Room では、ローカル buffer が
+  購読開始時の cursor（ghost `base`）より大きい server の全 seq を、昇順・重複なし・欠落なしで 1 回ずつ持ち、
+  cursor が server の last seq に追いついている。切断中・同期前の投稿も再購読で回収されなければならない。
+  これは「再接続時の cursor より大きい seq を丁度 1 回」より強く、再接続前に受信済みの分の重複も拒否する。
+- `inv_revoked_room_purged`: `revoked`（membership 喪失・除名・Room 削除）を受けた Room は、
+  購読中の push でも再接続時の再購読失敗でも、同じ遷移で buffer が空・購読が閉じ・永続 cursor が消えている。
+  ghost `revokedSeen` は再参加後の `Select` 成功で下ろす。
+
+9 シナリオは、Set → 切断 → 猶予満了 → 再接続で presence 復元、Leave → 切断 → 再接続で消えたまま（2 周）、
+切断中の Leave が再接続で server に届く、購読中のライブ受信、切断中 2 件の投稿 → 再接続で丁度回収と cursor、
+購読中の revoked で消去、切断中の revoked を再購読で検出して消去、消去後の再参加で seq 1 から取り直し、
+2 Room で片方回収・片方消去を具体的に通す。期待値はフラグで分岐し、全モードで成立する。
+
+### 実装との対応表
+
+| モデル | `crates/chronista-hub-lobby-core/src/` の実装 |
+|---|---|
+| `Disconnect` / `Reconnect` / `Sync` | `engine.rs` の actor（`Actor::link_lost` → バックオフ → `Actor::run_connection`。接続ごとに presence 再送と Room 再購読をやり直す） |
+| `SetPresence` / `ClearPresence` / `desired` | `snapshot.rs::DesiredPresence`（visibility private/shared/public + summary）と `LobbyEngine::set_my_presence` / `clear_my_presence`。接続中は即 `presence.Upsert` / `presence.Leave`、再接続時は `engine.rs::Actor::restore_presence` が `DesiredPresence` があれば再 Upsert、未接続中に閉じていれば（`pending_leave`）Leave |
+| `Select` / `resume` | `engine.rs::LobbyEngine::select_room` / `Actor::subscribe_room` と `UnisonRoomSubscription` の after_seq = `CursorStore::get` |
+| `advance` / `cursor` / `highWater` | `cursor.rs::CursorStore::advance`（単調。小さい seq では下げない） |
+| `Post`（ライブ受信） | `UnisonRoomSubscription` の `message` 受信 → `snapshot.rs::RoomBuffer::merge`（seq キーで重複排除・tombstone 置換）。cursor の前進は UI の `LobbyEngine::mark_active_room_read` → `CursorStore::advance` |
+| `Revoke` / `purge` | `engine.rs::Actor::purge_room`: 購読を閉じ、Room のキャッシュを空にし、`cursor.rs::CursorStore::remove_room` を同じ処理で行ってから `LobbyEvent::RoomRevoked` |
+| `GraceExpire` / `server` | hub 側 `PresenceHub` の猶予満了（`presence.qnt` の `Tick`）。クライアントからは観測のみ |
+
+### 保証の範囲と信頼境界
+
+- Room 2 個・各 4 メッセージまで・公開範囲 3 種 × summary 2 種の有限構成を、3000 samples × 20 steps で乱数探索する。
+  全状態の網羅検証ではない。
+- server 側の seq 採番の連続性・after_seq の厳密性・認可再検査は `mailbox.qnt`、presence の猶予と可視性は
+  `presence.qnt` が扱う。ここでは server を「seq 1..last を正しく返し、失効を revoked で返す」相手として抽象化する。
+- `Sync` は再接続後の presence 再送とすべての購読 Room の再購読を 1 遷移に縮約する。実装では Room ごとの
+  再購読が順に進むが、同期完了前（`synced = false`）は不変条件の対象外にしている。
+- ライブ受信と revoked push は server の送信とクライアントの受信を同じ遷移にまとめる。QUIC stream 上の再送・
+  順序入れ替え、OS socket の既送信バイト、`CursorStore` のファイル書き込みの原子性・クラッシュ復旧はモデル外で、
+  `crates/chronista-hub-lobby-core` の Rust テストで確かめる。
+- 接続中の Room 選択解除（unselect）と既読 UI（未読数表示）は扱わない。cursor は「受信済み seq」として扱う。
+  Rust の cursor は UI が `mark_active_room_read` で進める既読 seq で、受信済みだが未読の分は再接続時の
+  after_seq = 既読 seq の再購読で再び届く。重複は `RoomBuffer` の seq キー統合が落とすため、buffer 上の
+  「昇順・重複なし・欠落なし」はモデルと同じく成り立つ（`crates/chronista-hub-lobby-core/tests/lobby_engine.rs` の再接続段）。
+- モデルは複数 Room の同時購読を扱うが、`LobbyEngine` が購読するのはアクティブ Room 1 つ。ほかの Room の失効は
+  一覧の再同期（`refresh` / 再接続）で現れ、選択時の再購読が `forbidden` / `not found` なら同じ `purge_room` を通る。

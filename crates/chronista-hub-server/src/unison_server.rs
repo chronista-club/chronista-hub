@@ -383,6 +383,16 @@ pub async fn spawn_unison_with_presence(
     }
 
     {
+        let storage = storage.clone();
+        server
+            .register_channel("account", move |ctx, stream| {
+                let storage = storage.clone();
+                async move { serve_account(storage, ctx, stream).await }
+            })
+            .await;
+    }
+
+    {
         let relay_registry = relay_registry.clone();
         server
             .register_channel("relay", move |ctx, stream| {
@@ -400,7 +410,7 @@ pub async fn spawn_unison_with_presence(
         .await?;
     tracing::info!(
         %addr,
-        "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, relay)"
+        "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, account, relay)"
     );
     Ok(handle)
 }
@@ -1102,6 +1112,19 @@ struct RoomsRequest {
     after_seq: Option<u64>,
     limit: Option<usize>,
     msg_id: Option<String>,
+    handle: Option<String>,
+    display_name: Option<String>,
+    user: Option<String>,
+    role: Option<String>,
+    name: Option<String>,
+    org: Option<String>,
+    node_id: Option<String>,
+}
+
+fn required(field: &Option<String>) -> Result<&str> {
+    Ok(field
+        .as_deref()
+        .ok_or(crate::storage::RoomFault::BadRequest)?)
 }
 
 enum RoomStep {
@@ -1208,17 +1231,98 @@ async fn handle_rooms(
     payload: Value,
     sub: &mut Option<crate::mailbox::RoomSubscription>,
 ) -> Result<Value> {
-    use crate::storage::{MessageDeletion, MessageInput, RoomFault};
+    use crate::rooms::ops;
+    use crate::storage::{MembershipScope, MessageDeletion, MessageInput, RoomFault};
     let req: RoomsRequest = serde_json::from_value(payload)?;
     let worlds = cx.conn.verified();
-    if method == "ListRooms" {
-        return Ok(json!({
-            "rooms": cx.storage.accessible_rooms(&cx.caller.usr_id, &worlds).await?,
-            "invites": cx.storage.pending_invites(false, &cx.caller.usr_id).await?,
-        }));
+    let (st, hub, me) = (cx.storage, cx.hub, cx.caller);
+    // Organization と Room 作成は room_id を取らない。HTTP `/v1/orgs/*`・`POST /v1/rooms` と同じ ops を通る。
+    match method {
+        "ListRooms" => {
+            return Ok(json!({
+                "rooms": st.accessible_rooms(&me.usr_id, &worlds).await?,
+                "invites": st.pending_invites(false, &me.usr_id).await?,
+            }));
+        }
+        "CreateOrg" => {
+            let handle = required(&req.handle)?;
+            return ops::create_org(st, hub, me, handle, req.display_name.as_deref()).await;
+        }
+        "ListOrgs" => return ops::list_orgs(st, me).await,
+        "GetOrg" => return ops::org_detail(st, me, required(&req.handle)?).await,
+        "InviteOrgMember" => {
+            let scope = ops::org_scope(st, required(&req.handle)?).await?;
+            let role = req.role.as_deref().unwrap_or("member");
+            let invitee = ops::invite(st, me, &scope, required(&req.user)?, role).await?;
+            return Ok(json!({ "inviteeUser": invitee }));
+        }
+        "AcceptOrgInvite" => {
+            let scope = ops::org_scope(st, required(&req.handle)?).await?;
+            ops::accept(st, hub, me, &scope).await?;
+            return Ok(json!({ "accepted": true }));
+        }
+        "CancelOrgInvite" => {
+            let scope = ops::org_scope(st, required(&req.handle)?).await?;
+            ops::cancel(st, me, &scope, required(&req.user)?).await?;
+            return Ok(json!({ "cancelled": true }));
+        }
+        "RemoveOrgMember" => {
+            let scope = ops::org_scope(st, required(&req.handle)?).await?;
+            ops::remove(st, hub, me, &scope, required(&req.user)?).await?;
+            return Ok(json!({ "removed": true }));
+        }
+        "CreateRoom" => {
+            let room =
+                ops::create_room(st, hub, me, required(&req.name)?, req.org.as_deref()).await?;
+            return Ok(json!(room));
+        }
+        _ => {}
+    }
+    const ROOM_METHODS: &[&str] = &[
+        "GetRoom",
+        "InviteRoomMember",
+        "AcceptRoomInvite",
+        "CancelRoomInvite",
+        "RemoveRoomMember",
+        "AddWorld",
+        "RemoveWorld",
+        "SendMessage",
+        "ListMessages",
+        "DeleteMessage",
+        "SubscribeRoom",
+    ];
+    if !ROOM_METHODS.contains(&method) {
+        anyhow::bail!("unknown method '{method}' on channel 'rooms'");
     }
     let room = req.room_id.as_deref().ok_or(RoomFault::BadRequest)?;
+    let scope = || MembershipScope::Room(room.to_string());
     match method {
+        "GetRoom" => ops::room_detail(st, me, room, &worlds).await,
+        "InviteRoomMember" => {
+            let invitee = ops::invite(st, me, &scope(), required(&req.user)?, "member").await?;
+            Ok(json!({ "inviteeUser": invitee }))
+        }
+        "AcceptRoomInvite" => {
+            ops::accept(st, hub, me, &scope()).await?;
+            Ok(json!({ "accepted": true }))
+        }
+        "CancelRoomInvite" => {
+            ops::cancel(st, me, &scope(), required(&req.user)?).await?;
+            Ok(json!({ "cancelled": true }))
+        }
+        "RemoveRoomMember" => {
+            ops::remove(st, hub, me, &scope(), required(&req.user)?).await?;
+            Ok(json!({ "removed": true }))
+        }
+        "AddWorld" => {
+            let node = required(&req.node_id)?;
+            ops::change_world(st, hub, me, room, node, true).await?;
+            Ok(json!({ "nodeId": node }))
+        }
+        "RemoveWorld" => {
+            ops::change_world(st, hub, me, room, required(&req.node_id)?, false).await?;
+            Ok(json!({ "removed": true }))
+        }
         "SendMessage" => {
             let input = MessageInput {
                 body: req.body.ok_or(RoomFault::BadRequest)?,
@@ -1287,5 +1391,83 @@ async fn handle_rooms(
             Ok(response)
         }
         other => anyhow::bail!("unknown method '{other}' on channel 'rooms'"),
+    }
+}
+
+#[derive(serde::Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct AccountRequest {
+    // 未指定と明示 null を区別し、意図しない呼び名の削除を防ぐ。
+    #[serde(default, deserialize_with = "present")]
+    display_name: Option<Option<String>>,
+    handle: Option<String>,
+}
+
+fn present<'de, D>(d: D) -> std::result::Result<Option<Option<String>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    <Option<String> as serde::Deserialize>::deserialize(d).map(Some)
+}
+
+// 本人プロフィール（Web `/v1/me`・`PUT /v1/me/handle` の初回 claim と同じ検証）。改名は扱わない。
+async fn serve_account(
+    storage: Storage,
+    ctx: Arc<ConnectionContext>,
+    stream: UnisonStream,
+) -> std::result::Result<(), NetworkError> {
+    let channel = UnisonChannel::new(stream);
+    loop {
+        match channel.recv().await {
+            Ok(msg) if msg.msg_type == MessageType::Request => {
+                let reply = async {
+                    let principal = ctx.principal().await;
+                    let sub = principal_usr_id(principal.as_ref())
+                        .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
+                    handle_account(&storage, &sub, &msg.method, msg.payload_as_value()?).await
+                }
+                .await
+                .unwrap_or_else(|e: anyhow::Error| error_reply(&storage, &e));
+                channel.send_response(msg.id, &msg.method, &reply).await?;
+            }
+            Ok(_) => {}
+            Err(e) if e.is_normal_close() => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+async fn handle_account(
+    storage: &Storage,
+    sub: &str,
+    method: &str,
+    payload: Value,
+) -> Result<Value> {
+    use crate::account::{self, InitialClaim};
+    let req: AccountRequest =
+        serde_json::from_value(payload).map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
+    let me = storage.ensure_user(sub).await?;
+    match method {
+        "GetMe" => account::me_json(storage, &me).await,
+        "UpdateDisplayName" => {
+            let name = req
+                .display_name
+                .ok_or_else(|| anyhow::anyhow!("field 'display_name' required"))?;
+            let updated = account::update_display_name(storage, &me, name.as_deref()).await?;
+            account::me_json(storage, &updated).await
+        }
+        "ClaimInitialHandle" => {
+            match account::claim_initial_handle(storage, me, req.handle.as_deref()).await? {
+                InitialClaim::Claimed(u) => {
+                    tracing::info!(usr_id = %u.usr_id, "handle claimed via Unison");
+                    account::me_json(storage, &u).await
+                }
+                InitialClaim::Unchanged(u) => account::me_json(storage, &u).await,
+                InitialClaim::AlreadySet => anyhow::bail!(account::HANDLE_ALREADY_SET),
+                InitialClaim::Taken => anyhow::bail!(account::HANDLE_TAKEN),
+                InitialClaim::Invalid => anyhow::bail!(account::HANDLE_RULE),
+            }
+        }
+        other => anyhow::bail!("unknown method '{other}' on channel 'account'"),
     }
 }

@@ -127,7 +127,7 @@ pub enum RoomStreamEvent {
     Revoked { room_id: String },
 }
 
-fn parse<T: DeserializeOwned>(value: Value) -> Result<T, SdkError> {
+pub(crate) fn parse<T: DeserializeOwned>(value: Value) -> Result<T, SdkError> {
     check_error_envelope(&value)?;
     serde_json::from_value(value).map_err(|e| SdkError::Protocol(e.to_string()))
 }
@@ -470,6 +470,89 @@ impl UnisonRoomsSession {
     }
     pub async fn list_rooms(&self) -> Result<RoomList, SdkError> {
         self.request("ListRooms", json!({})).await
+    }
+    async fn acknowledge(&self, method: &str, value: Value) -> Result<(), SdkError> {
+        self.request::<Value>(method, value).await.map(|_| ())
+    }
+    pub async fn create_organization(
+        &self,
+        handle: &str,
+        display_name: Option<&str>,
+    ) -> Result<Organization, SdkError> {
+        self.request(
+            "CreateOrg",
+            json!({"handle":handle,"display_name":display_name}),
+        )
+        .await
+    }
+    pub async fn list_organizations(&self) -> Result<OrganizationList, SdkError> {
+        self.request("ListOrgs", json!({})).await
+    }
+    pub async fn organization(&self, handle: &str) -> Result<OrganizationDetail, SdkError> {
+        self.request("GetOrg", json!({"handle":handle})).await
+    }
+    pub async fn invite_organization_member(
+        &self,
+        handle: &str,
+        user: &str,
+        role: &str,
+    ) -> Result<(), SdkError> {
+        self.acknowledge(
+            "InviteOrgMember",
+            json!({"handle":handle,"user":user,"role":role}),
+        )
+        .await
+    }
+    pub async fn accept_organization_invite(&self, handle: &str) -> Result<(), SdkError> {
+        self.acknowledge("AcceptOrgInvite", json!({"handle":handle}))
+            .await
+    }
+    pub async fn cancel_organization_invite(
+        &self,
+        handle: &str,
+        user: &str,
+    ) -> Result<(), SdkError> {
+        self.acknowledge("CancelOrgInvite", json!({"handle":handle,"user":user}))
+            .await
+    }
+    pub async fn remove_organization_member(
+        &self,
+        handle: &str,
+        user: &str,
+    ) -> Result<(), SdkError> {
+        self.acknowledge("RemoveOrgMember", json!({"handle":handle,"user":user}))
+            .await
+    }
+    pub async fn create_room(&self, name: &str, org: Option<&str>) -> Result<Room, SdkError> {
+        self.request("CreateRoom", json!({"name":name,"org":org}))
+            .await
+    }
+    pub async fn room(&self, room: &str) -> Result<RoomDetail, SdkError> {
+        self.request("GetRoom", json!({"room_id":room})).await
+    }
+    pub async fn invite_room_member(&self, room: &str, user: &str) -> Result<(), SdkError> {
+        self.acknowledge("InviteRoomMember", json!({"room_id":room,"user":user}))
+            .await
+    }
+    pub async fn accept_room_invite(&self, room: &str) -> Result<(), SdkError> {
+        self.acknowledge("AcceptRoomInvite", json!({"room_id":room}))
+            .await
+    }
+    pub async fn cancel_room_invite(&self, room: &str, user: &str) -> Result<(), SdkError> {
+        self.acknowledge("CancelRoomInvite", json!({"room_id":room,"user":user}))
+            .await
+    }
+    pub async fn remove_room_member(&self, room: &str, user: &str) -> Result<(), SdkError> {
+        self.acknowledge("RemoveRoomMember", json!({"room_id":room,"user":user}))
+            .await
+    }
+    pub async fn add_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+        self.acknowledge("AddWorld", json!({"room_id":room,"node_id":node_id}))
+            .await
+    }
+    pub async fn remove_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+        self.acknowledge("RemoveWorld", json!({"room_id":room,"node_id":node_id}))
+            .await
     }
     pub async fn send_message(
         &self,

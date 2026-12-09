@@ -1,0 +1,156 @@
+// mem_1ChrGL9eBVKgCicPsq64Lx — PKCE の loopback callback → code 交換 → 期限前 refresh → 失効時の LoginRequired を、
+// 実 HTTP のモック token endpoint（Creo ID と同じ `oauth/token` 形）で通す。
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use axum::{Form, Json, Router, extract::State, http::StatusCode, routing::post};
+use chronista_hub_lobby_core::auth::{
+    AccessTokenSource, AuthError, Authenticator, FileTokenStore, LoopbackCallback, OidcConfig,
+    TokenSet, TokenStore, code_challenge_s256,
+};
+use reqwest::Url;
+use serde_json::{Value, json};
+
+#[derive(Default)]
+struct Mock {
+    challenge: Mutex<Option<String>>,
+    redirect: Mutex<Option<String>>,
+    calls: Mutex<Vec<HashMap<String, String>>>,
+}
+
+async fn token(
+    State(mock): State<Arc<Mock>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
+    mock.calls.lock().unwrap().push(form.clone());
+    let bad = |e: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+    if form.get("client_id").map(String::as_str) != Some("lobby-desktop") {
+        return bad("invalid_client");
+    }
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => {
+            let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+            let challenge = mock.challenge.lock().unwrap().clone();
+            if challenge != Some(code_challenge_s256(&verifier)) {
+                return bad("invalid_grant");
+            }
+            if form.get("code").map(String::as_str) != Some("c0de")
+                || form.get("redirect_uri") != mock.redirect.lock().unwrap().as_ref()
+            {
+                return bad("invalid_grant");
+            }
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "access_token": "at-1", "refresh_token": "rt-1", "id_token": "idt",
+                    "token_type": "Bearer", "expires_in": 5, "scope": "openid offline_access"
+                })),
+            )
+        }
+        Some("refresh_token") => match form.get("refresh_token").map(String::as_str) {
+            Some("rt-1") => (
+                StatusCode::OK,
+                Json(json!({ "access_token": "at-2", "token_type": "Bearer", "expires_in": 3600 })),
+            ),
+            _ => bad("invalid_grant"),
+        },
+        _ => bad("unsupported_grant_type"),
+    }
+}
+
+#[tokio::test]
+async fn loopback_login_exchanges_refreshes_and_requires_login_after_revocation() -> Result<()> {
+    let mock = Arc::new(Mock::default());
+    let app = Router::new()
+        .route("/tenant/oauth/token", post(token))
+        .with_state(Arc::clone(&mock));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}/tenant/", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let loopback = LoopbackCallback::bind(0).await?;
+    let config = OidcConfig {
+        issuer,
+        ..OidcConfig::new("lobby-desktop", loopback.redirect_uri())
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "chronista-lobby-auth-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let store = Arc::new(FileTokenStore::new(dir.join("tokens.json")));
+    let auth = Authenticator::new(config.clone(), store.clone());
+    assert_eq!(auth.valid_tokens().await, Err(AuthError::LoginRequired));
+
+    // The "browser": open the authorize URL, then hit the loopback with code + state.
+    let flow = auth.begin_login();
+    let authorize = Url::parse(&flow.authorize_url()?)?;
+    let q: HashMap<_, _> = authorize.query_pairs().into_owned().collect();
+    *mock.challenge.lock().unwrap() = Some(q["code_challenge"].clone());
+    *mock.redirect.lock().unwrap() = Some(q["redirect_uri"].clone());
+    assert_eq!(q["redirect_uri"], loopback.redirect_uri());
+    let waiting = tokio::spawn(loopback.wait(Duration::from_secs(5)));
+    let page = reqwest::get(format!(
+        "{}?code=c0de&state={}",
+        q["redirect_uri"], q["state"]
+    ))
+    .await?;
+    assert_eq!(page.status(), 200);
+    let callback = waiting.await??;
+
+    let tokens = auth.complete_login(&flow, &callback).await?;
+    assert_eq!(tokens.access_token, "at-1");
+    assert_eq!(tokens.refresh_token.as_deref(), Some("rt-1"));
+    assert_eq!(store.load()?, Some(tokens.clone()));
+
+    // expires_in=5 is inside the 60 s margin: the next read refreshes and keeps the old refresh token.
+    let fresh = auth.valid_tokens().await?;
+    assert_eq!(fresh.access_token, "at-2");
+    assert_eq!(fresh.refresh_token.as_deref(), Some("rt-1"));
+    assert_eq!(store.load()?, Some(fresh.clone()));
+    assert_eq!(auth.access_token().await?, "at-2", "no refresh while valid");
+    assert_eq!(
+        mock.calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|c| c["grant_type"] == "refresh_token")
+            .count(),
+        1
+    );
+
+    // A forged callback never reaches the token endpoint.
+    assert_eq!(
+        auth.complete_login(
+            &flow,
+            &format!("{}?code=c0de&state=forged", q["redirect_uri"])
+        )
+        .await,
+        Err(AuthError::StateMismatch)
+    );
+
+    // A refresh token the IdP no longer accepts wipes the store and asks for a new login.
+    store.save(&TokenSet {
+        refresh_token: Some("revoked".into()),
+        expires_at: Some(1),
+        ..fresh
+    })?;
+    assert_eq!(auth.valid_tokens().await, Err(AuthError::LoginRequired));
+    assert_eq!(store.load()?, None);
+
+    server.abort();
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
+fn rand_suffix() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos()
+}

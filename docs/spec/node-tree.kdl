@@ -900,7 +900,7 @@ presence {
         field "performer" string max-length=256
         field "endpoint"  string max-length=256
     }
-    unison-channel "presence" protocol-version="0.9.0" {
+    unison-channel "presence" protocol-version="0.10.0" {
         request "Upsert"
         request "Leave"
         request "List"
@@ -913,12 +913,36 @@ room-mailbox {
     storage "room_message" migration="016_room_mailbox.surql"
     deletion "tombstone" preserves="seq,senderKind,senderId,createdAt" clears="body,target"
     catch-up "after_seq" comparison=">" order="ascending"
-    unison-channel "rooms" protocol-version="0.9.0" auth="user-jwt" {
+    unison-channel "rooms" protocol-version="0.10.0" auth="user-jwt" {
         request "ListRooms" description="Human membership + verified World enrollment; rooms/invites"
         request "SendMessage" description="room_id/body/target?/as_world?。Worldはverified+在籍、Humanはactive membership"
         request "ListMessages" description="room_id/after_seq?/limit?。messages/hasMore/lastSeq"
         request "DeleteMessage" description="room_id/msg_id/as_world?。現在アクセス+送信者本人または管理者"
         request "SubscribeRoom" description="room_id/after_seq?。最大200件snapshot応答、残りcatch-upと新着message/message_deleted Event、権限失効revokedで終了"
+        // 0.10.0: HTTP /v1/orgs/*・/v1/rooms/* と同じ認可・検証・トランザクション（spec 03）。membership 変更は購読を再評価させる
+        request "CreateOrg" description="handle/display_name?。個人 handle 必須・所有上限 3・display_name 100 文字。Organization(role=owner)"
+        request "ListOrgs" description="orgs(role 付き)/invites"
+        request "GetOrg" description="handle。所属者のみ。invites は owner/admin だけ、member には空"
+        request "InviteOrgMember" description="handle/user/role?(member|admin、既定 member)。inviteeUser"
+        request "AcceptOrgInvite" description="handle。accepted"
+        request "CancelOrgInvite" description="handle/user。cancelled"
+        request "RemoveOrgMember" description="handle/user。removed"
+        request "CreateRoom" description="name/org?。Room"
+        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 World。members/invites/worlds"
+        request "InviteRoomMember" description="room_id/user。inviteeUser"
+        request "AcceptRoomInvite" description="room_id。accepted"
+        request "CancelRoomInvite" description="room_id/user。cancelled"
+        request "RemoveRoomMember" description="room_id/user。removed"
+        request "AddWorld" description="room_id/node_id(nd_)。Room 側権限と World 所有/代理権。nodeId"
+        request "RemoveWorld" description="room_id/node_id。removed"
+    }
+}
+
+account {
+    unison-channel "account" protocol-version="0.10.0" auth="user-jwt" {
+        request "GetMe" description="GET /v1/me と同じ MeProfile（usrId/handle/displayName/canonicalPath/creoSub/handleChangedAt/reservedHandle）"
+        request "UpdateDisplayName" description="display_name(string|null 必須)。trim 後の空はなし、80 Unicode scalar values まで"
+        request "ClaimInitialHandle" description="handle。handle 未取得の本人だけ。同じ handle は冪等、別 handle は改名せず拒否（改名は /settings）"
     }
 }
 
@@ -1060,5 +1084,7 @@ resource-type "app" {
 implementation {
     spec-version-pin "0.5.0"
     server "crates/chronista-hub-server" language="rust"
+    client "crates/chronista-hub-sdk" language="rust" description="HTTP/SSE と Unison の共通 SDK"
+    client "crates/chronista-hub-lobby-core" language="rust" description="ロビーアプリ共通の状態エンジン（Unison 1 本 + Creo ID PKCE、spec 03）"
     schema "migrations/{NNN}_{name}.surql" description="forward-only・冪等、 手書き"
 }

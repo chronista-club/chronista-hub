@@ -1,7 +1,10 @@
 // mem_1ChqHRE7ozQNHJTrHMJsk3 — Chronista Hub 共通クライアント SDK（HTTP/SSE & Unison）。
+// mem_1ChrGL9eBVKgCicPsq64Lx — Unison 0.10.0 の account チャネルと rooms 管理 RPC。
 
+mod account;
 mod rooms;
 mod sse;
+pub use account::*;
 pub use rooms::*;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};

@@ -643,16 +643,10 @@ async fn patch_me(
     let Some(display_name) = req.display_name else {
         return Ok(Json(me_json(&st, &u).await?).into_response());
     };
-    let display_name = display_name
-        .as_deref()
-        .map(str::trim)
-        .filter(|d| !d.is_empty());
-    if display_name.is_some_and(|d| d.chars().count() > 80) {
-        return bad("displayName must be 80 characters or fewer");
-    }
-    match st.storage.set_display_name(&u.usr_id, display_name).await? {
-        Some(u) => Ok(Json(me_json(&st, &u).await?).into_response()),
-        None => Err(anyhow::anyhow!("user row vanished during patch_me").into()),
+    match crate::account::update_display_name(&st.storage, &u, display_name.as_deref()).await {
+        Ok(u) => Ok(Json(me_json(&st, &u).await?).into_response()),
+        Err(e) if e.is::<crate::account::DisplayNameTooLong>() => bad(&e.to_string()),
+        Err(e) => Err(e.into()),
     }
 }
 
@@ -684,7 +678,7 @@ async fn claim_handle(
     let Some(handle) = req.handle.as_deref().and_then(canonical_handle) else {
         return Ok((
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "handle must match ^[a-z0-9][a-z0-9-]{0,30}$" })),
+            Json(json!({ "error": crate::account::HANDLE_RULE })),
         )
             .into_response());
     };
@@ -701,7 +695,7 @@ async fn claim_handle(
             .await?
         {
             RenameOutcome::Renamed(u) => Ok(Json(me_json(&st, &u).await?).into_response()),
-            RenameOutcome::Taken => conflict("handle is taken or reserved"),
+            RenameOutcome::Taken => conflict(crate::account::HANDLE_TAKEN),
             RenameOutcome::Cooldown { until } => Ok((
                 StatusCode::CONFLICT,
                 Json(json!({
@@ -713,26 +707,23 @@ async fn claim_handle(
                 .into_response()),
         };
     }
-    match st.storage.claim_handle(&mine.usr_id, &handle).await? {
-        Some(u) => {
+    use crate::account::InitialClaim;
+    match crate::account::claim_initial_handle(&st.storage, mine, Some(&handle)).await? {
+        InitialClaim::Claimed(u) => {
             tracing::info!(handle, usr_id = %u.usr_id, "handle claimed");
             Ok((StatusCode::CREATED, Json(me_json(&st, &u).await?)).into_response())
         }
-        None => conflict("handle is taken or reserved"),
+        InitialClaim::Taken => conflict(crate::account::HANDLE_TAKEN),
+        // rename 分岐が先に処理するため、ここに来るのは handle 無しの本人だけ。
+        InitialClaim::Unchanged(u) => Ok(Json(me_json(&st, &u).await?).into_response()),
+        InitialClaim::AlreadySet | InitialClaim::Invalid => {
+            Err(anyhow::anyhow!("unexpected initial claim outcome").into())
+        }
     }
 }
 
 async fn me_json(st: &AppState, u: &crate::model::UserEntry) -> anyhow::Result<serde_json::Value> {
-    let reserve = st.storage.get_reserve_of(&u.usr_id).await?;
-    Ok(json!({
-        "usrId": u.usr_id,
-        "handle": u.handle,
-        "displayName": u.display_name,
-        "canonicalPath": u.canonical_path(),
-        "creoSub": u.creo_sub,
-        "handleChangedAt": u.handle_changed_at,
-        "reservedHandle": reserve.map(|r| json!({ "handle": r.handle, "expiresAt": r.expires_at })),
-    }))
+    crate::account::me_json(&st.storage, u).await
 }
 
 async fn user_by_handle(
