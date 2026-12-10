@@ -87,3 +87,43 @@ jobs:
 
       - name: bundle smoke check
         run: cargo run -p chronista-hub-lobby-desktop -- --check-bundle
+
+  lobby-apple:
+    name: lobby-apple (macOS / iOS & visionOS)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: chronista-hub
+
+      - uses: actions/checkout@v4
+        with:
+          repository: chronista-club/creo-ui
+          ref: nightly
+          path: creo-ui-sibling
+
+      - name: Install protoc & xcodegen
+        run: |
+          command -v protoc || brew install protobuf
+          command -v xcodegen || brew install xcodegen
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim, aarch64-apple-visionos, aarch64-apple-visionos-sim
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: chronista-hub
+
+      - name: clippy & unit tests (chronista-hub-lobby-ffi)
+        working-directory: chronista-hub
+        run: |
+          cargo clippy -p chronista-hub-lobby-ffi --lib --bins -- -D warnings
+          cargo test -p chronista-hub-lobby-ffi --lib --bins --locked
+
+      - name: Build & verify iOS / visionOS targets
+        working-directory: chronista-hub
+        env:
+          CREO_UI_SWIFT_PATH: ${{ github.workspace }}/creo-ui-sibling/packages/swift
+        run: bash scripts/build-apple-app.sh --ci

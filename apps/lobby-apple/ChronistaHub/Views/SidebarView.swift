@@ -1,0 +1,511 @@
+import CreoUI
+import SwiftUI
+
+struct SidebarView: View {
+    @ObservedObject var store: HubStore
+    @Environment(\.creoTheme) private var theme
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
+                statusCard
+                peopleSection
+                worldsSection
+                fieldsSection
+                organizationsAndRoomsSection
+            }
+            .padding(CreoUITokens.spacingM)
+        }
+        .background(theme.surfaceBgSubtle.opacity(0.55))
+    }
+
+    // MARK: - 1. ステータス Card
+
+    private var statusCard: some View {
+        CreoCard(variant: .default, padding: .m) {
+            VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                HStack {
+                    Text("ステータス")
+                        .creoText(.titleCard)
+                        .foregroundStyle(theme.textPrimary)
+                    Spacer()
+                    if let profile = store.me {
+                        HStack(spacing: CreoUITokens.spacingXs) {
+                            CreoButton("表示名", variant: .ghost, size: .s) {
+                                store.displayNameDraft = profile.displayName ?? ""
+                                store.editingDisplayName.toggle()
+                            }
+                            if profile.handle != nil {
+                                CreoButton("設定", variant: .ghost, size: .s) {
+                                    store.openSettingsInBrowser()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if let profile = store.me {
+                    if let handle = profile.handle {
+                        HStack(spacing: CreoUITokens.spacingXs) {
+                            if let displayName = profile.displayName, !displayName.isEmpty {
+                                Text(displayName)
+                                    .creoText(.bodyEmphasis)
+                                    .foregroundStyle(theme.textPrimary)
+                            }
+                            Text("@\(handle)")
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textSecondary)
+                        }
+                    } else {
+                        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                            Text("最初の @handle を決めると、Organization 作成や招待が使えるようになります。")
+                                .creoText(.bodyCaption)
+                                .foregroundStyle(theme.textSecondary)
+                            HStack(spacing: CreoUITokens.spacingXs) {
+                                CreoTextField("handle (例: mito)", text: $store.handleDraft, size: .s)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled()
+                                CreoButton("取得", variant: .primary, size: .s) {
+                                    store.claimInitialHandle()
+                                }
+                            }
+                        }
+                    }
+
+                    if store.editingDisplayName {
+                        HStack(spacing: CreoUITokens.spacingXs) {
+                            CreoTextField("表示名 (空欄で解除)", text: $store.displayNameDraft, size: .s)
+                            CreoButton("保存", variant: .primary, size: .s) {
+                                store.saveDisplayName()
+                            }
+                        }
+                    }
+                } else {
+                    Text("プロフィールを同期しています…")
+                        .creoText(.bodyCaption)
+                        .foregroundStyle(theme.textSecondary)
+                }
+
+                // 4-segment visibility picker (オフ / 自分のみ / 指定公開 / 全体公開)
+                HStack(spacing: 6) {
+                    ForEach(DoorMode.allCases) { mode in
+                        let isActive = store.currentDoor == mode
+                        Button {
+                            store.selectDoor(mode)
+                        } label: {
+                            Text(mode.label)
+                                .font(.system(size: CreoUITokens.typographySizeXs, weight: isActive ? .semibold : .regular))
+                                .foregroundStyle(isActive ? theme.surfaceBgBase : theme.textSecondary)
+                                .frame(maxWidth: .infinity, minHeight: spatialControlHeight)
+                                .background(isActive ? theme.brandPrimary : theme.surfaceBgSubtle)
+                                .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                                        .stroke(isActive ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
+                                )
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+
+                if store.currentDoor == .shared {
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                        Text("公開先")
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textSecondary)
+                        FlowChipsView {
+                            ForEach(store.snapshot.orgs, id: \.usrId) { org in
+                                chipButton(
+                                    label: "@\(org.handle)",
+                                    active: store.sharedGroups.contains(org.usrId)
+                                ) {
+                                    store.toggleSharedGroup(org.usrId)
+                                }
+                            }
+                            ForEach(store.snapshot.rooms, id: \.roomId) { room in
+                                chipButton(
+                                    label: "# \(room.name)",
+                                    active: store.sharedGroups.contains(room.roomId)
+                                ) {
+                                    store.toggleSharedGroup(room.roomId)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                HStack(spacing: CreoUITokens.spacingXs) {
+                    CreoTextField(
+                        "いま何してる？",
+                        text: Binding(
+                            get: { store.statusDraft },
+                            set: {
+                                store.statusEdited = true
+                                store.statusDraft = $0
+                            }
+                        ),
+                        size: .s
+                    )
+                    CreoTextField(
+                        "app",
+                        text: Binding(
+                            get: { store.appDraft },
+                            set: {
+                                store.statusEdited = true
+                                store.appDraft = $0
+                            }
+                        ),
+                        size: .s
+                    )
+                    .frame(maxWidth: 88)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+
+                    CreoButton("更新", variant: .secondary, size: .s) {
+                        store.submitPresenceText()
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - 2. Ambient Presence Roster
+
+    private var peopleSection: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+            Text("People (\(store.snapshot.humans.count))")
+                .creoText(.bodyEmphasis)
+                .foregroundStyle(theme.textSecondary)
+
+            if store.snapshot.humans.isEmpty {
+                Text("オンラインのユーザーはいません")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
+            } else {
+                ForEach(store.snapshot.humans, id: \.id) { entry in
+                    HStack(spacing: CreoUITokens.spacingS) {
+                        PresenceDotView(liveness: entry.liveness)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(store.humanLabel(entry))
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                            if let st = entry.statusText, !st.isEmpty {
+                                Text(st)
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textSecondary)
+                            }
+                        }
+                        Spacer()
+                        if let app = entry.app, !app.isEmpty {
+                            CreoBadge(app, variant: .neutral, size: .s)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private var worldsSection: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+            Text("Worlds (\(store.snapshot.worlds.count))")
+                .creoText(.bodyEmphasis)
+                .foregroundStyle(theme.textSecondary)
+
+            if store.snapshot.worlds.isEmpty {
+                Text("稼働中の World はありません")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
+            } else {
+                ForEach(store.snapshot.worlds, id: \.id) { world in
+                    let laneCount = Int(world.activeLanes ?? UInt32(world.lanes.count))
+                    HStack(spacing: CreoUITokens.spacingS) {
+                        PresenceDotView(liveness: world.liveness)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(world.name ?? world.id)
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                            Text(world.id)
+                                .creoText(.bodyCaption)
+                                .foregroundStyle(theme.textTertiary)
+                        }
+                        Spacer()
+                        HStack(spacing: 4) {
+                            if laneCount > 0 {
+                                CreoBadge("\(laneCount) lanes", variant: .neutral, size: .s)
+                            }
+                            if world.hasWorldAgent == true {
+                                CreoBadge("agent@world", variant: .brand, size: .s)
+                            }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    private var fieldsSection: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+            Text("Fields (\(store.snapshot.fields.count))")
+                .creoText(.bodyEmphasis)
+                .foregroundStyle(theme.textSecondary)
+
+            if store.snapshot.fields.isEmpty {
+                Text("開いている Field はありません")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
+            } else {
+                ForEach(store.snapshot.fields, id: \.id) { field in
+                    HStack(spacing: CreoUITokens.spacingS) {
+                        PresenceDotView(liveness: field.liveness)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(field.title ?? field.id)
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                            if let performer = field.performer, !performer.isEmpty {
+                                Text(performer)
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textSecondary)
+                            }
+                        }
+                        Spacer()
+                        if let occ = field.occupancy {
+                            CreoBadge("\(occ) 人", variant: .info, size: .s)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+            }
+        }
+    }
+
+    // MARK: - 3. Organizations & Rooms
+
+    private var organizationsAndRoomsSection: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+            HStack {
+                Text("Organizations & Rooms")
+                    .creoText(.bodyEmphasis)
+                    .foregroundStyle(theme.textSecondary)
+                Spacer()
+                if store.me?.handle != nil {
+                    CreoButton("+ Org", variant: .ghost, size: .s) {
+                        store.showNewOrg.toggle()
+                    }
+                }
+                CreoButton("+ Room", variant: .ghost, size: .s) {
+                    store.showNewRoom.toggle()
+                }
+            }
+
+            // Pending Org & Room Invites
+            if !store.snapshot.orgInvites.isEmpty || !store.snapshot.roomInvites.isEmpty {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                    ForEach(Array(store.snapshot.orgInvites.enumerated()), id: \.offset) { _, inv in
+                        let orgRef = inv.orgUser ?? ""
+                        HStack {
+                            Text("Org 招待: \(orgRef)")
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                            Spacer()
+                            CreoButton("参加", variant: .primary, size: .s) {
+                                store.acceptOrgInvite(orgRef)
+                            }
+                            CreoButton("辞退", variant: .secondary, size: .s) {
+                                store.declineOrgInvite(inv)
+                            }
+                        }
+                        .padding(CreoUITokens.spacingXs)
+                        .background(theme.surfaceSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+                    }
+
+                    ForEach(Array(store.snapshot.roomInvites.enumerated()), id: \.offset) { _, inv in
+                        let roomId = inv.roomId ?? ""
+                        HStack {
+                            Text("Room 招待: \(roomId)")
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                            Spacer()
+                            CreoButton("参加", variant: .primary, size: .s) {
+                                store.acceptRoomInvite(roomId)
+                            }
+                            CreoButton("辞退", variant: .secondary, size: .s) {
+                                store.declineRoomInvite(inv)
+                            }
+                        }
+                        .padding(CreoUITokens.spacingXs)
+                        .background(theme.surfaceSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+                    }
+                }
+            }
+
+            if store.showNewOrg {
+                CreoCard(variant: .default, padding: .s) {
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                        CreoTextField("org handle (例: studio-team)", text: $store.orgHandleDraft, size: .s)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        CreoTextField("表示名 (任意)", text: $store.orgNameDraft, size: .s)
+                        CreoButton("Org を作成", variant: .primary, size: .s) {
+                            store.submitCreateOrg()
+                        }
+                    }
+                }
+            }
+
+            if store.showNewRoom {
+                CreoCard(variant: .default, padding: .s) {
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                        CreoTextField("Room 名", text: $store.roomNameDraft, size: .s)
+                        if !store.snapshot.orgs.isEmpty {
+                            Picker("所属 Organization", selection: $store.roomOrgDraft) {
+                                Text("独立 Room").tag("")
+                                ForEach(store.snapshot.orgs, id: \.handle) { org in
+                                    Text("@\(org.handle)").tag(org.handle)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                        }
+                        CreoButton("Room を作成", variant: .primary, size: .s) {
+                            store.submitCreateRoom()
+                        }
+                    }
+                }
+            }
+
+            if !store.snapshot.orgs.isEmpty {
+                FlowChipsView {
+                    ForEach(store.snapshot.orgs, id: \.handle) { org in
+                        chipButton(
+                            label: "@\(org.handle)",
+                            active: store.activeOrgManage == org.handle
+                        ) {
+                            store.toggleManageOrg(org.handle)
+                        }
+                    }
+                }
+            }
+
+            if let orgHandle = store.activeOrgManage {
+                CreoCard(variant: .default, padding: .s) {
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                        Text("@\(orgHandle) にメンバーを招待")
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textSecondary)
+                        HStack(spacing: CreoUITokens.spacingXs) {
+                            CreoTextField("@handle", text: $store.orgInviteUserDraft, size: .s)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            CreoButton("招待", variant: .secondary, size: .s) {
+                                store.inviteOrgMember(orgHandle: orgHandle)
+                            }
+                        }
+                    }
+                }
+            }
+
+            if store.snapshot.rooms.isEmpty {
+                Text("参加中の Room はありません")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(store.snapshot.rooms, id: \.roomId) { room in
+                        roomRow(room)
+                    }
+                }
+            }
+        }
+    }
+
+    private func roomRow(_ room: AppleRoom) -> some View {
+        let selected = store.activeRoom?.roomId == room.roomId
+        let unread = store.roomUnread(room)
+        let org = room.orgUser.flatMap { store.orgByUsrId[$0] }
+
+        return Button {
+            store.selectRoom(room.roomId)
+        } label: {
+            HStack(spacing: CreoUITokens.spacingS) {
+                Text("# \(room.name)")
+                    .font(.system(size: CreoUITokens.typographySizeM, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(theme.textPrimary)
+                    .lineLimit(1)
+
+                if let org {
+                    CreoBadge("@\(org.handle)", variant: .neutral, size: .s)
+                }
+
+                Spacer()
+
+                if unread > 0 {
+                    Text("\(unread)")
+                        .font(.system(size: CreoUITokens.typographySizeXs, weight: .bold))
+                        .foregroundStyle(theme.surfaceBgBase)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(theme.brandSecondary)
+                        .clipShape(Capsule())
+                }
+            }
+            .padding(.horizontal, CreoUITokens.spacingM)
+            .frame(minHeight: spatialRowHeight)
+            .background(selected ? theme.brandPrimarySubtle : theme.surfaceSurface)
+            .overlay(
+                RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
+                    .stroke(selected ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func chipButton(label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: CreoUITokens.typographySizeXs, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? theme.brandPrimary : theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(active ? theme.brandPrimarySubtle : theme.surfaceSurface)
+                .overlay(
+                    Capsule()
+                        .stroke(active ? theme.brandPrimary : theme.surfaceBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var spatialControlHeight: CGFloat {
+        #if os(visionOS)
+        return 44
+        #else
+        return 34
+        #endif
+    }
+
+    private var spatialRowHeight: CGFloat {
+        #if os(visionOS)
+        return 56
+        #else
+        return 46
+        #endif
+    }
+}
+
+/// Horizontal wrapping layout for Org / Audience / World quick-action chips.
+struct FlowChipsView<Content: View>: View {
+    @ViewBuilder let content: Content
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                content
+            }
+        }
+    }
+}

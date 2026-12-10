@@ -1,0 +1,75 @@
+# 05. Apple ロビー（`Chronista Hub` — iOS & visionOS）
+
+> **Status**: Active
+> **Related**: [spec 03](../spec/03-unison-lobby.md)、[design 06](../design/06-lobby-apple.md)、[guide 03](./03-lobby-core.md)
+> **対象**: `crates/chronista-hub-lobby-ffi`、`apps/lobby-apple`（Bundle ID `tech.anycreative.hub`、Team `3EQKG4B352`）
+
+## 前提ツール
+
+macOS 上で以下が導入されていることを確認する。
+
+1. **Xcode**（iOS SDK および visionOS SDK 同梱）
+2. **XcodeGen**（`brew install xcodegen` または `mise`）
+3. **Rust Apple ターゲット**:
+   ```bash
+   rustup target add \
+     aarch64-apple-ios \
+     aarch64-apple-ios-sim \
+     aarch64-apple-visionos \
+     aarch64-apple-visionos-sim
+   ```
+4. **`CreoUI` Swift パッケージ**:
+   既定では隣接チェックアウト `../creo-ui/packages/swift`（git worktree 利用時は親ディレクトリ隣の `creo-ui/packages/swift` も自動検出）を参照する。別パスを使う場合は環境変数 `CREO_UI_SWIFT_PATH` に `Package.swift` を含むディレクトリを指定する。
+5. **`protoc` / `clang`**（`brew install protobuf llvm`）
+
+## コマンドラインからの一括ビルド検証
+
+`scripts/build-apple-app.sh` は、`Cargo.toml` と `apps/lobby-apple/project.yml` のバージョン一致検査、`CreoUI` シンボリックリンク作成、AppIcon 生成、UniFFI Swift バインディング生成、`xcodegen generate`、および iOS / visionOS（Simulator・実機向けコンパイル）と生成 `Info.plist`（`CFBundleIdentifier = tech.anycreative.hub`）の検証までを一括で行う。
+
+```bash
+bash scripts/build-apple-app.sh
+```
+
+## 実機（iPhone / iPad / Apple Vision Pro）へのビルドと転送
+
+1. リポジトリ root で `--open` を付けて実行すると、依存リンク・アイコン・UniFFI バインディング・`ChronistaHub.xcodeproj` をすべて整えた上で Xcode を開く。
+   ```bash
+   ./scripts/build-apple-app.sh --open
+   ```
+2. Xcode 上部のスキーム選択で対象を選ぶ。
+   - **iPhone / iPad**: スキーム **`ChronistaHubIOS`** を選び、接続した実機（または Simulator）を Destination に選ぶ。
+   - **Apple Vision Pro**: スキーム **`ChronistaHubVision`** を選び、ペアリング済みの Apple Vision Pro（または Apple Vision Pro Simulator）を Destination に選ぶ。
+3. Signing & Capabilities は `project.yml` により Team `3EQKG4B352`（Automatic Signing）・Bundle ID `tech.anycreative.hub` が設定済みのため、そのまま **Run (`Cmd+R`)** で実機へ署名・転送・起動できる。
+4. 初回起動後に「**Creo ID でログイン**」をタップすると、`ASWebAuthenticationSession` シートが開く。認証が完了するとシートは自動的に閉じ、Unison（QUIC）で `hub.chronista.club:12879` へ接続される。
+
+## 開発用環境変数（Scheme Environment Variables）
+
+ローカルで起動した `chronista-hub-server` に向けて Simulator 等から接続する場合は、Xcode の `Edit Scheme... > Run > Arguments > Environment Variables` で以下を上書きできる。
+
+| 環境変数 | 既定値 | 用途 |
+|---|---|---|
+| `CHRONISTA_HUB_UNISON_ENDPOINT` | `hub.chronista.club:12879` | Hub の Unison（QUIC）接続先 `host:port` |
+| `CHRONISTA_HUB_PUBLIC_URL` | `https://hub.chronista.club` | `/settings` をブラウザで開く際の基底 URL |
+| `CREO_ID_ISSUER` | `https://id.creo-memories.in/` | Creo ID の OIDC issuer |
+| `CREO_ID_AUDIENCE` | `https://hub.chronista.club` | OAuth2 `audience` |
+| `CHRONISTA_HUB_CLIENT_ID` | `KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm` | PKCE 用の公開ネイティブ `client_id` |
+| `CHRONISTA_HUB_CALLBACK_PORT` | `32800` | PKCE loopback callback の待受ポート |
+| `CHRONISTA_HUB_REDIRECT_URI` | 未設定（loopback 使用） | Auth0 側にカスタムスキームを登録した場合の明示 `redirect_uri`（例: `tech.anycreative.hub://callback`） |
+| `CHRONISTA_LOBBY_DATA_DIR` | `<Application Support>/ChronistaHub` | `tokens.json`・`cursors.json`・`ui-prefs.json` の保存先上書き |
+| `CHRONISTA_HUB_INSECURE_LOCAL_TLS` | `false` | `127.0.0.1` / `localhost` / `[::1]` 接続時のみ自己署名証明書検証を省略 |
+
+## テスト
+
+- **Rust UniFFI ブリッジ単体 + E2E テスト**（インプロセス Unison `chronista-hub-server` + モック OIDC サーバーで loopback / custom scheme 両経路の PKCE ログイン・Unison 操作・ログアウトを検証）:
+  ```bash
+  cargo test -p chronista-hub-lobby-ffi --locked
+  ```
+- **SwiftUI / `HubStore` 単体テスト（iOS Simulator）**:
+  ```bash
+  xcodebuild \
+    -project apps/lobby-apple/ChronistaHub.xcodeproj \
+    -scheme ChronistaHubIOS \
+    -destination 'platform=iOS Simulator,name=iPhone 16' \
+    test
+  ```
+  （手元の Simulator 名は `xcrun simctl list devices available` で確認できる。）

@@ -6,6 +6,13 @@
 apps/lobby-desktop/ui/node_modules/
 apps/lobby-desktop/ui/dist/
 
+# Apple App (XcodeGen / SPM symlink / UniFFI bindings / generated icons)
+apps/lobby-apple/*.xcodeproj
+apps/lobby-apple/.deps/
+apps/lobby-apple/build/
+apps/lobby-apple/ChronistaHub/Generated/
+apps/lobby-apple/ChronistaHub/Assets*.xcassets
+
 # IDE
 .vscode/
 .idea/
