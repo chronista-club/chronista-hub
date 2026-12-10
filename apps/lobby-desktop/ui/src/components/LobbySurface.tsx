@@ -912,8 +912,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 />
                 <input
                   type="text"
-                  class="lobby-input"
-                  style="max-width: 6.2rem;"
+                  class="lobby-input lobby-input-app"
                   placeholder="app"
                   aria-label="作業中アプリ"
                   data-testid="presence-app-input"
@@ -1615,6 +1614,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         <div class="lobby-inline-row">
                           <textarea
                             class="lobby-textarea"
+                            rows={1}
                             placeholder="メッセージを入力 (Enter で送信 / Shift+Enter で改行)"
                             aria-label="メッセージ本文"
                             data-testid="message-input"
