@@ -132,16 +132,16 @@ struct TrayHandles {
 
 fn build_tray(toggle_id: &MenuId, quit_id: &MenuId) -> anyhow::Result<TrayHandles> {
     let menu = Menu::new();
-    let toggle_item = MenuItem::with_id(toggle_id.clone(), "ロビーを表示 / 隠す", true, None);
+    let toggle_item = MenuItem::with_id(toggle_id.clone(), "Hub を表示 / 隠す", true, None);
     let sep = PredefinedMenuItem::separator();
-    let quit_item = MenuItem::with_id(quit_id.clone(), "Chronista Lobby を終了", true, None);
+    let quit_item = MenuItem::with_id(quit_id.clone(), "Chronista Hub を終了", true, None);
     menu.append(&toggle_item)?;
     menu.append(&sep)?;
     menu.append(&quit_item)?;
 
     let icon = generate_tray_icon()?;
     let tray = TrayIconBuilder::new()
-        .with_tooltip("Chronista Lobby")
+        .with_tooltip("Chronista Hub")
         .with_icon(icon)
         .with_menu(Box::new(menu.clone()))
         .build()?;
@@ -158,7 +158,7 @@ fn build_macos_app_menu(quit_id: &MenuId) -> anyhow::Result<Menu> {
 
     let quit_item = MenuItem::with_id(
         quit_id.clone(),
-        "Chronista Lobby を終了",
+        "Chronista Hub を終了",
         true,
         Some(muda::accelerator::Accelerator::new(
             Some(muda::accelerator::Modifiers::SUPER),
@@ -167,12 +167,12 @@ fn build_macos_app_menu(quit_id: &MenuId) -> anyhow::Result<Menu> {
     );
 
     let app_submenu = Submenu::with_items(
-        "Chronista Lobby",
+        "Chronista Hub",
         true,
         &[
-            &PredefinedMenuItem::about(Some("About Chronista Lobby"), None),
+            &PredefinedMenuItem::about(Some("About Chronista Hub"), None),
             &PredefinedMenuItem::separator(),
-            &PredefinedMenuItem::hide(Some("Hide Chronista Lobby")),
+            &PredefinedMenuItem::hide(Some("Hide Chronista Hub")),
             &PredefinedMenuItem::hide_others(None),
             &PredefinedMenuItem::separator(),
             &quit_item,
@@ -270,7 +270,7 @@ pub fn run() -> anyhow::Result<()> {
     }));
 
     let window = WindowBuilder::new()
-        .with_title("Chronista Lobby")
+        .with_title("Chronista Hub")
         .with_inner_size(LogicalSize::new(980.0, 680.0))
         .with_min_inner_size(LogicalSize::new(360.0, 480.0))
         .build(&event_loop)?;

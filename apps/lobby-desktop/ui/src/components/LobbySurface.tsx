@@ -103,7 +103,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setShowRoomDrawer(false);
         setNotice({
           tone: "info",
-          text: `Room (${ev.roomId}) へのアクセスが終了したため、ロビーに戻りました。`,
+          text: `Room (${ev.roomId}) へのアクセスが終了しました。`,
         });
       } else if (ev.type === "authenticationFailed") {
         setNotice({ tone: "error", text: `認証エラー: ${ev.message}` });
@@ -550,7 +550,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
     >
       <header class="lobby-topbar">
         <div class="lobby-brand">
-          <span class="lobby-brand-title">Chronista Lobby</span>
+          <span class="lobby-brand-title">Chronista Hub</span>
           <Show when={hostState().auth.status === "loggedIn"}>
             <span class="lobby-conn-pill" data-testid="connection-status">
               <span
@@ -638,12 +638,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
           <main class="lobby-auth-stage">
             <section class="lobby-auth-card" aria-labelledby="lobby-auth-title">
               <h1 id="lobby-auth-title" class="lobby-auth-heading">
-                静かなロビーへ
+                Hub に接続
               </h1>
-              <p class="lobby-auth-Lead">
-                Creo ID でサインインすると、Unison 接続で仲間の気配と Room
-                郵便受けにつながります。
-              </p>
+              <p class="lobby-auth-Lead">Creo ID でサインインします。</p>
               <div class="lobby-endpoint-tag" data-testid="hub-endpoint">
                 <span>Hub</span>
                 <span>{hostState().hub.unisonEndpoint}</span>
@@ -700,11 +697,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
           data-room-open={snapshot().activeRoom ? "true" : "false"}
         >
           {/* Left / Ambient Column: My Door, Presence Roster, Places */}
-          <aside class="lobby-ambient-column" aria-label="自分の扉と気配">
-            {/* My Door Card */}
+          <aside class="lobby-ambient-column" aria-label="ステータスとオンライン一覧">
+            {/* My Status Card */}
             <section class="lobby-card" data-testid="my-door-card">
               <div class="lobby-section-header">
-                <h2 class="lobby-section-title">自分の扉</h2>
+                <h2 class="lobby-section-title">ステータス</h2>
                 <Show when={me()}>
                   {(profile) => (
                     <div class="lobby-inline-row">
@@ -717,7 +714,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           setEditingDisplayName(!editingDisplayName());
                         }}
                       >
-                        呼び名
+                        表示名
                       </button>
                       <Show when={profile().handle !== null}>
                         <button
@@ -804,8 +801,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         <input
                           type="text"
                           class="lobby-input"
-                          placeholder="呼び名 (空欄で解除)"
-                          aria-label="呼び名"
+                          placeholder="表示名 (空欄で解除)"
+                          aria-label="表示名"
                           data-testid="display-name-input"
                           value={displayNameDraft()}
                           onInput={(ev) =>
@@ -824,15 +821,15 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 )}
               </Show>
 
-              {/* One-touch Door Selector */}
+              {/* One-touch Visibility Selector */}
               <div
                 class="lobby-door-grid"
                 role="radiogroup"
-                aria-label="扉の公開範囲"
+                aria-label="公開範囲"
               >
                 {(
                   [
-                    { id: "off", label: "消灯" },
+                    { id: "off", label: "オフ" },
                     { id: "private", label: "自分のみ" },
                     { id: "shared", label: "指定公開" },
                     { id: "public", label: "全体公開" },
@@ -855,7 +852,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
               {/* Shared Audience Group Chips */}
               <Show when={currentDoor() === "shared"}>
                 <div class="lobby-section" data-testid="shared-audience-picker">
-                  <span class="lobby-muted">気配を届ける場</span>
+                  <span class="lobby-muted">公開先</span>
                   <div class="lobby-chip-wrap">
                     <For each={snapshot().orgs}>
                       {(org) => (
@@ -905,7 +902,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                   type="text"
                   class="lobby-input"
                   placeholder="いま何してる？"
-                  aria-label="ひとこと気配"
+                  aria-label="ステータスメッセージ"
                   data-testid="presence-status-input"
                   value={statusDraft()}
                   onInput={(ev) => {
@@ -931,7 +928,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                   class="lobby-btn"
                   data-testid="presence-status-save"
                 >
-                  灯す
+                  更新
                 </button>
               </form>
             </section>
@@ -946,7 +943,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
               <div class="lobby-roster-list">
                 <For
                   each={snapshot().humans}
-                  fallback={<span class="lobby-muted">灯っている扉はありません</span>}
+                  fallback={
+                    <span class="lobby-muted">
+                      オンラインのユーザーはいません
+                    </span>
+                  }
                 >
                   {(entry: HumanEntry) => (
                     <div
@@ -1094,7 +1095,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
             {/* Places: Invites, Organizations, Rooms */}
             <section class="lobby-section" data-testid="places-section">
               <div class="lobby-section-header">
-                <h2 class="lobby-section-title">場 (Organizations & Rooms)</h2>
+                <h2 class="lobby-section-title">Organizations & Rooms</h2>
                 <div class="lobby-inline-row">
                   <Show when={me()?.handle}>
                     <button
@@ -1423,16 +1424,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
           </aside>
 
           {/* Right / Active Room Mailbox Pane — keyed ONLY on primitive roomId so state pushes preserve focus & IME */}
-          <main class="lobby-room-column" aria-label="Room 郵便受け">
+          <main class="lobby-room-column" aria-label="Room チャット">
             <Show
               when={activeRoom()?.roomId}
               keyed
               fallback={
                 <div class="lobby-room-empty" data-testid="no-active-room">
-                  <span>左の Room を選ぶと、郵便受けが開きます。</span>
-                  <span class="lobby-muted">
-                    閉じている間も気配は静かに灯り続けます。
-                  </span>
+                  <span>Room を選択してください</span>
                 </div>
               }
             >
@@ -1441,9 +1439,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
                   <div class="lobby-room-header">
                     <div class="lobby-inline-row">
                       <strong># {activeRoomObj()?.name ?? activeRoomId}</strong>
-                      <span class="lobby-muted">
-                        {activeRoom()?.subscribed ? "購読中" : "同期待ち"}
-                      </span>
+                      <Show when={!activeRoom()?.subscribed}>
+                        <span class="lobby-muted">同期中…</span>
+                      </Show>
                     </div>
                     <div class="lobby-inline-row">
                       <button
@@ -1476,7 +1474,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           });
                         }}
                       >
-                        ロビーへ
+                        閉じる
                       </button>
                     </div>
                   </div>
@@ -1491,7 +1489,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           each={activeRoom()?.messages ?? []}
                           fallback={
                             <span class="lobby-muted">
-                              まだメッセージはありません。最初の一言を置いてみましょう。
+                              メッセージはまだありません
                             </span>
                           }
                         >
@@ -1617,7 +1615,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         <div class="lobby-inline-row">
                           <textarea
                             class="lobby-textarea"
-                            placeholder="メッセージを置く (Enter で送信 / Shift+Enter で改行)"
+                            placeholder="メッセージを入力 (Enter で送信 / Shift+Enter で改行)"
                             aria-label="メッセージ本文"
                             data-testid="message-input"
                             value={messageDraft()}

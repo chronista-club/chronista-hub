@@ -33,7 +33,7 @@ function emitHtml(jsCode) {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Chronista Lobby</title>
+  <title>Chronista Hub</title>
   <style>${safeStyle(tokensCss)}</style>
   <style>${safeStyle(componentsCss)}</style>
   <style>${safeStyle(appCss)}</style>

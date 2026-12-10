@@ -49,5 +49,5 @@ flowchart LR
 ## ウィンドウとトレイ常駐（macOS / Windows）
 
 - ウィンドウの閉じる操作（`WindowEvent::CloseRequested`）は、トレイアイコンが有効な場合はプロセスを終了せず `window.set_visible(false)` で隠して Unison 接続と在席を維持し、トレイの初期化に失敗している環境では孤立プロセスを残さずクリーンシャットダウンして終了する。
-- トレイ（メニューバー）アイコンは実行時の外部ファイル欠損を防ぐため、メモリ上で生成した 32×32 RGBA 画像を使う。メニュー項目「ロビーを表示 / 隠す」で表示を切り替え、「Chronista Lobby を終了」で `LobbyBridgeHost::shutdown()` を完了させてからイベントループを抜ける。
+- トレイ（メニューバー）アイコンは実行時の外部ファイル欠損を防ぐため、メモリ上で生成した 32×32 RGBA 画像を使う。メニュー項目「Hub を表示 / 隠す」で表示を切り替え、「Chronista Hub を終了」で `LobbyBridgeHost::shutdown()` を完了させてからイベントループを抜ける。
 - macOS では `WKWebView` 内のコピー＆ペースト（`Cmd+C/V/X/A`）を有効にするため、`muda::PredefinedMenuItem` による標準 `Edit` メニューを `init_for_nsapp()` で登録する。
