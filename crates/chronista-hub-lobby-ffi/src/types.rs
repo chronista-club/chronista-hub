@@ -1,0 +1,583 @@
+//! UniFFI value types (Records, Enums, Errors, and Callback Interface) bridged to Swift.
+
+use std::collections::HashMap;
+
+use chronista_hub_lobby_core::{
+    ActiveRoom, Audience, ConnectionStatus, DesiredPresence, FieldEntry, HumanEntry, Invite,
+    Liveness, LobbyEvent, LobbySnapshot, MeProfile, Organization, OrganizationDetail,
+    ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind, Visibility, WorldEntry,
+};
+use chronista_hub_sdk::Member;
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum AppleFfiError {
+    #[error("invalid configuration: {message}")]
+    InvalidConfig { message: String },
+    #[error("invalid URL: {message}")]
+    InvalidUrl { message: String },
+    #[error("invalid state: {message}")]
+    InvalidState { message: String },
+    #[error("authentication error: {message}")]
+    Auth { message: String },
+    #[error("{message}")]
+    Rpc { message: String },
+    #[error("storage error: {message}")]
+    Storage { message: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AppleAuthStatus {
+    LoggedOut,
+    LoggingIn,
+    LoggedIn,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleAuthView {
+    pub status: AppleAuthStatus,
+    pub attempt_id: u64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleLoginStart {
+    pub authorize_url: String,
+    pub attempt_id: u64,
+    pub uses_custom_redirect: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleHubInfo {
+    pub unison_endpoint: String,
+    pub public_web_url: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AppleConnectionState {
+    Disconnected,
+    Connecting,
+    Connected,
+    Reconnecting { attempt: u32 },
+}
+
+impl From<ConnectionStatus> for AppleConnectionState {
+    fn from(value: ConnectionStatus) -> Self {
+        match value {
+            ConnectionStatus::Disconnected => Self::Disconnected,
+            ConnectionStatus::Connecting => Self::Connecting,
+            ConnectionStatus::Connected => Self::Connected,
+            ConnectionStatus::Reconnecting { attempt } => Self::Reconnecting { attempt },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleReservedHandle {
+    pub handle: String,
+    pub expires_at: String,
+}
+
+impl From<ReservedHandle> for AppleReservedHandle {
+    fn from(v: ReservedHandle) -> Self {
+        Self {
+            handle: v.handle,
+            expires_at: v.expires_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleMeProfile {
+    pub usr_id: String,
+    pub handle: Option<String>,
+    pub display_name: Option<String>,
+    pub canonical_path: Option<String>,
+    pub creo_sub: Option<String>,
+    pub handle_changed_at: Option<String>,
+    pub reserved_handle: Option<AppleReservedHandle>,
+}
+
+impl From<MeProfile> for AppleMeProfile {
+    fn from(v: MeProfile) -> Self {
+        Self {
+            usr_id: v.usr_id,
+            handle: v.handle,
+            display_name: v.display_name,
+            canonical_path: v.canonical_path,
+            creo_sub: v.creo_sub,
+            handle_changed_at: v.handle_changed_at,
+            reserved_handle: v.reserved_handle.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AppleVisibility {
+    Private,
+    Shared,
+    Public,
+}
+
+impl From<Visibility> for AppleVisibility {
+    fn from(v: Visibility) -> Self {
+        match v {
+            Visibility::Private => Self::Private,
+            Visibility::Shared => Self::Shared,
+            Visibility::Public => Self::Public,
+        }
+    }
+}
+
+impl From<AppleVisibility> for Visibility {
+    fn from(v: AppleVisibility) -> Self {
+        match v {
+            AppleVisibility::Private => Self::Private,
+            AppleVisibility::Shared => Self::Shared,
+            AppleVisibility::Public => Self::Public,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
+pub struct AppleAudience {
+    pub users: Vec<String>,
+    pub worlds: Vec<String>,
+    pub groups: Vec<String>,
+}
+
+impl From<Audience> for AppleAudience {
+    fn from(v: Audience) -> Self {
+        Self {
+            users: v.users,
+            worlds: v.worlds,
+            groups: v.groups,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AppleLiveness {
+    Connected,
+    Grace,
+}
+
+impl From<Liveness> for AppleLiveness {
+    fn from(v: Liveness) -> Self {
+        match v {
+            Liveness::Connected => Self::Connected,
+            Liveness::Grace => Self::Grace,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleDesiredPresence {
+    pub status_text: Option<String>,
+    pub app: Option<String>,
+    pub visibility: AppleVisibility,
+    pub audience: Option<AppleAudience>,
+}
+
+impl From<DesiredPresence> for AppleDesiredPresence {
+    fn from(v: DesiredPresence) -> Self {
+        Self {
+            status_text: v.summary.status_text,
+            app: v.summary.app,
+            visibility: v.visibility.into(),
+            audience: v.audience.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleHumanEntry {
+    pub id: String,
+    pub owner: String,
+    pub visibility: AppleVisibility,
+    pub audience: Option<AppleAudience>,
+    pub liveness: AppleLiveness,
+    pub grace_until: Option<i64>,
+    pub updated_at: i64,
+    pub app: Option<String>,
+    pub status_text: Option<String>,
+}
+
+impl From<HumanEntry> for AppleHumanEntry {
+    fn from(v: HumanEntry) -> Self {
+        Self {
+            id: v.id,
+            owner: v.owner,
+            visibility: v.visibility.into(),
+            audience: v.audience.map(Into::into),
+            liveness: v.liveness.into(),
+            grace_until: v.grace_until,
+            updated_at: v.updated_at,
+            app: v.summary.app,
+            status_text: v.summary.status_text,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleWorldEntry {
+    pub id: String,
+    pub owner: String,
+    pub visibility: AppleVisibility,
+    pub audience: Option<AppleAudience>,
+    pub liveness: AppleLiveness,
+    pub grace_until: Option<i64>,
+    pub updated_at: i64,
+    pub name: Option<String>,
+    pub active_lanes: Option<u32>,
+    pub lanes: Vec<String>,
+    pub has_world_agent: Option<bool>,
+    pub endpoints: Vec<String>,
+}
+
+impl From<WorldEntry> for AppleWorldEntry {
+    fn from(v: WorldEntry) -> Self {
+        Self {
+            id: v.id,
+            owner: v.owner,
+            visibility: v.visibility.into(),
+            audience: v.audience.map(Into::into),
+            liveness: v.liveness.into(),
+            grace_until: v.grace_until,
+            updated_at: v.updated_at,
+            name: v.summary.name,
+            active_lanes: v.summary.active_lanes,
+            lanes: v.summary.lanes,
+            has_world_agent: v.summary.has_world_agent,
+            endpoints: v.summary.endpoints,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleFieldEntry {
+    pub id: String,
+    pub owner: String,
+    pub visibility: AppleVisibility,
+    pub audience: Option<AppleAudience>,
+    pub liveness: AppleLiveness,
+    pub grace_until: Option<i64>,
+    pub updated_at: i64,
+    pub title: Option<String>,
+    pub occupancy: Option<u32>,
+    pub performer: Option<String>,
+    pub endpoint: Option<String>,
+}
+
+impl From<FieldEntry> for AppleFieldEntry {
+    fn from(v: FieldEntry) -> Self {
+        Self {
+            id: v.id,
+            owner: v.owner,
+            visibility: v.visibility.into(),
+            audience: v.audience.map(Into::into),
+            liveness: v.liveness.into(),
+            grace_until: v.grace_until,
+            updated_at: v.updated_at,
+            title: v.summary.title,
+            occupancy: v.summary.occupancy,
+            performer: v.summary.performer,
+            endpoint: v.summary.endpoint,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleOrganization {
+    pub usr_id: String,
+    pub handle: String,
+    pub display_name: Option<String>,
+    pub canonical_path: String,
+    pub account_type: String,
+    pub role: String,
+}
+
+impl From<Organization> for AppleOrganization {
+    fn from(v: Organization) -> Self {
+        Self {
+            usr_id: v.usr_id,
+            handle: v.handle,
+            display_name: v.display_name,
+            canonical_path: v.canonical_path,
+            account_type: v.account_type,
+            role: v.role,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleMember {
+    pub member_user: String,
+    pub role: String,
+    pub joined_at: String,
+}
+
+impl From<Member> for AppleMember {
+    fn from(v: Member) -> Self {
+        Self {
+            member_user: v.member_user,
+            role: v.role,
+            joined_at: v.joined_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleInvite {
+    pub org_user: Option<String>,
+    pub room_id: Option<String>,
+    pub invitee_user: String,
+    pub inviter_user: String,
+    pub role: Option<String>,
+    pub created_at: String,
+}
+
+impl From<Invite> for AppleInvite {
+    fn from(v: Invite) -> Self {
+        Self {
+            org_user: v.org_user,
+            room_id: v.room_id,
+            invitee_user: v.invitee_user,
+            inviter_user: v.inviter_user,
+            role: v.role,
+            created_at: v.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleOrganizationDetail {
+    pub organization: AppleOrganization,
+    pub members: Vec<AppleMember>,
+    pub invites: Vec<AppleInvite>,
+}
+
+impl From<OrganizationDetail> for AppleOrganizationDetail {
+    fn from(v: OrganizationDetail) -> Self {
+        Self {
+            organization: v.organization.into(),
+            members: v.members.into_iter().map(Into::into).collect(),
+            invites: v.invites.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleRoom {
+    pub room_id: String,
+    pub name: String,
+    pub org_user: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+}
+
+impl From<Room> for AppleRoom {
+    fn from(v: Room) -> Self {
+        Self {
+            room_id: v.room_id,
+            name: v.name,
+            org_user: v.org_user,
+            created_by: v.created_by,
+            created_at: v.created_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleRoomDetail {
+    pub room: AppleRoom,
+    pub members: Vec<AppleMember>,
+    pub worlds: Vec<String>,
+    pub invites: Vec<AppleInvite>,
+}
+
+impl From<RoomDetail> for AppleRoomDetail {
+    fn from(v: RoomDetail) -> Self {
+        Self {
+            room: v.room.into(),
+            members: v.members.into_iter().map(Into::into).collect(),
+            worlds: v.worlds,
+            invites: v.invites.into_iter().map(Into::into).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AppleSenderKind {
+    Human,
+    VpWorld,
+}
+
+impl From<SenderKind> for AppleSenderKind {
+    fn from(v: SenderKind) -> Self {
+        match v {
+            SenderKind::Human => Self::Human,
+            SenderKind::VpWorld => Self::VpWorld,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleRoomMessage {
+    pub msg_id: String,
+    pub room_id: String,
+    pub seq: u64,
+    pub sender_kind: AppleSenderKind,
+    pub sender_id: String,
+    pub body: Option<String>,
+    pub target: Option<String>,
+    pub deleted: bool,
+    pub created_at: String,
+    pub deleted_at: Option<String>,
+}
+
+impl From<RoomMessage> for AppleRoomMessage {
+    fn from(v: RoomMessage) -> Self {
+        Self {
+            msg_id: v.msg_id,
+            room_id: v.room_id,
+            seq: v.seq,
+            sender_kind: v.sender_kind.into(),
+            sender_id: v.sender_id,
+            body: v.body,
+            target: v.target,
+            deleted: v.deleted,
+            created_at: v.created_at,
+            deleted_at: v.deleted_at,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleActiveRoom {
+    pub room_id: String,
+    pub messages: Vec<AppleRoomMessage>,
+    pub last_seq: u64,
+    pub read_seq: u64,
+    pub subscribed: bool,
+}
+
+impl From<ActiveRoom> for AppleActiveRoom {
+    fn from(v: ActiveRoom) -> Self {
+        Self {
+            room_id: v.room_id,
+            messages: v.messages.into_iter().map(Into::into).collect(),
+            last_seq: v.last_seq,
+            read_seq: v.read_seq,
+            subscribed: v.subscribed,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct AppleRoomProgress {
+    pub last_seq: u64,
+    pub read_seq: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleSnapshot {
+    pub connection: AppleConnectionState,
+    pub me: Option<AppleMeProfile>,
+    pub orgs: Vec<AppleOrganization>,
+    pub org_invites: Vec<AppleInvite>,
+    pub rooms: Vec<AppleRoom>,
+    pub room_invites: Vec<AppleInvite>,
+    pub humans: Vec<AppleHumanEntry>,
+    pub worlds: Vec<AppleWorldEntry>,
+    pub fields: Vec<AppleFieldEntry>,
+    pub my_presence: Option<AppleDesiredPresence>,
+    pub active_room: Option<AppleActiveRoom>,
+}
+
+impl Default for AppleSnapshot {
+    fn default() -> Self {
+        LobbySnapshot::default().into()
+    }
+}
+
+impl From<LobbySnapshot> for AppleSnapshot {
+    fn from(v: LobbySnapshot) -> Self {
+        Self {
+            connection: v.connection.into(),
+            me: v.me.map(Into::into),
+            orgs: v.orgs.into_iter().map(Into::into).collect(),
+            org_invites: v.org_invites.into_iter().map(Into::into).collect(),
+            rooms: v.rooms.into_iter().map(Into::into).collect(),
+            room_invites: v.room_invites.into_iter().map(Into::into).collect(),
+            humans: v.humans.into_iter().map(Into::into).collect(),
+            worlds: v.worlds.into_iter().map(Into::into).collect(),
+            fields: v.fields.into_iter().map(Into::into).collect(),
+            my_presence: v.my_presence.map(Into::into),
+            active_room: v.active_room.map(Into::into),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleHostState {
+    pub auth: AppleAuthView,
+    pub hub: AppleHubInfo,
+    pub theme: String,
+    pub snapshot: AppleSnapshot,
+    pub active_room_detail: Option<AppleRoomDetail>,
+    pub org_details: HashMap<String, AppleOrganizationDetail>,
+    pub room_progress: HashMap<String, AppleRoomProgress>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum AppleHostEvent {
+    Connected,
+    Reconnected,
+    Disconnected {
+        reason: String,
+    },
+    MessageReceived {
+        room_id: String,
+        message: AppleRoomMessage,
+    },
+    MessageDeleted {
+        room_id: String,
+        message: AppleRoomMessage,
+    },
+    RoomRevoked {
+        room_id: String,
+    },
+    AuthenticationFailed {
+        message: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+impl From<LobbyEvent> for AppleHostEvent {
+    fn from(v: LobbyEvent) -> Self {
+        match v {
+            LobbyEvent::Connected => Self::Connected,
+            LobbyEvent::Reconnected => Self::Reconnected,
+            LobbyEvent::Disconnected { reason } => Self::Disconnected { reason },
+            LobbyEvent::MessageReceived { room_id, message } => Self::MessageReceived {
+                room_id,
+                message: message.into(),
+            },
+            LobbyEvent::MessageDeleted { room_id, message } => Self::MessageDeleted {
+                room_id,
+                message: message.into(),
+            },
+            LobbyEvent::RoomRevoked { room_id } => Self::RoomRevoked { room_id },
+            LobbyEvent::AuthenticationFailed { message } => Self::AuthenticationFailed { message },
+            LobbyEvent::Error { message } => Self::Error { message },
+        }
+    }
+}
+
+#[uniffi::export(callback_interface)]
+pub trait AppleHubListener: Send + Sync {
+    fn on_state(&self, state: AppleHostState);
+    fn on_event(&self, event: AppleHostEvent);
+}

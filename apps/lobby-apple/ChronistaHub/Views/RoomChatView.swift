@@ -1,0 +1,230 @@
+import CreoUI
+import SwiftUI
+
+struct RoomChatView: View {
+    @ObservedObject var store: HubStore
+    @Environment(\.creoTheme) private var theme
+
+    var body: some View {
+        if let active = store.activeRoom {
+            VStack(spacing: 0) {
+                roomHeader(active)
+                Divider().overlay(theme.surfaceBorderSubtle)
+                messagesTimeline(active)
+                Divider().overlay(theme.surfaceBorderSubtle)
+                composerBar
+            }
+            .background(theme.surfaceBgBase)
+            .sheet(isPresented: $store.showRoomDetail) {
+                RoomDetailSheet(store: store)
+                    .creoTheme(store.currentCreoTheme)
+            }
+        } else {
+            VStack {
+                Spacer()
+                Text("Room を選択してください")
+                    .creoText(.body)
+                    .foregroundStyle(theme.textSecondary)
+                Spacer()
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(theme.surfaceBgBase)
+        }
+    }
+
+    private func roomHeader(_ active: AppleActiveRoom) -> some View {
+        HStack(spacing: CreoUITokens.spacingS) {
+            Text("# \(store.activeRoomObj?.name ?? active.roomId)")
+                .creoText(.titleCard)
+                .foregroundStyle(theme.textPrimary)
+                .lineLimit(1)
+
+            if !active.subscribed {
+                Text("同期中…")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+            }
+
+            Spacer()
+
+            CreoButton("詳細", variant: .ghost, size: .s) {
+                store.openRoomDetail()
+            }
+            CreoButton("閉じる", variant: .ghost, size: .s) {
+                store.selectRoom(nil)
+            }
+        }
+        .padding(.horizontal, CreoUITokens.spacingM)
+        .padding(.vertical, CreoUITokens.spacingS)
+        .background(theme.surfaceSurface)
+    }
+
+    private func messagesTimeline(_ active: AppleActiveRoom) -> some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                if active.messages.isEmpty {
+                    VStack {
+                        Text("メッセージはまだありません")
+                            .creoText(.bodyHelper)
+                            .foregroundStyle(theme.textTertiary)
+                            .padding(.top, CreoUITokens.spacingXl)
+                    }
+                    .frame(maxWidth: .infinity)
+                } else {
+                    LazyVStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                        ForEach(active.messages, id: \.seq) { msg in
+                            messageRow(msg)
+                                .id(msg.seq)
+                        }
+                    }
+                    .padding(CreoUITokens.spacingM)
+                }
+            }
+            .onChange(of: active.messages.last?.seq) { _, lastSeq in
+                guard let lastSeq else { return }
+                withAnimation(.easeOut(duration: 0.2)) {
+                    proxy.scrollTo(lastSeq, anchor: .bottom)
+                }
+            }
+            .onAppear {
+                if let lastSeq = active.messages.last?.seq {
+                    proxy.scrollTo(lastSeq, anchor: .bottom)
+                }
+            }
+        }
+    }
+
+    private func messageRow(_ msg: AppleRoomMessage) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: CreoUITokens.spacingXs) {
+                Text("#\(msg.seq)")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
+
+                if msg.senderKind == .vpWorld {
+                    CreoBadge("World", variant: .info, size: .s)
+                }
+
+                Text(senderDisplay(for: msg))
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+
+                if !msg.deleted, let target = msg.target, !target.isEmpty {
+                    CreoBadge("→ \(target)", variant: .brand, size: .s)
+                }
+
+                Spacer()
+
+                if store.canDeleteMessage(msg) {
+                    CreoButton("削除", variant: .ghost, size: .s) {
+                        store.deleteMessage(msg)
+                    }
+                }
+            }
+
+            if msg.deleted {
+                Text("削除されたメッセージ")
+                    .creoText(.bodyHelper)
+                    .italic()
+                    .foregroundStyle(theme.textTertiary)
+            } else {
+                Text(msg.body ?? "")
+                    .creoText(.body)
+                    .foregroundStyle(theme.textPrimary)
+                    .textSelection(.enabled)
+            }
+        }
+        .padding(CreoUITokens.spacingS)
+        .background(msg.deleted ? theme.surfaceBgSubtle.opacity(0.5) : theme.surfaceSurface)
+        .overlay(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
+                .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
+        )
+        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+    }
+
+    private func senderDisplay(for msg: AppleRoomMessage) -> String {
+        if let me = store.me, msg.senderId == me.usrId {
+            if let handle = me.handle {
+                return "@\(handle)"
+            }
+        }
+        return msg.senderId
+    }
+
+    private var composerBar: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+            HStack(spacing: CreoUITokens.spacingXs) {
+                targetChip(label: "→ agent@world", active: store.targetAgentWorld) {
+                    store.targetAgentWorld.toggle()
+                    if store.targetAgentWorld {
+                        store.showCustomTarget = false
+                    }
+                }
+
+                targetChip(label: "宛先指定…", active: store.showCustomTarget) {
+                    store.showCustomTarget.toggle()
+                    if store.showCustomTarget {
+                        store.targetAgentWorld = false
+                    }
+                }
+
+                if store.showCustomTarget {
+                    CreoTextField("agent@...", text: $store.customTargetDraft, size: .s)
+                        .frame(maxWidth: 180)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+
+                Spacer()
+            }
+
+            HStack(alignment: .bottom, spacing: CreoUITokens.spacingS) {
+                TextField("メッセージを入力", text: $store.messageDraft, axis: .vertical)
+                    .lineLimit(1...5)
+                    .font(.system(size: CreoUITokens.typographySizeM))
+                    .foregroundStyle(theme.textPrimary)
+                    .padding(.horizontal, CreoUITokens.spacingM)
+                    .padding(.vertical, 10)
+                    .frame(minHeight: composerMinHeight)
+                    .background(theme.surfaceBgSubtle)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
+                            .stroke(theme.surfaceBorder, lineWidth: 1)
+                    )
+                    .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+
+                CreoButton("送信", variant: .primary, size: .m) {
+                    store.sendCurrentMessage()
+                }
+            }
+        }
+        .padding(CreoUITokens.spacingM)
+        .background(theme.surfaceSurface)
+    }
+
+    private func targetChip(label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: CreoUITokens.typographySizeXs, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? theme.brandPrimary : theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(active ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                .overlay(
+                    Capsule()
+                        .stroke(active ? theme.brandPrimary : theme.surfaceBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var composerMinHeight: CGFloat {
+        #if os(visionOS)
+        return 52
+        #else
+        return 44
+        #endif
+    }
+}

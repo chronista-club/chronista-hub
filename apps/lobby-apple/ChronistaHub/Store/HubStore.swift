@@ -1,0 +1,1143 @@
+import AuthenticationServices
+import CreoUI
+import Foundation
+import SwiftUI
+import UIKit
+
+public enum DoorMode: String, CaseIterable, Identifiable, Equatable, Sendable {
+    case off
+    case `private`
+    case shared
+    case `public`
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .off: return "オフ"
+        case .private: return "自分のみ"
+        case .shared: return "指定公開"
+        case .public: return "全体公開"
+        }
+    }
+
+    public var ffiVisibility: AppleVisibility? {
+        switch self {
+        case .off: return nil
+        case .private: return .private
+        case .shared: return .shared
+        case .public: return .public
+        }
+    }
+}
+
+public struct HubNotice: Equatable, Sendable {
+    public enum Tone: Equatable, Sendable {
+        case info
+        case error
+    }
+
+    public let tone: Tone
+    public let text: String
+}
+
+private enum BridgeDelivery: Sendable {
+    case state(AppleHostState)
+    case event(AppleHostEvent)
+}
+
+private final class ListenerBridge: AppleHubListener, Sendable {
+    private let continuation: AsyncStream<BridgeDelivery>.Continuation
+
+    init(continuation: AsyncStream<BridgeDelivery>.Continuation) {
+        self.continuation = continuation
+    }
+
+    func onState(state: AppleHostState) {
+        continuation.yield(.state(state))
+    }
+
+    func onEvent(event: AppleHostEvent) {
+        continuation.yield(.event(event))
+    }
+}
+
+@MainActor
+public protocol WebAuthSessionControlling: AnyObject {
+    func start() -> Bool
+    func cancel()
+}
+
+private final class SystemWebAuthSessionAdapter: WebAuthSessionControlling {
+    private let session: ASWebAuthenticationSession
+
+    init(
+        url: URL,
+        callbackURLScheme: String,
+        anchorProvider: WebAuthAnchorProvider,
+        completionHandler: @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) {
+        let session = ASWebAuthenticationSession(
+            url: url,
+            callbackURLScheme: callbackURLScheme,
+            completionHandler: completionHandler
+        )
+        session.presentationContextProvider = anchorProvider
+        session.prefersEphemeralWebBrowserSession = false
+        self.session = session
+    }
+
+    func start() -> Bool {
+        session.start()
+    }
+
+    func cancel() {
+        session.cancel()
+    }
+}
+
+@MainActor
+private final class WeakWebAuthSessionBox {
+    weak var session: (any WebAuthSessionControlling)?
+}
+
+private struct ActiveWebAuth {
+    let attemptId: UInt64
+    let usesCustomRedirect: Bool
+    let session: any WebAuthSessionControlling
+}
+
+@MainActor
+public final class HubStore: ObservableObject {
+    public typealias WebAuthSessionFactory = @MainActor (
+        URL,
+        String,
+        @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) -> any WebAuthSessionControlling
+    public static let customURLScheme = "tech.anycreative.hub"
+
+    @Published public private(set) var hostState: AppleHostState
+    @Published public var notice: HubNotice?
+
+    // Profile / handle claim drafts
+    @Published public var handleDraft: String = ""
+    @Published public var editingDisplayName: Bool = false
+    @Published public var displayNameDraft: String = ""
+
+    // Status / visibility drafts
+    @Published public var statusDraft: String = ""
+    @Published public var appDraft: String = ""
+    @Published public var statusEdited: Bool = false
+    @Published public var sharedGroups: [String] = []
+    @Published public var doorPickerMode: DoorMode?
+
+    // Organization & Room creation drafts
+    @Published public var showNewOrg: Bool = false
+    @Published public var orgHandleDraft: String = ""
+    @Published public var orgNameDraft: String = ""
+    @Published public var activeOrgManage: String?
+    @Published public var orgInviteUserDraft: String = ""
+
+    @Published public var showNewRoom: Bool = false
+    @Published public var roomNameDraft: String = ""
+    @Published public var roomOrgDraft: String = ""
+
+    // Active room conversation & detail inspector drafts
+    @Published public var messageDraft: String = ""
+    @Published public var targetAgentWorld: Bool = false
+    @Published public var customTargetDraft: String = ""
+    @Published public var showCustomTarget: Bool = false
+    @Published public var showRoomDetail: Bool = false
+    @Published public var roomInviteDraft: String = ""
+    @Published public var worldNodeDraft: String = ""
+
+    private let controller: AppleHubController
+    private let configuredCustomRedirectURL: URL?
+    private let anchorProvider = WebAuthAnchorProvider()
+    private var webAuthSessionFactory: WebAuthSessionFactory?
+    private var activeWebAuth: ActiveWebAuth?
+    private var startingCallId: UInt64 = 0
+    private var activeStartingCallId: UInt64?
+    private var pendingCancelTask: Task<Void, Never>?
+    private var streamTask: Task<Void, Never>?
+    private var lastMarkedRoom: String = ""
+    private var lastMarkedSeq: UInt64 = 0
+
+    public init(
+        config: AppleHubConfig? = nil,
+        webAuthSessionFactory: WebAuthSessionFactory? = nil
+    ) throws {
+        initAppleTracing()
+        let resolvedConfig = try config ?? Self.resolveDefaultConfig()
+        let trimmedCustomRedirect = resolvedConfig.customRedirectUri?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsedCustomRedirect: URL? = if let trimmedCustomRedirect, !trimmedCustomRedirect.isEmpty {
+            URL(string: trimmedCustomRedirect)
+        } else {
+            nil
+        }
+        let (stream, continuation) = AsyncStream<BridgeDelivery>.makeStream()
+        let bridge = ListenerBridge(continuation: continuation)
+        let ctrl = try AppleHubController(config: resolvedConfig, listener: bridge)
+        self.controller = ctrl
+        self.configuredCustomRedirectURL = parsedCustomRedirect
+        self.webAuthSessionFactory = webAuthSessionFactory
+        self.hostState = ctrl.state()
+
+        self.streamTask = Task { [weak self] in
+            for await delivery in stream {
+                guard let self else { break }
+                switch delivery {
+                case .state(let state):
+                    self.applyHostState(state)
+                case .event(let event):
+                    self.applyHostEvent(event)
+                }
+            }
+        }
+    }
+
+    deinit {
+        streamTask?.cancel()
+    }
+
+    public static func resolveDefaultConfig(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) throws -> AppleHubConfig {
+        let fm = FileManager.default
+        let appSupport = try fm.url(
+            for: .applicationSupportDirectory,
+            in: .userDomainMask,
+            appropriateFor: nil,
+            create: true
+        )
+        let defaultDir = appSupport.appendingPathComponent("ChronistaHub", isDirectory: true).path
+        var cfg = defaultAppleHubConfig(dataDir: defaultDir)
+
+        func nonEmpty(_ key: String) -> String? {
+            guard let raw = environment[key]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty else {
+                return nil
+            }
+            return raw
+        }
+
+        if let ep = nonEmpty("CHRONISTA_HUB_UNISON_ENDPOINT") {
+            cfg.unisonEndpoint = ep
+        }
+        if let pub = nonEmpty("CHRONISTA_HUB_PUBLIC_URL") {
+            cfg.publicWebUrl = pub
+        }
+        if let iss = nonEmpty("CREO_ID_ISSUER") {
+            cfg.oidcIssuer = iss
+        }
+        if let aud = nonEmpty("CREO_ID_AUDIENCE") {
+            cfg.oidcAudience = aud
+        }
+        if let cid = nonEmpty("CHRONISTA_HUB_CLIENT_ID") {
+            cfg.oidcClientId = cid
+        }
+        if let portStr = nonEmpty("CHRONISTA_HUB_CALLBACK_PORT"),
+           let port = UInt16(portStr) {
+            cfg.callbackPort = port
+        }
+        if let redirect = nonEmpty("CHRONISTA_HUB_REDIRECT_URI") {
+            cfg.customRedirectUri = redirect
+        }
+        if let dataDir = nonEmpty("CHRONISTA_LOBBY_DATA_DIR") {
+            cfg.dataDir = dataDir
+        }
+        if let insecure = nonEmpty("CHRONISTA_HUB_INSECURE_LOCAL_TLS"),
+           insecure.caseInsensitiveCompare("true") == .orderedSame || insecure == "1" {
+            cfg.insecureLocalTls = true
+        }
+        return cfg
+    }
+
+    // MARK: - Pure State Helpers (Unit Tested)
+
+    public static func pruneSharedGroups(
+        _ current: [String],
+        orgs: [AppleOrganization],
+        rooms: [AppleRoom]
+    ) -> [String] {
+        var valid = Set<String>()
+        for org in orgs { valid.insert(org.usrId) }
+        for room in rooms { valid.insert(room.roomId) }
+        return current.filter { !$0.isEmpty && valid.contains($0) }
+    }
+
+    public static func connectionLabel(_ state: AppleConnectionState) -> String {
+        switch state {
+        case .connected:
+            return "接続中"
+        case .connecting:
+            return "接続しています…"
+        case .reconnecting(let attempt):
+            return "再接続中 (\(attempt))"
+        case .disconnected:
+            return "未接続"
+        }
+    }
+
+    // MARK: - Computed Properties
+
+    public var currentThemeOption: HubThemeOption {
+        HubThemeCatalog.option(for: hostState.theme)
+    }
+
+    public var currentCreoTheme: CreoTheme {
+        currentThemeOption.creoTheme
+    }
+
+    public var snapshot: AppleSnapshot {
+        hostState.snapshot
+    }
+
+    public var me: AppleMeProfile? {
+        snapshot.me
+    }
+
+    public var activeRoom: AppleActiveRoom? {
+        snapshot.activeRoom
+    }
+
+    public var activeRoomObj: AppleRoom? {
+        guard let active = snapshot.activeRoom else { return nil }
+        return snapshot.rooms.first(where: { $0.roomId == active.roomId }) ?? AppleRoom(
+            roomId: active.roomId,
+            name: active.roomId,
+            orgUser: nil,
+            createdBy: "",
+            createdAt: ""
+        )
+    }
+
+    public var currentDoor: DoorMode {
+        if doorPickerMode == .shared {
+            return .shared
+        }
+        guard let p = snapshot.myPresence else {
+            return .off
+        }
+        switch p.visibility {
+        case .private: return .private
+        case .shared: return .shared
+        case .public: return .public
+        }
+    }
+
+    public var orgByUsrId: [String: AppleOrganization] {
+        Dictionary(uniqueKeysWithValues: snapshot.orgs.map { ($0.usrId, $0) })
+    }
+
+    public var ownedWorlds: [AppleWorldEntry] {
+        guard let myId = me?.usrId else { return [] }
+        let orgIds = Set(snapshot.orgs.map(\.usrId))
+        return snapshot.worlds.filter { $0.owner == myId || orgIds.contains($0.owner) }
+    }
+
+    public var isRoomManager: Bool {
+        guard let myId = me?.usrId, let room = activeRoomObj else { return false }
+        if room.createdBy == myId { return true }
+        if let orgUser = room.orgUser,
+           let org = orgByUsrId[orgUser],
+           org.role == "owner" || org.role == "admin" {
+            return true
+        }
+        if let detail = hostState.activeRoomDetail,
+           detail.room.roomId == room.roomId {
+            return detail.members.contains {
+                $0.memberUser == myId && ($0.role == "owner" || $0.role == "admin")
+            }
+        }
+        return false
+    }
+
+    public var activeTarget: String? {
+        if targetAgentWorld {
+            return "agent@world"
+        }
+        let custom = customTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (showCustomTarget && !custom.isEmpty) ? custom : nil
+    }
+
+    public func roomUnread(_ room: AppleRoom) -> UInt64 {
+        if let active = snapshot.activeRoom, active.roomId == room.roomId {
+            return active.lastSeq > active.readSeq ? (active.lastSeq - active.readSeq) : 0
+        }
+        guard let prog = hostState.roomProgress[room.roomId] else { return 0 }
+        return prog.lastSeq > prog.readSeq ? (prog.lastSeq - prog.readSeq) : 0
+    }
+
+    public func canDeleteMessage(_ msg: AppleRoomMessage) -> Bool {
+        if msg.deleted { return false }
+        guard let myId = me?.usrId else { return false }
+        if isRoomManager { return true }
+        if msg.senderKind == .human && msg.senderId == myId { return true }
+        if msg.senderKind == .vpWorld {
+            return ownedWorlds.contains { $0.id == msg.senderId }
+        }
+        return false
+    }
+
+    public func humanLabel(_ entry: AppleHumanEntry) -> String {
+        if let profile = me, entry.id == profile.usrId {
+            if let name = profile.displayName, let handle = profile.handle {
+                return "\(name) (@\(handle))"
+            }
+            if let handle = profile.handle { return "@\(handle)" }
+            if let name = profile.displayName { return name }
+            return "自分"
+        }
+        return entry.id
+    }
+
+    // MARK: - Reactive State Ingestion
+
+    private func dismissWebAuthSession() {
+        let prev = self.activeWebAuth
+        self.activeWebAuth = nil
+        prev?.session.cancel()
+    }
+
+    public func applyHostState(_ newState: AppleHostState) {
+        let wasLoggedIn = self.hostState.auth.status == .loggedIn
+        let prevPresence = self.hostState.snapshot.myPresence
+
+        self.hostState = newState
+
+        // Monotonic attempt_id dismissal: only dismiss activeWebAuth when its own attemptId
+        // finishes (.loggedIn / .loggedOut) or is superseded by a strictly newer attemptId.
+        if let active = self.activeWebAuth,
+           newState.auth.attemptId > active.attemptId
+               || (newState.auth.attemptId == active.attemptId && newState.auth.status != .loggingIn) {
+            dismissWebAuthSession()
+        }
+
+        if newState.auth.status != .loggedIn {
+            resetDrafts()
+            return
+        }
+
+        if let managed = activeOrgManage,
+           !newState.snapshot.orgs.contains(where: { $0.handle == managed }) {
+            activeOrgManage = nil
+        }
+        if !roomOrgDraft.isEmpty,
+           !newState.snapshot.orgs.contains(where: { $0.handle == roomOrgDraft }) {
+            roomOrgDraft = ""
+        }
+
+        let pruned = Self.pruneSharedGroups(
+            sharedGroups,
+            orgs: newState.snapshot.orgs,
+            rooms: newState.snapshot.rooms
+        )
+        if pruned != sharedGroups {
+            sharedGroups = pruned
+        }
+
+        let presenceChanged = !wasLoggedIn || newState.snapshot.myPresence != prevPresence
+        if presenceChanged {
+            if !statusEdited {
+                statusDraft = newState.snapshot.myPresence?.statusText ?? ""
+                appDraft = newState.snapshot.myPresence?.app ?? ""
+            }
+            if let p = newState.snapshot.myPresence {
+                if p.visibility == .shared, let groups = p.audience?.groups {
+                    let validServerGroups = Self.pruneSharedGroups(
+                        groups,
+                        orgs: newState.snapshot.orgs,
+                        rooms: newState.snapshot.rooms
+                    )
+                    if validServerGroups != sharedGroups {
+                        sharedGroups = validServerGroups
+                    }
+                }
+                doorPickerMode = nil
+            }
+        }
+
+        // Auto-advance read cursor for delivered messages in the active room
+        if let active = newState.snapshot.activeRoom {
+            if active.roomId != lastMarkedRoom {
+                lastMarkedRoom = active.roomId
+                lastMarkedSeq = active.readSeq
+            }
+            let highestDelivered = active.messages.last?.seq ?? 0
+            if highestDelivered > active.readSeq && highestDelivered > lastMarkedSeq {
+                lastMarkedSeq = highestDelivered
+                let roomId = active.roomId
+                Task {
+                    try? await controller.markRead(roomId: roomId, seq: highestDelivered)
+                }
+            }
+        } else {
+            lastMarkedRoom = ""
+            lastMarkedSeq = 0
+            if showRoomDetail {
+                showRoomDetail = false
+            }
+        }
+    }
+
+    public func applyHostEvent(_ event: AppleHostEvent) {
+        switch event {
+        case .roomRevoked(let roomId):
+            showRoomDetail = false
+            notice = HubNotice(tone: .info, text: "Room (\(roomId)) へのアクセスが終了しました。")
+        case .authenticationFailed(let message):
+            notice = HubNotice(tone: .error, text: "認証エラー: \(message)")
+        case .error(let message):
+            notice = HubNotice(tone: .error, text: message)
+        case .connected, .reconnected, .disconnected, .messageReceived, .messageDeleted:
+            break
+        }
+    }
+
+    private func resetDrafts() {
+        handleDraft = ""
+        editingDisplayName = false
+        displayNameDraft = ""
+        statusDraft = ""
+        appDraft = ""
+        statusEdited = false
+        sharedGroups = []
+        doorPickerMode = nil
+        showNewOrg = false
+        orgHandleDraft = ""
+        orgNameDraft = ""
+        activeOrgManage = nil
+        orgInviteUserDraft = ""
+        showNewRoom = false
+        roomNameDraft = ""
+        roomOrgDraft = ""
+        messageDraft = ""
+        targetAgentWorld = false
+        customTargetDraft = ""
+        showCustomTarget = false
+        showRoomDetail = false
+        roomInviteDraft = ""
+        worldNodeDraft = ""
+        lastMarkedRoom = ""
+        lastMarkedSeq = 0
+    }
+
+    public static func errorMessage(for error: Error) -> String {
+        if let ffiErr = error as? AppleFfiError {
+            switch ffiErr {
+            case .InvalidConfig(let message),
+                 .InvalidUrl(let message),
+                 .InvalidState(let message),
+                 .Auth(let message),
+                 .Rpc(let message),
+                 .Storage(let message):
+                return message
+            }
+        }
+        return error.localizedDescription
+    }
+
+    private func reportError(_ error: Error) {
+        notice = HubNotice(tone: .error, text: Self.errorMessage(for: error))
+    }
+
+    // MARK: - Lifecycle & Auth Actions
+
+    public func onForeground() {
+        controller.onForeground()
+    }
+
+    public func shutdown() async {
+        activeStartingCallId = nil
+        dismissWebAuthSession()
+        await pendingCancelTask?.value
+        await controller.shutdown()
+    }
+
+    public func setTheme(_ themeId: String) {
+        Task {
+            do {
+                _ = try await controller.setTheme(theme: themeId)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func openSettingsInBrowser() {
+        do {
+            let validated = try checkAppleExternalUrl(url: controller.settingsUrl())
+            guard let url = URL(string: validated) else { return }
+            UIApplication.shared.open(url)
+        } catch {
+            reportError(error)
+        }
+    }
+
+    public static func matchesCustomRedirectEndpoint(_ incoming: URL, expected: URL) -> Bool {
+        guard let inScheme = incoming.scheme?.lowercased(),
+              let expScheme = expected.scheme?.lowercased(),
+              !inScheme.isEmpty,
+              inScheme == expScheme else {
+            return false
+        }
+        let inHost = (incoming.host ?? "").lowercased()
+        let expHost = (expected.host ?? "").lowercased()
+        guard inHost == expHost,
+              incoming.port == expected.port,
+              incoming.path == expected.path else {
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    private func enqueueCancelLoginAttempt(_ attemptId: UInt64) -> Task<Void, Never> {
+        let prevCancel = pendingCancelTask
+        let task = Task {
+            await prevCancel?.value
+            await controller.cancelLoginAttempt(attemptId: attemptId)
+        }
+        pendingCancelTask = task
+        return task
+    }
+
+    public func startLogin() {
+        guard activeStartingCallId == nil,
+              activeWebAuth == nil,
+              hostState.auth.status != .loggedIn else {
+            return
+        }
+        startingCallId &+= 1
+        let callId = startingCallId
+        activeStartingCallId = callId
+        notice = nil
+        let cancelToWait = pendingCancelTask
+
+        Task {
+            if let cancelToWait {
+                await cancelToWait.value
+            }
+            guard self.activeStartingCallId == callId,
+                  self.hostState.auth.status != .loggedIn else {
+                return
+            }
+
+            do {
+                let started = try await controller.startLogin()
+                guard self.activeStartingCallId == callId else {
+                    if self.startingCallId == callId && self.activeWebAuth == nil {
+                        await self.enqueueCancelLoginAttempt(started.attemptId).value
+                    }
+                    return
+                }
+                self.activeStartingCallId = nil
+
+                // If this attemptId already reached a terminal state while startLogin() was returning, do not open sheet
+                if self.hostState.auth.status == .loggedIn
+                    || self.hostState.auth.attemptId > started.attemptId
+                    || (self.hostState.auth.attemptId == started.attemptId && self.hostState.auth.status != .loggingIn) {
+                    return
+                }
+
+                guard let authorizeURL = URL(string: started.authorizeUrl) else {
+                    await self.enqueueCancelLoginAttempt(started.attemptId).value
+                    throw AppleFfiError.InvalidUrl(message: started.authorizeUrl)
+                }
+
+                dismissWebAuthSession()
+                let attemptId = started.attemptId
+                let usesCustom = started.usesCustomRedirect
+                let callbackScheme = configuredCustomRedirectURL?.scheme ?? Self.customURLScheme
+                let weakBox = WeakWebAuthSessionBox()
+                let completion: @Sendable (URL?, (any Error)?) -> Void = { [weak self] callbackURL, _ in
+                    Task { @MainActor [weak self] in
+                        guard let self else { return }
+                        if let callbackURL {
+                            if usesCustom,
+                               let expected = self.configuredCustomRedirectURL,
+                               Self.matchesCustomRedirectEndpoint(callbackURL, expected: expected),
+                               let session = weakBox.session,
+                               self.activeWebAuth?.session === session,
+                               self.activeWebAuth?.attemptId == attemptId {
+                                self.activeWebAuth = nil
+                                await self.completeCustomCallback(callbackURL)
+                            }
+                        } else if let session = weakBox.session,
+                                  self.activeWebAuth?.session === session,
+                                  self.activeWebAuth?.attemptId == attemptId {
+                            // User tapped Cancel on this active ASWebAuthenticationSession sheet
+                            self.activeWebAuth = nil
+                            await self.enqueueCancelLoginAttempt(attemptId).value
+                        }
+                    }
+                }
+                let session: any WebAuthSessionControlling
+                if let factory = self.webAuthSessionFactory {
+                    session = factory(authorizeURL, callbackScheme, completion)
+                } else {
+                    session = SystemWebAuthSessionAdapter(
+                        url: authorizeURL,
+                        callbackURLScheme: callbackScheme,
+                        anchorProvider: anchorProvider,
+                        completionHandler: completion
+                    )
+                }
+                weakBox.session = session
+                self.activeWebAuth = ActiveWebAuth(
+                    attemptId: attemptId,
+                    usesCustomRedirect: usesCustom,
+                    session: session
+                )
+                if !session.start() {
+                    if self.activeWebAuth?.session === session,
+                       self.activeWebAuth?.attemptId == attemptId {
+                        self.activeWebAuth = nil
+                        await self.enqueueCancelLoginAttempt(attemptId).value
+                        self.notice = HubNotice(tone: .error, text: "認証シートを起動できませんでした。")
+                    }
+                }
+            } catch {
+                if self.activeStartingCallId == callId {
+                    self.activeStartingCallId = nil
+                    reportError(error)
+                }
+            }
+        }
+    }
+
+    public func cancelLogin() {
+        activeStartingCallId = nil
+        dismissWebAuthSession()
+        let prevCancel = pendingCancelTask
+        pendingCancelTask = Task {
+            await prevCancel?.value
+            await controller.cancelLogin()
+        }
+    }
+
+    private func completeCustomCallback(_ url: URL) async {
+        do {
+            try await controller.completeCallbackUrl(callbackUrl: url.absoluteString)
+        } catch {
+            reportError(error)
+        }
+    }
+
+    public func logout() {
+        activeStartingCallId = nil
+        dismissWebAuthSession()
+        Task {
+            do {
+                try await controller.logout()
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    // MARK: - Hub Operations
+
+    public func refresh() {
+        Task {
+            do {
+                try await controller.refresh()
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func claimInitialHandle() {
+        let clean = handleDraft
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
+        guard !clean.isEmpty else { return }
+        Task {
+            do {
+                try await controller.claimInitialHandle(handle: clean)
+                handleDraft = ""
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func saveDisplayName() {
+        let trimmed = displayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextValue: String? = trimmed.isEmpty ? nil : trimmed
+        Task {
+            do {
+                try await controller.updateDisplayName(displayName: nextValue)
+                editingDisplayName = false
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    private func effectiveSummary() -> (statusText: String?, app: String?) {
+        let st = statusDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ap = appDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (st.isEmpty ? nil : st, ap.isEmpty ? nil : ap)
+    }
+
+    public func selectDoor(_ mode: DoorMode) {
+        notice = nil
+        if mode == .off {
+            doorPickerMode = nil
+            Task {
+                do {
+                    try await controller.clearMyPresence()
+                } catch {
+                    reportError(error)
+                }
+            }
+            return
+        }
+
+        if mode == .shared {
+            let existing = Self.pruneSharedGroups(
+                sharedGroups,
+                orgs: snapshot.orgs,
+                rooms: snapshot.rooms
+            )
+            if existing != sharedGroups {
+                sharedGroups = existing
+            }
+            let targetGroups: [String]
+            if existing.isEmpty {
+                let validIds = Set(snapshot.orgs.map(\.usrId) + snapshot.rooms.map(\.roomId))
+                let activeId = snapshot.activeRoom?.roomId
+                let fallback = (activeId.flatMap { validIds.contains($0) ? $0 : nil })
+                    ?? snapshot.rooms.first?.roomId
+                    ?? snapshot.orgs.first?.usrId
+                guard let fallback else {
+                    doorPickerMode = .shared
+                    notice = HubNotice(
+                        tone: .info,
+                        text: "指定公開にするには Organization または Room に参加してください。"
+                    )
+                    return
+                }
+                sharedGroups = [fallback]
+                targetGroups = [fallback]
+            } else {
+                targetGroups = existing
+            }
+            doorPickerMode = nil
+            let summary = effectiveSummary()
+            Task {
+                do {
+                    try await controller.setMyPresence(
+                        statusText: summary.statusText,
+                        app: summary.app,
+                        visibility: .shared,
+                        audienceGroups: targetGroups,
+                        audienceUsers: [],
+                        audienceWorlds: []
+                    )
+                    statusEdited = false
+                } catch {
+                    reportError(error)
+                }
+            }
+            return
+        }
+
+        guard let vis = mode.ffiVisibility else { return }
+        doorPickerMode = nil
+        let summary = effectiveSummary()
+        Task {
+            do {
+                try await controller.setMyPresence(
+                    statusText: summary.statusText,
+                    app: summary.app,
+                    visibility: vis,
+                    audienceGroups: [],
+                    audienceUsers: [],
+                    audienceWorlds: []
+                )
+                statusEdited = false
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func toggleSharedGroup(_ groupId: String) {
+        let validIds = Set(snapshot.orgs.map(\.usrId) + snapshot.rooms.map(\.roomId))
+        var next = Self.pruneSharedGroups(sharedGroups, orgs: snapshot.orgs, rooms: snapshot.rooms)
+        if let idx = next.firstIndex(of: groupId) {
+            next.remove(at: idx)
+        } else if validIds.contains(groupId) {
+            next.append(groupId)
+        }
+        sharedGroups = next
+        if !next.isEmpty && currentDoor == .shared {
+            let summary = effectiveSummary()
+            Task {
+                do {
+                    try await controller.setMyPresence(
+                        statusText: summary.statusText,
+                        app: summary.app,
+                        visibility: .shared,
+                        audienceGroups: next,
+                        audienceUsers: [],
+                        audienceWorlds: []
+                    )
+                    statusEdited = false
+                } catch {
+                    reportError(error)
+                }
+            }
+        } else if next.isEmpty {
+            doorPickerMode = .shared
+        }
+    }
+
+    public func submitPresenceText() {
+        let door = currentDoor
+        let targetVis: AppleVisibility = door.ffiVisibility ?? .private
+        let summary = effectiveSummary()
+        let validShared = Self.pruneSharedGroups(sharedGroups, orgs: snapshot.orgs, rooms: snapshot.rooms)
+        if validShared != sharedGroups {
+            sharedGroups = validShared
+        }
+        if targetVis == .shared && validShared.isEmpty {
+            notice = HubNotice(
+                tone: .info,
+                text: "公開先の Organization または Room を 1 つ以上選んでください。"
+            )
+            return
+        }
+        Task {
+            do {
+                try await controller.setMyPresence(
+                    statusText: summary.statusText,
+                    app: summary.app,
+                    visibility: targetVis,
+                    audienceGroups: targetVis == .shared ? validShared : [],
+                    audienceUsers: [],
+                    audienceWorlds: []
+                )
+                statusEdited = false
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func submitCreateOrg() {
+        let clean = orgHandleDraft
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
+        guard !clean.isEmpty else { return }
+        let nameTrimmed = orgNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName: String? = nameTrimmed.isEmpty ? nil : nameTrimmed
+        Task {
+            do {
+                try await controller.createOrg(handle: clean, displayName: displayName)
+                orgHandleDraft = ""
+                orgNameDraft = ""
+                showNewOrg = false
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func toggleManageOrg(_ handle: String) {
+        if activeOrgManage == handle {
+            activeOrgManage = nil
+        } else {
+            activeOrgManage = handle
+            Task {
+                try? await controller.getOrgDetail(handle: handle)
+            }
+        }
+    }
+
+    public func inviteOrgMember(orgHandle: String) {
+        let user = orgInviteUserDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty else { return }
+        Task {
+            do {
+                try await controller.inviteOrgMember(handle: orgHandle, user: user, role: "member")
+                orgInviteUserDraft = ""
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func acceptOrgInvite(_ handle: String) {
+        Task {
+            do {
+                try await controller.acceptOrgInvite(handle: handle)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func declineOrgInvite(_ inv: AppleInvite) {
+        let handle = inv.orgUser ?? ""
+        let user = me?.usrId ?? inv.inviteeUser
+        guard !handle.isEmpty else { return }
+        Task {
+            do {
+                try await controller.cancelOrgInvite(handle: handle, user: user)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func submitCreateRoom() {
+        let name = roomNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        let orgTrimmed = roomOrgDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let org: String? = orgTrimmed.isEmpty ? nil : orgTrimmed
+        Task {
+            do {
+                try await controller.createRoom(name: name, org: org)
+                roomNameDraft = ""
+                roomOrgDraft = ""
+                showNewRoom = false
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func acceptRoomInvite(_ roomId: String) {
+        guard !roomId.isEmpty else { return }
+        Task {
+            do {
+                try await controller.acceptRoomInvite(roomId: roomId)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func declineRoomInvite(_ inv: AppleInvite) {
+        let roomId = inv.roomId ?? ""
+        let user = me?.usrId ?? inv.inviteeUser
+        guard !roomId.isEmpty else { return }
+        Task {
+            do {
+                try await controller.cancelRoomInvite(roomId: roomId, user: user)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func selectRoom(_ roomId: String?) {
+        if roomId == nil {
+            showRoomDetail = false
+        }
+        Task {
+            do {
+                try await controller.selectRoom(roomId: roomId)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func openRoomDetail() {
+        guard let roomId = activeRoom?.roomId else { return }
+        showRoomDetail = true
+        Task {
+            do {
+                try await controller.getRoomDetail(roomId: roomId)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func sendCurrentMessage() {
+        guard let roomId = activeRoom?.roomId else { return }
+        let body = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !body.isEmpty else { return }
+        let target = activeTarget
+        Task {
+            do {
+                try await controller.sendMessage(roomId: roomId, body: body, target: target)
+                messageDraft = ""
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func deleteMessage(_ msg: AppleRoomMessage) {
+        Task {
+            do {
+                try await controller.deleteMessage(roomId: msg.roomId, msgId: msg.msgId)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func inviteRoomMember() {
+        guard let roomId = activeRoom?.roomId else { return }
+        let user = roomInviteDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !user.isEmpty else { return }
+        Task {
+            do {
+                try await controller.inviteRoomMember(roomId: roomId, user: user)
+                roomInviteDraft = ""
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func addWorldToActiveRoom(_ nodeId: String) {
+        guard let roomId = activeRoom?.roomId else { return }
+        let trimmed = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                try await controller.addWorld(roomId: roomId, nodeId: trimmed)
+                if trimmed == worldNodeDraft.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    worldNodeDraft = ""
+                }
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func removeWorldFromActiveRoom(_ nodeId: String) {
+        guard let roomId = activeRoom?.roomId else { return }
+        Task {
+            do {
+                try await controller.removeWorld(roomId: roomId, nodeId: nodeId)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func leaveActiveRoom() async -> Bool {
+        guard let roomId = activeRoom?.roomId, let usrId = me?.usrId else { return false }
+        do {
+            try await controller.removeRoomMember(roomId: roomId, user: usrId)
+            showRoomDetail = false
+            try? await controller.selectRoom(roomId: nil)
+            return true
+        } catch {
+            reportError(error)
+            return false
+        }
+    }
+}

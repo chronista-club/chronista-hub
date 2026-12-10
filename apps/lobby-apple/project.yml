@@ -1,0 +1,134 @@
+# Chronista Hub (iOS & visionOS) — XcodeGen SSOT (`ChronistaHub.xcodeproj` is generated & gitignored)
+# Team: ANYCREATIVE, K.K. (3EQKG4B352)
+# Bundle ID: tech.anycreative.hub
+name: ChronistaHub
+
+options:
+  bundleIdPrefix: tech.anycreative
+  deploymentTarget:
+    iOS: "17.0"
+    visionOS: "2.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+
+packages:
+  CreoUI:
+    path: .deps/creo-ui-swift
+
+settings:
+  base:
+    ARCHS: arm64
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    DEVELOPMENT_TEAM: 3EQKG4B352
+    CODE_SIGN_STYLE: Automatic
+    MARKETING_VERSION: "0.13.0"
+    CURRENT_PROJECT_VERSION: "1"
+
+targets:
+  ChronistaHubIOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: ChronistaHub
+        excludes:
+          - InfoIOS.plist
+          - InfoVision.plist
+          - AssetsVision.xcassets
+          - "Bridge/*.h"
+          - "Generated/*.h"
+          - "Generated/*.modulemap"
+    dependencies:
+      - package: CreoUI
+        product: CreoUI
+    preBuildScripts:
+      - name: Build Rust Core (libchronista_hub_lobby_ffi.a)
+        script: exec "${PROJECT_DIR}/scripts/build-rust-ffi.sh"
+        basedOnDependencyAnalysis: false
+    settings:
+      base:
+        PRODUCT_NAME: ChronistaHub
+        PRODUCT_BUNDLE_IDENTIFIER: tech.anycreative.hub
+        TARGETED_DEVICE_FAMILY: "1,2"
+        INFOPLIST_FILE: ChronistaHub/InfoIOS.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_OBJC_BRIDGING_HEADER: ChronistaHub/Bridge/ChronistaHubBridge.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(BUILT_PRODUCTS_DIR)"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lchronista_hub_lobby_ffi"
+          - "-framework"
+          - "Security"
+          - "-framework"
+          - "SystemConfiguration"
+
+  ChronistaHubVision:
+    type: application
+    platform: visionOS
+    sources:
+      - path: ChronistaHub
+        excludes:
+          - InfoIOS.plist
+          - InfoVision.plist
+          - Assets.xcassets
+          - "Bridge/*.h"
+          - "Generated/*.h"
+          - "Generated/*.modulemap"
+    dependencies:
+      - package: CreoUI
+        product: CreoUI
+    preBuildScripts:
+      - name: Build Rust Core (libchronista_hub_lobby_ffi.a)
+        script: exec "${PROJECT_DIR}/scripts/build-rust-ffi.sh"
+        basedOnDependencyAnalysis: false
+    settings:
+      base:
+        PRODUCT_NAME: ChronistaHub
+        PRODUCT_BUNDLE_IDENTIFIER: tech.anycreative.hub
+        TARGETED_DEVICE_FAMILY: "7"
+        INFOPLIST_FILE: ChronistaHub/InfoVision.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
+        SWIFT_OBJC_BRIDGING_HEADER: ChronistaHub/Bridge/ChronistaHubBridge.h
+        LIBRARY_SEARCH_PATHS:
+          - "$(inherited)"
+          - "$(BUILT_PRODUCTS_DIR)"
+        OTHER_LDFLAGS:
+          - "$(inherited)"
+          - "-lchronista_hub_lobby_ffi"
+          - "-framework"
+          - "Security"
+
+  ChronistaHubTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ChronistaHubTests
+    dependencies:
+      - target: ChronistaHubIOS
+      - package: CreoUI
+        product: CreoUI
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: tech.anycreative.hub.tests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_HOST: "$(BUILT_PRODUCTS_DIR)/ChronistaHub.app/$(BUNDLE_EXECUTABLE_FOLDER_PATH)/ChronistaHub"
+        BUNDLE_LOADER: "$(TEST_HOST)"
+        SWIFT_OBJC_BRIDGING_HEADER: ChronistaHub/Bridge/ChronistaHubBridge.h
+
+schemes:
+  ChronistaHubIOS:
+    build:
+      targets:
+        ChronistaHubIOS: all
+        ChronistaHubTests: [test]
+    test:
+      targets:
+        - ChronistaHubTests
+  ChronistaHubVision:
+    build:
+      targets:
+        ChronistaHubVision: all

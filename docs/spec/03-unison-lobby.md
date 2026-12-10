@@ -2,7 +2,7 @@
 
 > **Status**: Active
 > **Related**: [spec 01](./01-presence-and-audience.md)、[spec 02](./02-rooms-and-mailbox.md)
-> **How**: [design 04](../design/04-unison-lobby-core.md) / [design 05](../design/05-lobby-desktop.md)、使い方は [guide 03](../guide/03-lobby-core.md) / [guide 04](../guide/04-lobby-desktop.md)
+> **How**: [design 04](../design/04-unison-lobby-core.md) / [design 05](../design/05-lobby-desktop.md) / [design 06](../design/06-lobby-apple.md)、使い方は [guide 03](../guide/03-lobby-core.md) / [guide 04](../guide/04-lobby-desktop.md) / [guide 05](../guide/05-lobby-apple.md)
 
 ## Abstract
 
@@ -22,8 +22,9 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 
 - 対象: Unison `account` チャネル（本人プロフィール・呼び名・初回 handle）、`rooms` の Organization 7 RPC・
   Room 管理 7 RPC、Rust SDK の型付き API、`chronista-hub-lobby-core`（PKCE 認証・既読カーソル・`LobbyEngine`）、
-  デスクトップ GUI 本体（`apps/lobby-desktop` — SolidJS 2 + Creo UI 埋め込みバンドル `<LobbySurface />` と macOS / Windows ネイティブシェル `chronista-lobby`）。
-- 対象外: SwiftUI アプリ本体（`apps/lobby-apple`）、Remote MCP `/mcp`、
+  デスクトップ GUI 本体（`apps/lobby-desktop` — SolidJS 2 + Creo UI 埋め込みバンドル `<LobbySurface />` と macOS / Windows ネイティブシェル `chronista-lobby`）、
+  および Apple ネイティブアプリ本体（`crates/chronista-hub-lobby-ffi` + `apps/lobby-apple` — iOS / visionOS SwiftUI + `CreoUI` アプリ `Chronista Hub`）。
+- 対象外: Remote MCP `/mcp`、
   handle の改名（30 日クールダウン・100 日取り置きは Web `/settings` に委ねる）。DB migration は追加しない。
 
 ## Requirements
@@ -51,8 +52,8 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 
 - **認証**: Creo ID（既定 issuer `https://id.creo-memories.in/`、audience `https://hub.chronista.club`、
   scope `openid profile email offline_access`）に対し S256 の PKCE を使う。callback は redirect_uri と
-  scheme・host・port・path が一致し、`state` が一致したときだけ受け付ける。デスクトップは `127.0.0.1` の単発
-  loopback、Apple は custom scheme URL をそのまま渡す。期限の手前（既定 60 秒）で refresh し、IdP が拒否したら
+  scheme・host・port・path が一致し、`state` が一致したときだけ受け付ける。デスクトップおよび Apple（`ASWebAuthenticationSession` 併用）は `127.0.0.1` の単発
+  loopback を既定とし、Apple では custom scheme URL による callback 完了にも対応する。期限の手前（既定 60 秒）で refresh し、IdP が拒否したら
   保存トークンを消してログインからやり直す。ファイル保存は Unix で 0600、一時ファイル + rename で置き換える。
 - **既読カーソル**: `(usr_id, room_id)` ごとの `last_read_seq` は後退しない。Room の権限を失ったら消す。
 - **接続**: 切断を検知したら jitter 付き指数バックオフで再接続する。状態は
@@ -79,5 +80,7 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
   `crates/chronista-hub-sdk/tests/unison_only_sdk.rs`（HTTP を使わない一連の流れ）、
   `crates/chronista-hub-lobby-core/tests/lobby_engine.rs`（2 つの `LobbyEngine` による E2E）、
   `crates/chronista-hub-lobby-core/tests/auth_flow.rs`（loopback callback・code 交換・refresh）、
-  `apps/lobby-desktop/native/tests/bridge_e2e.rs`（`LobbyBridgeHost` による PKCE ログイン → Unison ロビー操作 → ログアウト E2E）。
-- UI: `apps/lobby-desktop/ui/scripts/test-dom.mjs`（`happy-dom` での `<LobbySurface />` 操作・既読進行・tombstone・`RoomRevoked` 検証）。
+  `apps/lobby-desktop/native/tests/bridge_e2e.rs`（`LobbyBridgeHost` による PKCE ログイン → Unison ロビー操作 → ログアウト E2E）、
+  `crates/chronista-hub-lobby-ffi/tests/ffi_e2e.rs`（`AppleHubController` による loopback / custom scheme PKCE ログイン → Unison ロビー操作 → ログアウト E2E）。
+- UI: `apps/lobby-desktop/ui/scripts/test-dom.mjs`（`happy-dom` での `<LobbySurface />` 操作・既読進行・tombstone・`RoomRevoked` 検証）、
+  `apps/lobby-apple/ChronistaHubTests`（iOS Simulator 上での `HubStore`・`CreoUI` 全 8 テーマ・UniFFI 結合検証）および `scripts/build-apple-app.sh`（iOS / visionOS Simulator・実機向けビルドと `Info.plist` 検証）。
