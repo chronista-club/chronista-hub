@@ -62,6 +62,9 @@ public struct PresenceDotView: View {
                                 pulsing = true
                             }
                         }
+                        .onDisappear {
+                            pulsing = false
+                        }
                 }
             case .offline:
                 Circle()

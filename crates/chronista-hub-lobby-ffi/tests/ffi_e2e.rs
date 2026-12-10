@@ -280,6 +280,38 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         })
         .await?;
 
+    // 5a. Regression (SF-1): Fixed non-zero callback_port must release immediately on cancel_login()
+    // without transient EADDRINUSE on back-to-back start_login -> cancel_login -> start_login.
+    let fixed_port = {
+        let probe = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+        probe.local_addr()?.port()
+    };
+    assert_ne!(fixed_port, 0);
+    let mut fixed_port_cfg = config.clone();
+    fixed_port_cfg.callback_port = fixed_port;
+    fixed_port_cfg.data_dir = data_dir
+        .join("fixed-port-probe")
+        .to_string_lossy()
+        .into_owned();
+    let (listener_fixed, mut drain_fixed) = StateDrain::channel();
+    let fixed_ctrl =
+        AppleHubController::with_reconnect(fixed_port_cfg, listener_fixed, fast_reconnect())?;
+    let expected_port_fragment = format!("redirect_uri=http%3A%2F%2F127.0.0.1%3A{fixed_port}%2F");
+    for round in 0..3 {
+        let url = fixed_ctrl
+            .start_login()
+            .await
+            .unwrap_or_else(|e| panic!("fixed-port start_login round {round} failed: {e}"));
+        assert!(url.contains(&expected_port_fragment));
+        fixed_ctrl.cancel_login().await;
+    }
+    drain_fixed
+        .wait_state("fixed-port controller back to loggedOut", |s| {
+            s.auth.status == AppleAuthStatus::LoggedOut
+        })
+        .await?;
+    fixed_ctrl.shutdown().await;
+
     // 5b. CancelLogin while /oauth/token HTTP exchange is in-flight must NEVER write tokens.json
     idp.hold_token_exchange.store(true, Ordering::SeqCst);
     let entered_fut = idp.token_entered.notified();

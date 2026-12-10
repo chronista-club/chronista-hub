@@ -12,7 +12,7 @@ OUT_DIR="${APPLE_DIR}/ChronistaHub/Generated"
 mkdir -p "${OUT_DIR}"
 
 echo "==> Building chronista-hub-lobby-ffi host dylib & uniffi-bindgen"
-(cd "${REPO_ROOT}" && cargo build -p chronista-hub-lobby-ffi --lib --bin uniffi-bindgen < /dev/null)
+(cd "${REPO_ROOT}" && cargo build --locked -p chronista-hub-lobby-ffi --lib --bin uniffi-bindgen < /dev/null)
 
 DYLIB_PATH="${REPO_ROOT}/target/debug/libchronista_hub_lobby_ffi.dylib"
 BINDGEN_BIN="${REPO_ROOT}/target/debug/uniffi-bindgen"

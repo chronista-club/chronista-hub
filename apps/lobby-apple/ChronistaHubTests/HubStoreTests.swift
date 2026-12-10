@@ -107,4 +107,90 @@ final class HubStoreTests: XCTestCase {
 
         await store.shutdown()
     }
+
+    func testUnrelatedStatePushPreservesInProgressSharedDoorDraftsWhilePruningRevokedGroups() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+        let org1 = AppleOrganization(
+            usrId: "usr_org_1",
+            handle: "alpha",
+            displayName: "Alpha",
+            canonicalPath: "/@alpha",
+            accountType: "organization",
+            role: "owner"
+        )
+        let room1 = AppleRoom(
+            roomId: "rm_1",
+            name: "lobby",
+            orgUser: "usr_org_1",
+            createdBy: "usr_me",
+            createdAt: "2026-12-10T00:00:00Z"
+        )
+        let room2 = AppleRoom(
+            roomId: "rm_2",
+            name: "dev",
+            orgUser: "usr_org_1",
+            createdBy: "usr_me",
+            createdAt: "2026-12-10T00:00:00Z"
+        )
+        let initialPresence = AppleDesiredPresence(
+            statusText: "集中作業中",
+            app: "ChronistaHub",
+            visibility: .shared,
+            audience: AppleAudience(users: [], worlds: [], groups: ["usr_org_1"])
+        )
+
+        var state1 = store.hostState
+        state1.auth = AppleAuthView(status: .loggedIn, error: nil)
+        state1.snapshot.orgs = [org1]
+        state1.snapshot.rooms = [room1, room2]
+        state1.snapshot.myPresence = initialPresence
+        store.applyHostState(state1)
+
+        XCTAssertEqual(store.sharedGroups, ["usr_org_1"])
+        XCTAssertNil(store.doorPickerMode)
+
+        // Simulate user editing shared audience selection & doorPickerMode while server myPresence has not changed
+        store.doorPickerMode = .shared
+        store.sharedGroups = ["usr_org_1", "rm_1", "rm_2"]
+
+        // Unrelated state push (e.g. connection status or roster heartbeat) with unchanged myPresence
+        var unrelatedPush = state1
+        unrelatedPush.snapshot.connection = .connected
+        store.applyHostState(unrelatedPush)
+
+        XCTAssertEqual(
+            store.doorPickerMode,
+            .shared,
+            "unrelated state push with unchanged myPresence must not clear doorPickerMode"
+        )
+        XCTAssertEqual(
+            store.sharedGroups,
+            ["usr_org_1", "rm_1", "rm_2"],
+            "unrelated state push with unchanged myPresence must not overwrite local sharedGroups selection"
+        )
+
+        // Even with unchanged myPresence, leaving rm_2 must still prune rm_2 from sharedGroups
+        var membershipPrunedPush = unrelatedPush
+        membershipPrunedPush.snapshot.rooms = [room1]
+        store.applyHostState(membershipPrunedPush)
+        XCTAssertEqual(store.sharedGroups, ["usr_org_1", "rm_1"])
+        XCTAssertEqual(store.doorPickerMode, .shared)
+
+        // Once server myPresence actually changes, doorPickerMode resets and server groups sync
+        var updatedPresencePush = membershipPrunedPush
+        updatedPresencePush.snapshot.myPresence = AppleDesiredPresence(
+            statusText: "集中作業中",
+            app: "ChronistaHub",
+            visibility: .shared,
+            audience: AppleAudience(users: [], worlds: [], groups: ["rm_1"])
+        )
+        store.applyHostState(updatedPresencePush)
+        XCTAssertNil(store.doorPickerMode)
+        XCTAssertEqual(store.sharedGroups, ["rm_1"])
+
+        await store.shutdown()
+    }
 }

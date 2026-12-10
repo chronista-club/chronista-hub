@@ -1,7 +1,6 @@
 //! `AppleHubController` — UniFFI-exported actor controller driving PKCE auth and `LobbyEngine`.
 
 use std::collections::{BTreeSet, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -31,39 +30,43 @@ const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 /// from a stopped or logged-out engine generation can never recreate `tokens.json` after `logout()`.
 pub(crate) struct RevocableTokenStore {
     inner: Arc<FileTokenStore>,
-    revoked: AtomicBool,
+    revoked: Mutex<bool>,
 }
 
 impl RevocableTokenStore {
     pub(crate) fn new(inner: Arc<FileTokenStore>) -> Self {
         Self {
             inner,
-            revoked: AtomicBool::new(false),
+            revoked: Mutex::new(false),
         }
     }
 
     pub(crate) fn revoke(&self) {
-        self.revoked.store(true, Ordering::SeqCst);
+        let mut guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        *guard = true;
     }
 }
 
 impl TokenStore for RevocableTokenStore {
     fn load(&self) -> Result<Option<TokenSet>, StoreError> {
-        if self.revoked.load(Ordering::SeqCst) {
+        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard {
             return Ok(None);
         }
         self.inner.load()
     }
 
     fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
-        if self.revoked.load(Ordering::SeqCst) {
+        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard {
             return Ok(());
         }
         self.inner.save(tokens)
     }
 
     fn clear(&self) -> Result<(), StoreError> {
-        if self.revoked.load(Ordering::SeqCst) {
+        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard {
             return Ok(());
         }
         self.inner.clear()
@@ -237,15 +240,22 @@ struct ActiveLogin {
     custom_slot: Option<CustomFlowSlot>,
     custom_waiter: Option<oneshot::Sender<Result<(), AppleFfiError>>>,
     cancel_tx: watch::Sender<bool>,
-    aborts: Vec<AbortHandle>,
+    tasks: Vec<tokio::task::JoinHandle<()>>,
 }
 
 impl ActiveLogin {
-    fn cancel(mut self) {
+    async fn abort_and_join_tasks(&mut self) {
         let _ = self.cancel_tx.send(true);
-        for abort in self.aborts {
-            abort.abort();
+        for task in &self.tasks {
+            task.abort();
         }
+        for task in self.tasks.drain(..) {
+            let _ = tokio::time::timeout(Duration::from_secs(1), task).await;
+        }
+    }
+
+    async fn cancel(mut self) {
+        self.abort_and_join_tasks().await;
         if let Some(waiter) = self.custom_waiter.take() {
             let _ = waiter.send(Err(AppleFfiError::Auth {
                 message: "login canceled".into(),
@@ -530,7 +540,7 @@ impl AppleHubActor {
                 }
                 ActorMsg::CancelLogin { reply } => {
                     if let Some(login) = self.active_login.take() {
-                        login.cancel();
+                        login.cancel().await;
                     }
                     if self.state.auth.status == AppleAuthStatus::LoggingIn {
                         self.state.auth = AppleAuthView {
@@ -543,7 +553,7 @@ impl AppleHubActor {
                 }
                 ActorMsg::Logout { reply } => {
                     if let Some(login) = self.active_login.take() {
-                        login.cancel();
+                        login.cancel().await;
                     }
                     if let Some(active) = self.active_engine.take() {
                         active.stop(true).await;
@@ -612,9 +622,7 @@ impl AppleHubActor {
                     }
                     let mut finished_login = self.active_login.take().unwrap();
                     let waiter = finished_login.custom_waiter.take();
-                    for abort in finished_login.aborts {
-                        abort.abort();
-                    }
+                    finished_login.abort_and_join_tasks().await;
 
                     match result {
                         Ok(tokens) => match self.token_store.save(&tokens) {
@@ -738,7 +746,7 @@ impl AppleHubActor {
                 }
                 ActorMsg::Shutdown { reply } => {
                     if let Some(login) = self.active_login.take() {
-                        login.cancel();
+                        login.cancel().await;
                     }
                     if let Some(active) = self.active_engine.take() {
                         active.stop(false).await;
@@ -851,7 +859,7 @@ impl AppleHubActor {
                 custom_slot: Some(CustomFlowSlot { oidc, auth, flow }),
                 custom_waiter: None,
                 cancel_tx,
-                aborts: vec![timeout_task.abort_handle()],
+                tasks: vec![timeout_task],
             });
             self.state.auth = AppleAuthView {
                 status: AppleAuthStatus::LoggingIn,
@@ -917,7 +925,7 @@ impl AppleHubActor {
             custom_slot: None,
             custom_waiter: None,
             cancel_tx,
-            aborts: vec![task.abort_handle()],
+            tasks: vec![task],
         });
         self.state.auth = AppleAuthView {
             status: AppleAuthStatus::LoggingIn,
@@ -961,7 +969,7 @@ impl AppleHubActor {
                 result: outcome,
             });
         });
-        active.aborts.push(task.abort_handle());
+        active.tasks.push(task);
     }
 }
 

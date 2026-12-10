@@ -80,8 +80,8 @@ verify_plist() {
     echo "==> Verified ${label} Info.plist (Bundle ID=${bundle_id}, Version=${short_ver}, NonExemptEncryption=${exempt})"
 }
 
-# 3. Build & verify iOS Simulator
-echo "==> Building ChronistaHubIOS (iOS Simulator)"
+# 3. Build & verify iOS Simulator (including ChronistaHubTests compile check)
+echo "==> Building ChronistaHubIOS & ChronistaHubTests (iOS Simulator)"
 xcodebuild \
     -project "${APPLE_DIR}/ChronistaHub.xcodeproj" \
     -scheme ChronistaHubIOS \
@@ -91,7 +91,7 @@ xcodebuild \
     ARCHS=arm64 \
     ONLY_ACTIVE_ARCH=NO \
     CODE_SIGNING_ALLOWED=NO \
-    build
+    build-for-testing
 verify_plist "${DERIVED_DATA}/Build/Products/Debug-iphonesimulator/ChronistaHub.app/Info.plist" "iOS Simulator"
 
 # 4. Build & verify iOS Device

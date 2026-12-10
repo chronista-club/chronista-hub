@@ -8,15 +8,22 @@ struct RoomDetailSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
-                    membersSection
-                    worldsSection
-                    if store.me != nil {
-                        leaveSection
-                    }
+            VStack(spacing: 0) {
+                if let item = store.notice {
+                    noticeBanner(item)
+                    Divider().overlay(theme.surfaceBorderSubtle)
                 }
-                .padding(CreoUITokens.spacingM)
+
+                ScrollView {
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
+                        membersSection
+                        worldsSection
+                        if store.me != nil {
+                            leaveSection
+                        }
+                    }
+                    .padding(CreoUITokens.spacingM)
+                }
             }
             .background(theme.surfaceBgBase)
             .navigationTitle("詳細")
@@ -29,6 +36,22 @@ struct RoomDetailSheet: View {
                 }
             }
         }
+    }
+
+    private func noticeBanner(_ item: HubNotice) -> some View {
+        let isError = item.tone == .error
+        return HStack(spacing: CreoUITokens.spacingS) {
+            Text(item.text)
+                .creoText(.bodyHelper)
+                .foregroundStyle(isError ? theme.semanticErrorText : theme.semanticInfoText)
+            Spacer()
+            CreoButton("閉じる", variant: .ghost, size: .s) {
+                store.notice = nil
+            }
+        }
+        .padding(.horizontal, CreoUITokens.spacingM)
+        .padding(.vertical, CreoUITokens.spacingXs)
+        .background(isError ? theme.semanticErrorSubtle : theme.semanticInfoSubtle)
     }
 
     private var membersSection: some View {
