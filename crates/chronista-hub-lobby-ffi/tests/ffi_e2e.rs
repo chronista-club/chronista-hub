@@ -266,19 +266,27 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     assert_eq!(UiPrefs::load(&prefs_path).theme, "sora-light");
 
     // 5. Loopback StartLogin -> CancelLogin (and mid-exchange CancelLogin race test)
-    let auth_url_1 = controller.start_login().await?;
-    assert!(auth_url_1.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"));
-    // Single-flight: calling start_login again returns the same active authorize_url
-    assert_eq!(controller.start_login().await?, auth_url_1);
-    drain
+    let start_1 = controller.start_login().await?;
+    assert_eq!(start_1.attempt_id, 1);
+    assert!(!start_1.uses_custom_redirect);
+    assert!(
+        start_1
+            .authorize_url
+            .contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A")
+    );
+    // Single-flight: calling start_login again returns the same active AppleLoginStart
+    assert_eq!(controller.start_login().await?, start_1);
+    let st_logging_in = drain
         .wait_state("loggingIn", |s| s.auth.status == AppleAuthStatus::LoggingIn)
         .await?;
+    assert_eq!(st_logging_in.auth.attempt_id, 1);
     controller.cancel_login().await;
-    drain
+    let st_canceled = drain
         .wait_state("canceled back to loggedOut", |s| {
             s.auth.status == AppleAuthStatus::LoggedOut
         })
         .await?;
+    assert_eq!(st_canceled.auth.attempt_id, 1);
 
     // 5a. Regression (SF-1): Fixed non-zero callback_port must release immediately on cancel_login()
     // without transient EADDRINUSE on back-to-back start_login -> cancel_login -> start_login.
@@ -298,11 +306,13 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         AppleHubController::with_reconnect(fixed_port_cfg, listener_fixed, fast_reconnect())?;
     let expected_port_fragment = format!("redirect_uri=http%3A%2F%2F127.0.0.1%3A{fixed_port}%2F");
     for round in 0..3 {
-        let url = fixed_ctrl
+        let started = fixed_ctrl
             .start_login()
             .await
             .unwrap_or_else(|e| panic!("fixed-port start_login round {round} failed: {e}"));
-        assert!(url.contains(&expected_port_fragment));
+        assert_eq!(started.attempt_id, (round + 1) as u64);
+        assert!(!started.uses_custom_redirect);
+        assert!(started.authorize_url.contains(&expected_port_fragment));
         fixed_ctrl.cancel_login().await;
     }
     drain_fixed
@@ -315,8 +325,9 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     // 5b. CancelLogin while /oauth/token HTTP exchange is in-flight must NEVER write tokens.json
     idp.hold_token_exchange.store(true, Ordering::SeqCst);
     let entered_fut = idp.token_entered.notified();
-    let auth_url_hold = controller.start_login().await?;
-    let (redirect_hold, state_hold) = register_authorize_params(&idp, &auth_url_hold)?;
+    let start_hold = controller.start_login().await?;
+    assert_eq!(start_hold.attempt_id, 2);
+    let (redirect_hold, state_hold) = register_authorize_params(&idp, &start_hold.authorize_url)?;
     tokio::spawn(async move {
         let cb = format!("{redirect_hold}?code=pkce_apple_code&state={state_hold}");
         let _ = reqwest::get(&cb).await;
@@ -332,8 +343,9 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     );
 
     // 6. Loopback StartLogin -> ASWebAuthenticationSession hits loopback redirect_uri -> LoggedIn
-    let auth_url = controller.start_login().await?;
-    let (redirect_uri, state_param) = register_authorize_params(&idp, &auth_url)?;
+    let start_ok = controller.start_login().await?;
+    assert_eq!(start_ok.attempt_id, 3);
+    let (redirect_uri, state_param) = register_authorize_params(&idp, &start_ok.authorize_url)?;
     let cb_resp = reqwest::get(format!(
         "{redirect_uri}?code=pkce_apple_code&state={state_param}"
     ))
@@ -577,8 +589,11 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     // Mid-exchange CancelLogin test on custom-scheme mode too
     idp.hold_token_exchange.store(true, Ordering::SeqCst);
     let entered_custom = idp.token_entered.notified();
-    let custom_auth_url_1 = custom.start_login().await?;
-    let (custom_redir_1, custom_state_1) = register_authorize_params(&idp, &custom_auth_url_1)?;
+    let custom_start_1 = custom.start_login().await?;
+    assert_eq!(custom_start_1.attempt_id, 1);
+    assert!(custom_start_1.uses_custom_redirect);
+    let (custom_redir_1, custom_state_1) =
+        register_authorize_params(&idp, &custom_start_1.authorize_url)?;
     assert_eq!(custom_redir_1, "tech.anycreative.hub://callback");
     let custom_for_cb = Arc::clone(&custom);
     let complete_task = tokio::spawn(async move {
@@ -599,8 +614,10 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     assert!(!tokens_path.exists());
 
     // Complete custom-scheme login cleanly
-    let custom_auth_url_2 = custom.start_login().await?;
-    let (_, custom_state_2) = register_authorize_params(&idp, &custom_auth_url_2)?;
+    let custom_start_2 = custom.start_login().await?;
+    assert_eq!(custom_start_2.attempt_id, 2);
+    assert!(custom_start_2.uses_custom_redirect);
+    let (_, custom_state_2) = register_authorize_params(&idp, &custom_start_2.authorize_url)?;
     custom
         .complete_callback_url(format!(
             "tech.anycreative.hub://callback?code=pkce_apple_code&state={custom_state_2}"

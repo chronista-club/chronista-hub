@@ -35,7 +35,15 @@ pub enum AppleAuthStatus {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AppleAuthView {
     pub status: AppleAuthStatus,
+    pub attempt_id: u64,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleLoginStart {
+    pub authorize_url: String,
+    pub attempt_id: u64,
+    pub uses_custom_redirect: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]

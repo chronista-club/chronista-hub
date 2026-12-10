@@ -41,6 +41,16 @@ final class HubStoreTests: XCTestCase {
         XCTAssertThrowsError(try checkAppleExternalUrl(url: "javascript:alert(1)"))
         XCTAssertThrowsError(try checkAppleExternalUrl(url: "http://evil.example.com/phish"))
         XCTAssertThrowsError(try checkAppleExternalUrl(url: "file:///etc/passwd"))
+
+        // Clean human-readable AppleFfiError message extraction
+        XCTAssertEqual(
+            HubStore.errorMessage(for: AppleFfiError.Rpc(message: "hub: handle already set")),
+            "hub: handle already set"
+        )
+        XCTAssertEqual(
+            HubStore.errorMessage(for: AppleFfiError.Auth(message: "state mismatch")),
+            "state mismatch"
+        )
     }
 
     func testHubStoreInitializesPrunesStaleGroupsAndResetsDraftsOnLogout() async throws {
@@ -83,7 +93,7 @@ final class HubStoreTests: XCTestCase {
         store.messageDraft = "draft text"
 
         var loggedInState = store.hostState
-        loggedInState.auth = AppleAuthView(status: .loggedIn, error: nil)
+        loggedInState.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
         loggedInState.snapshot.orgs = [validOrg]
         loggedInState.snapshot.rooms = [validRoom]
         store.applyHostState(loggedInState)
@@ -99,7 +109,7 @@ final class HubStoreTests: XCTestCase {
 
         // Transitioning back to loggedOut clears all drafts & sharedGroups
         var loggedOutState = loggedInState
-        loggedOutState.auth = AppleAuthView(status: .loggedOut, error: nil)
+        loggedOutState.auth = AppleAuthView(status: .loggedOut, attemptId: 1, error: nil)
         store.applyHostState(loggedOutState)
 
         XCTAssertEqual(store.sharedGroups, [])
@@ -143,7 +153,7 @@ final class HubStoreTests: XCTestCase {
         )
 
         var state1 = store.hostState
-        state1.auth = AppleAuthView(status: .loggedIn, error: nil)
+        state1.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
         state1.snapshot.orgs = [org1]
         state1.snapshot.rooms = [room1, room2]
         state1.snapshot.myPresence = initialPresence
@@ -259,9 +269,40 @@ final class HubStoreTests: XCTestCase {
         try await Task.sleep(nanoseconds: 80_000_000)
 
         XCTAssertEqual(store.hostState.auth.status, .loggingIn)
+        let attempt2Id = store.hostState.auth.attemptId
+        XCTAssertGreaterThanOrEqual(attempt2Id, 1)
         let activeSession = try XCTUnwrap(createdSessions.last)
         XCTAssertEqual(activeSession.startCount, 1)
         XCTAssertFalse(activeSession.isCanceled, "Attempt 1 continuation must never cancel Attempt 2 session")
+
+        // If Attempt 2 has attemptId >= 2, inject a delayed State(LoggedOut, attemptId: 1, error: "old error")
+        // (and if attemptId == 1 because Attempt 1 canceled before reaching Rust, inject attemptId: 0)
+        // and verify Attempt 2's sheet is NEVER dismissed by an older attemptId!
+        var delayedOldState = store.hostState
+        delayedOldState.auth = AppleAuthView(
+            status: .loggedOut,
+            attemptId: attempt2Id - 1,
+            error: "old error from prior attempt"
+        )
+        store.applyHostState(delayedOldState)
+        XCTAssertFalse(
+            activeSession.isCanceled,
+            "stale State(LoggedOut) with older attemptId must never dismiss active newer webAuthSession"
+        )
+
+        // Restore live Attempt 2 .loggingIn view and verify unexpected custom-scheme handleOpenURL
+        // during default loopback login is ignored cleanly without canceling activeSession or setting an error
+        var liveLoggingIn = delayedOldState
+        liveLoggingIn.auth = AppleAuthView(status: .loggingIn, attemptId: attempt2Id, error: nil)
+        store.applyHostState(liveLoggingIn)
+        store.notice = nil
+        store.handleOpenURL(try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?code=x&state=y")))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(
+            activeSession.isCanceled,
+            "handleOpenURL must be ignored during loopback login without canceling loopback webAuthSession"
+        )
+        XCTAssertNil(store.notice, "ignored custom-scheme URL in loopback mode must not surface spurious error")
 
         // Verify Attempt 2's Rust LoopbackCallback listener is genuinely bound and accepting HTTP callbacks
         let comps = try XCTUnwrap(URLComponents(url: activeSession.url, resolvingAgainstBaseURL: false))

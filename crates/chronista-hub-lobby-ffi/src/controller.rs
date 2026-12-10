@@ -21,7 +21,7 @@ use crate::config::{
 };
 use crate::types::{
     AppleAuthStatus, AppleAuthView, AppleFfiError, AppleHostEvent, AppleHostState, AppleHubInfo,
-    AppleHubListener, AppleRoomProgress, AppleSnapshot, AppleVisibility,
+    AppleHubListener, AppleLoginStart, AppleRoomProgress, AppleSnapshot, AppleVisibility,
 };
 
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -178,7 +178,7 @@ enum ActorMsg {
         reply: oneshot::Sender<Result<String, AppleFfiError>>,
     },
     StartLogin {
-        reply: oneshot::Sender<Result<String, AppleFfiError>>,
+        reply: oneshot::Sender<Result<AppleLoginStart, AppleFfiError>>,
     },
     CompleteCallbackUrl {
         callback_url: String,
@@ -237,6 +237,7 @@ struct CustomFlowSlot {
 struct ActiveLogin {
     attempt_id: u64,
     authorize_url: String,
+    uses_custom_redirect: bool,
     custom_slot: Option<CustomFlowSlot>,
     custom_waiter: Option<oneshot::Sender<Result<(), AppleFfiError>>>,
     cancel_tx: watch::Sender<bool>,
@@ -442,6 +443,7 @@ impl AppleHubActor {
 
         self.state.auth = AppleAuthView {
             status: AppleAuthStatus::LoggedIn,
+            attempt_id: self.login_seq,
             error: None,
         };
         self.apply_snapshot(initial_snapshot);
@@ -455,6 +457,9 @@ impl AppleHubActor {
         self.state
             .room_progress
             .retain(|room_id, _| valid_rooms.contains(room_id));
+        self.state
+            .org_details
+            .retain(|h, _| snapshot.orgs.iter().any(|o| &o.handle == h));
 
         if let Some(usr) = &usr_id {
             for room in &snapshot.rooms {
@@ -545,6 +550,7 @@ impl AppleHubActor {
                     if self.state.auth.status == AppleAuthStatus::LoggingIn {
                         self.state.auth = AppleAuthView {
                             status: AppleAuthStatus::LoggedOut,
+                            attempt_id: self.login_seq,
                             error: None,
                         };
                         self.push_state();
@@ -566,6 +572,7 @@ impl AppleHubActor {
                         });
                     self.state.auth = AppleAuthView {
                         status: AppleAuthStatus::LoggedOut,
+                        attempt_id: self.login_seq,
                         error: None,
                     };
                     self.state.snapshot = AppleSnapshot::default();
@@ -636,6 +643,7 @@ impl AppleHubActor {
                                 let msg = e.to_string();
                                 self.state.auth = AppleAuthView {
                                     status: AppleAuthStatus::LoggedOut,
+                                    attempt_id: self.login_seq,
                                     error: Some(msg.clone()),
                                 };
                                 self.push_state();
@@ -648,6 +656,7 @@ impl AppleHubActor {
                             let msg = e.to_string();
                             self.state.auth = AppleAuthView {
                                 status: AppleAuthStatus::LoggedOut,
+                                attempt_id: self.login_seq,
                                 error: Some(msg.clone()),
                             };
                             self.push_state();
@@ -699,6 +708,7 @@ impl AppleHubActor {
                         let _ = self.token_store.clear();
                         self.state.auth = AppleAuthView {
                             status: AppleAuthStatus::LoggedOut,
+                            attempt_id: self.login_seq,
                             error: Some(message),
                         };
                         self.state.snapshot = AppleSnapshot::default();
@@ -739,6 +749,7 @@ impl AppleHubActor {
                         .active_engine
                         .as_ref()
                         .is_some_and(|e| e.generation == generation)
+                        && self.state.snapshot.orgs.iter().any(|o| o.handle == handle)
                     {
                         self.state.org_details.insert(handle, detail.into());
                         self.push_state();
@@ -813,15 +824,19 @@ impl AppleHubActor {
         }
     }
 
-    async fn begin_pkce_login(&mut self) -> Result<String, AppleFfiError> {
+    async fn begin_pkce_login(&mut self) -> Result<AppleLoginStart, AppleFfiError> {
         if self.state.auth.status == AppleAuthStatus::LoggedIn {
             return Err(AppleFfiError::InvalidState {
                 message: "already logged in".into(),
             });
         }
         if let Some(active) = &self.active_login {
-            // Single-flight: return active authorize_url instead of double-binding callback_port.
-            return Ok(active.authorize_url.clone());
+            // Single-flight: return active login metadata instead of double-binding callback_port.
+            return Ok(AppleLoginStart {
+                authorize_url: active.authorize_url.clone(),
+                attempt_id: active.attempt_id,
+                uses_custom_redirect: active.uses_custom_redirect,
+            });
         }
 
         if let Some(custom_redirect) = self.config.custom_redirect_uri.clone() {
@@ -856,6 +871,7 @@ impl AppleHubActor {
             self.active_login = Some(ActiveLogin {
                 attempt_id,
                 authorize_url: authorize_url.clone(),
+                uses_custom_redirect: true,
                 custom_slot: Some(CustomFlowSlot { oidc, auth, flow }),
                 custom_waiter: None,
                 cancel_tx,
@@ -863,10 +879,15 @@ impl AppleHubActor {
             });
             self.state.auth = AppleAuthView {
                 status: AppleAuthStatus::LoggingIn,
+                attempt_id,
                 error: None,
             };
             self.push_state();
-            return Ok(authorize_url);
+            return Ok(AppleLoginStart {
+                authorize_url,
+                attempt_id,
+                uses_custom_redirect: true,
+            });
         }
 
         let loopback = LoopbackCallback::bind(self.config.callback_port)
@@ -875,6 +896,7 @@ impl AppleHubActor {
                 let msg = e.to_string();
                 self.state.auth = AppleAuthView {
                     status: AppleAuthStatus::LoggedOut,
+                    attempt_id: self.login_seq,
                     error: Some(msg.clone()),
                 };
                 self.push_state();
@@ -892,6 +914,7 @@ impl AppleHubActor {
             drop(loopback);
             self.state.auth = AppleAuthView {
                 status: AppleAuthStatus::LoggedOut,
+                attempt_id: self.login_seq,
                 error: Some(err.to_string()),
             };
             self.push_state();
@@ -922,6 +945,7 @@ impl AppleHubActor {
         self.active_login = Some(ActiveLogin {
             attempt_id,
             authorize_url: authorize_url.clone(),
+            uses_custom_redirect: false,
             custom_slot: None,
             custom_waiter: None,
             cancel_tx,
@@ -929,10 +953,15 @@ impl AppleHubActor {
         });
         self.state.auth = AppleAuthView {
             status: AppleAuthStatus::LoggingIn,
+            attempt_id,
             error: None,
         };
         self.push_state();
-        Ok(authorize_url)
+        Ok(AppleLoginStart {
+            authorize_url,
+            attempt_id,
+            uses_custom_redirect: false,
+        })
     }
 
     fn handle_complete_callback(
@@ -1239,6 +1268,7 @@ impl AppleHubController {
         let initial_state = AppleHostState {
             auth: AppleAuthView {
                 status: AppleAuthStatus::LoggedOut,
+                attempt_id: 0,
                 error: None,
             },
             hub: AppleHubInfo {
@@ -1349,9 +1379,9 @@ impl AppleHubController {
     }
 
     /// Starts PKCE login (binding `LoopbackCallback` on `127.0.0.1:<callback_port>` unless
-    /// `custom_redirect_uri` is configured) and returns the validated `authorize_url` to open in
-    /// `ASWebAuthenticationSession`.
-    pub async fn start_login(&self) -> Result<String, AppleFfiError> {
+    /// `custom_redirect_uri` is configured) and returns the validated `AppleLoginStart` metadata
+    /// (`authorize_url`, monotonic `attempt_id`, and `uses_custom_redirect`).
+    pub async fn start_login(&self) -> Result<AppleLoginStart, AppleFfiError> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(ActorMsg::StartLogin { reply })
