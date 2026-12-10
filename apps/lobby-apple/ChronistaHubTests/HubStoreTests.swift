@@ -326,4 +326,66 @@ final class HubStoreTests: XCTestCase {
 
         await store.shutdown()
     }
+
+    func testCustomRedirectModeIgnoresStrayNonMatchingOpenURLWithoutDismissingSheet() async throws {
+        @MainActor
+        final class MockWebAuthSession: WebAuthSessionControlling {
+            let url: URL
+            private(set) var isCanceled = false
+
+            init(url: URL) { self.url = url }
+            func start() -> Bool { true }
+            func cancel() { isCanceled = true }
+        }
+
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var cfg = defaultAppleHubConfig(dataDir: tempDir.path)
+        cfg.customRedirectUri = "tech.anycreative.hub://callback"
+
+        var createdSession: MockWebAuthSession?
+        let store = try HubStore(config: cfg) { url, _, _ in
+            let mock = MockWebAuthSession(url: url)
+            createdSession = mock
+            return mock
+        }
+
+        store.startLogin()
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            if store.hostState.auth.status == .loggingIn && createdSession != nil {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        let session = try XCTUnwrap(createdSession)
+        XCTAssertEqual(store.hostState.auth.status, .loggingIn)
+        XCTAssertFalse(session.isCanceled)
+
+        // Stray deep link with non-matching host/path must NOT dismiss the active custom-redirect sheet
+        store.handleOpenURL(try XCTUnwrap(URL(string: "tech.anycreative.hub://other?code=x&state=y")))
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertFalse(
+            session.isCanceled,
+            "stray non-matching custom-scheme URL must not dismiss active webAuthSession"
+        )
+        XCTAssertEqual(store.hostState.auth.status, .loggingIn)
+        XCTAssertNil(store.notice)
+
+        // Matching endpoint (`tech.anycreative.hub://callback?error=access_denied`) dismisses sheet & finishes attempt
+        store.handleOpenURL(try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?error=access_denied")))
+        let finishDeadline = Date().addingTimeInterval(3.0)
+        while Date() < finishDeadline {
+            if store.hostState.auth.status == .loggedOut && session.isCanceled {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertTrue(session.isCanceled)
+        XCTAssertEqual(store.hostState.auth.status, .loggedOut)
+
+        await store.shutdown()
+    }
 }

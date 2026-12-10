@@ -342,9 +342,13 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         "CancelLogin during loopback token exchange must not leave tokens.json on disk"
     );
 
-    // 6. Loopback StartLogin -> ASWebAuthenticationSession hits loopback redirect_uri -> LoggedIn
+    // 6. Loopback StartLogin -> stale cancel_login_attempt(1) is a no-op -> ASWebAuthenticationSession hits loopback redirect_uri -> LoggedIn
     let start_ok = controller.start_login().await?;
     assert_eq!(start_ok.attempt_id, 3);
+    // Stale attempt-scoped cancel for attempt 1 must NOT cancel active attempt 3!
+    controller.cancel_login_attempt(1).await;
+    assert_eq!(controller.state().auth.status, AppleAuthStatus::LoggingIn);
+    assert_eq!(controller.state().auth.attempt_id, 3);
     let (redirect_uri, state_param) = register_authorize_params(&idp, &start_ok.authorize_url)?;
     let cb_resp = reqwest::get(format!(
         "{redirect_uri}?code=pkce_apple_code&state={state_param}"
@@ -613,16 +617,47 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     );
     assert!(!tokens_path.exists());
 
-    // Complete custom-scheme login cleanly
+    // Complete custom-scheme login cleanly (verifying stray non-matching URL is ignored without
+    // destroying custom_slot, and duplicate concurrent complete_callback_url succeeds idempotently!)
     let custom_start_2 = custom.start_login().await?;
     assert_eq!(custom_start_2.attempt_id, 2);
     assert!(custom_start_2.uses_custom_redirect);
     let (_, custom_state_2) = register_authorize_params(&idp, &custom_start_2.authorize_url)?;
-    custom
-        .complete_callback_url(format!(
-            "tech.anycreative.hub://callback?code=pkce_apple_code&state={custom_state_2}"
-        ))
-        .await?;
+
+    // Stray non-matching path must return Err(Auth) while keeping attempt 2 active in LoggingIn
+    assert!(
+        custom
+            .complete_callback_url("tech.anycreative.hub://other?code=x&state=y".into())
+            .await
+            .is_err()
+    );
+    assert_eq!(custom.state().auth.status, AppleAuthStatus::LoggingIn);
+    assert_eq!(custom.state().auth.attempt_id, 2);
+
+    // Hold /oauth/token so two concurrent complete_callback_url deliveries overlap mid-exchange
+    idp.hold_token_exchange.store(true, Ordering::SeqCst);
+    let entered_dup = idp.token_entered.notified();
+    let valid_cb_url =
+        format!("tech.anycreative.hub://callback?code=pkce_apple_code&state={custom_state_2}");
+    let custom_dup_1 = Arc::clone(&custom);
+    let valid_cb_1 = valid_cb_url.clone();
+    let first_delivery =
+        tokio::spawn(async move { custom_dup_1.complete_callback_url(valid_cb_1).await });
+    timeout(WAIT, entered_dup).await?;
+
+    // Duplicate delivery while token exchange is in-flight must succeed idempotently (`Ok(())`)
+    custom.complete_callback_url(valid_cb_url).await?;
+    // Stray non-matching URL mid-exchange is still rejected without disturbing the in-flight login
+    assert!(
+        custom
+            .complete_callback_url("tech.anycreative.hub://other?code=x".into())
+            .await
+            .is_err()
+    );
+
+    idp.hold_token_exchange.store(false, Ordering::SeqCst);
+    idp.release_token.notify_waiters();
+    first_delivery.await??;
     drain_custom
         .wait_state("custom-scheme loggedIn & Unison Connected", |s| {
             s.auth.status == AppleAuthStatus::LoggedIn

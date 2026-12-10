@@ -151,7 +151,7 @@ public final class HubStore: ObservableObject {
     @Published public var worldNodeDraft: String = ""
 
     private let controller: AppleHubController
-    private let configuredUsesCustomRedirect: Bool
+    private let configuredCustomRedirectURL: URL?
     private let anchorProvider = WebAuthAnchorProvider()
     private var webAuthSessionFactory: WebAuthSessionFactory?
     private var activeWebAuth: ActiveWebAuth?
@@ -168,14 +168,18 @@ public final class HubStore: ObservableObject {
     ) throws {
         initAppleTracing()
         let resolvedConfig = try config ?? Self.resolveDefaultConfig()
-        let hasCustomRedirect = !(resolvedConfig.customRedirectUri?
+        let trimmedCustomRedirect = resolvedConfig.customRedirectUri?
             .trimmingCharacters(in: .whitespacesAndNewlines)
-            .isEmpty ?? true)
+        let parsedCustomRedirect: URL? = if let trimmedCustomRedirect, !trimmedCustomRedirect.isEmpty {
+            URL(string: trimmedCustomRedirect)
+        } else {
+            nil
+        }
         let (stream, continuation) = AsyncStream<BridgeDelivery>.makeStream()
         let bridge = ListenerBridge(continuation: continuation)
         let ctrl = try AppleHubController(config: resolvedConfig, listener: bridge)
         self.controller = ctrl
-        self.configuredUsesCustomRedirect = hasCustomRedirect
+        self.configuredCustomRedirectURL = parsedCustomRedirect
         self.webAuthSessionFactory = webAuthSessionFactory
         self.hostState = ctrl.state()
 
@@ -571,6 +575,34 @@ public final class HubStore: ObservableObject {
         }
     }
 
+    public static func matchesCustomRedirectEndpoint(_ incoming: URL, expected: URL) -> Bool {
+        guard let inScheme = incoming.scheme?.lowercased(),
+              let expScheme = expected.scheme?.lowercased(),
+              !inScheme.isEmpty,
+              inScheme == expScheme else {
+            return false
+        }
+        let inHost = (incoming.host ?? "").lowercased()
+        let expHost = (expected.host ?? "").lowercased()
+        guard inHost == expHost,
+              incoming.port == expected.port,
+              incoming.path == expected.path else {
+            return false
+        }
+        return true
+    }
+
+    @discardableResult
+    private func enqueueCancelLoginAttempt(_ attemptId: UInt64) -> Task<Void, Never> {
+        let prevCancel = pendingCancelTask
+        let task = Task {
+            await prevCancel?.value
+            await controller.cancelLoginAttempt(attemptId: attemptId)
+        }
+        pendingCancelTask = task
+        return task
+    }
+
     public func startLogin() {
         guard activeStartingCallId == nil,
               activeWebAuth == nil,
@@ -595,8 +627,8 @@ public final class HubStore: ObservableObject {
             do {
                 let started = try await controller.startLogin()
                 guard self.activeStartingCallId == callId else {
-                    if self.activeStartingCallId == nil {
-                        await controller.cancelLogin()
+                    if self.startingCallId == callId && self.activeWebAuth == nil {
+                        await self.enqueueCancelLoginAttempt(started.attemptId).value
                     }
                     return
                 }
@@ -610,24 +642,27 @@ public final class HubStore: ObservableObject {
                 }
 
                 guard let authorizeURL = URL(string: started.authorizeUrl) else {
-                    await controller.cancelLogin()
+                    await self.enqueueCancelLoginAttempt(started.attemptId).value
                     throw AppleFfiError.InvalidUrl(message: started.authorizeUrl)
                 }
 
                 dismissWebAuthSession()
                 let attemptId = started.attemptId
                 let usesCustom = started.usesCustomRedirect
+                let callbackScheme = configuredCustomRedirectURL?.scheme ?? Self.customURLScheme
                 let weakBox = WeakWebAuthSessionBox()
                 let completion: @Sendable (URL?, (any Error)?) -> Void = { [weak self] callbackURL, _ in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         if let callbackURL {
-                            if let session = weakBox.session,
-                               self.activeWebAuth?.session === session,
-                               self.activeWebAuth?.attemptId == attemptId {
-                                self.activeWebAuth = nil
-                            }
-                            if usesCustom {
+                            if usesCustom,
+                               let expected = self.configuredCustomRedirectURL,
+                               Self.matchesCustomRedirectEndpoint(callbackURL, expected: expected) {
+                                if let session = weakBox.session,
+                                   self.activeWebAuth?.session === session,
+                                   self.activeWebAuth?.attemptId == attemptId {
+                                    self.activeWebAuth = nil
+                                }
                                 await self.completeCustomCallback(callbackURL)
                             }
                         } else if let session = weakBox.session,
@@ -635,17 +670,17 @@ public final class HubStore: ObservableObject {
                                   self.activeWebAuth?.attemptId == attemptId {
                             // User tapped Cancel on this active ASWebAuthenticationSession sheet
                             self.activeWebAuth = nil
-                            await self.controller.cancelLogin()
+                            await self.enqueueCancelLoginAttempt(attemptId).value
                         }
                     }
                 }
                 let session: any WebAuthSessionControlling
                 if let factory = self.webAuthSessionFactory {
-                    session = factory(authorizeURL, Self.customURLScheme, completion)
+                    session = factory(authorizeURL, callbackScheme, completion)
                 } else {
                     session = SystemWebAuthSessionAdapter(
                         url: authorizeURL,
-                        callbackURLScheme: Self.customURLScheme,
+                        callbackURLScheme: callbackScheme,
                         anchorProvider: anchorProvider,
                         completionHandler: completion
                     )
@@ -660,7 +695,7 @@ public final class HubStore: ObservableObject {
                     if self.activeWebAuth?.session === session,
                        self.activeWebAuth?.attemptId == attemptId {
                         self.activeWebAuth = nil
-                        await controller.cancelLogin()
+                        await self.enqueueCancelLoginAttempt(attemptId).value
                         self.notice = HubNotice(tone: .error, text: "認証シートを起動できませんでした。")
                     }
                 }
@@ -684,10 +719,13 @@ public final class HubStore: ObservableObject {
     }
 
     public func handleOpenURL(_ url: URL) {
-        guard url.scheme?.lowercased() == Self.customURLScheme else { return }
+        guard let expected = configuredCustomRedirectURL else { return }
         let expectsCustom = (activeWebAuth?.usesCustomRedirect == true)
-            || (configuredUsesCustomRedirect && hostState.auth.status == .loggingIn)
-        guard expectsCustom else { return }
+            || hostState.auth.status == .loggingIn
+        guard expectsCustom,
+              Self.matchesCustomRedirectEndpoint(url, expected: expected) else {
+            return
+        }
         dismissWebAuthSession()
         Task {
             await completeCustomCallback(url)

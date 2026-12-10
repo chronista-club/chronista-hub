@@ -185,6 +185,7 @@ enum ActorMsg {
         reply: oneshot::Sender<Result<(), AppleFfiError>>,
     },
     CancelLogin {
+        attempt_id: Option<u64>,
         reply: oneshot::Sender<()>,
     },
     Logout {
@@ -543,11 +544,29 @@ impl AppleHubActor {
                 } => {
                     self.handle_complete_callback(callback_url, reply);
                 }
-                ActorMsg::CancelLogin { reply } => {
-                    if let Some(login) = self.active_login.take() {
-                        login.cancel().await;
-                    }
-                    if self.state.auth.status == AppleAuthStatus::LoggingIn {
+                ActorMsg::CancelLogin { attempt_id, reply } => {
+                    let matches_active = match attempt_id {
+                        Some(target_id) => self
+                            .active_login
+                            .as_ref()
+                            .is_some_and(|a| a.attempt_id == target_id),
+                        None => self.active_login.is_some(),
+                    };
+                    if matches_active {
+                        if let Some(login) = self.active_login.take() {
+                            login.cancel().await;
+                        }
+                        if self.state.auth.status == AppleAuthStatus::LoggingIn {
+                            self.state.auth = AppleAuthView {
+                                status: AppleAuthStatus::LoggedOut,
+                                attempt_id: self.login_seq,
+                                error: None,
+                            };
+                            self.push_state();
+                        }
+                    } else if attempt_id.is_none()
+                        && self.state.auth.status == AppleAuthStatus::LoggingIn
+                    {
                         self.state.auth = AppleAuthView {
                             status: AppleAuthStatus::LoggedOut,
                             attempt_id: self.login_seq,
@@ -975,13 +994,37 @@ impl AppleHubActor {
             }));
             return;
         };
-        let Some(slot) = active.custom_slot.take() else {
+        if !active.uses_custom_redirect {
             let _ = reply.send(Err(AppleFfiError::InvalidState {
-                message: "active login uses loopback callback or is already completing".into(),
+                message: "active login uses loopback callback".into(),
             }));
             return;
-        };
+        }
+        if let Some(ref slot) = active.custom_slot {
+            if !same_callback_endpoint(&callback_url, &slot.oidc.redirect_uri) {
+                let _ = reply.send(Err(AppleFfiError::Auth {
+                    message: "ignored non-matching callback URL".into(),
+                }));
+                return;
+            }
+        } else {
+            if self
+                .config
+                .custom_redirect_uri
+                .as_deref()
+                .is_some_and(|reg| !same_callback_endpoint(&callback_url, reg))
+            {
+                let _ = reply.send(Err(AppleFfiError::Auth {
+                    message: "ignored non-matching callback URL".into(),
+                }));
+            } else {
+                // Idempotent duplicate delivery (e.g. ASWebAuthenticationSession + .onOpenURL)
+                let _ = reply.send(Ok(()));
+            }
+            return;
+        }
 
+        let slot = active.custom_slot.take().unwrap();
         let attempt_id = active.attempt_id;
         let mut cancel_rx = active.cancel_tx.subscribe();
         let tx = self.self_tx.clone();
@@ -1000,6 +1043,19 @@ impl AppleHubActor {
         });
         active.tasks.push(task);
     }
+}
+
+fn same_callback_endpoint(callback_raw: &str, redirect_raw: &str) -> bool {
+    let (Ok(cb), Ok(reg)) = (
+        reqwest::Url::parse(callback_raw),
+        reqwest::Url::parse(redirect_raw),
+    ) else {
+        return false;
+    };
+    cb.scheme() == reg.scheme()
+        && cb.host_str() == reg.host_str()
+        && cb.port_or_known_default() == reg.port_or_known_default()
+        && cb.path() == reg.path()
 }
 
 async fn refresh_room_detail_in_bg(
@@ -1412,7 +1468,29 @@ impl AppleHubController {
     /// Cancels an active PKCE login attempt and immediately releases any bound loopback port.
     pub async fn cancel_login(&self) {
         let (reply, rx) = oneshot::channel();
-        if self.tx.send(ActorMsg::CancelLogin { reply }).is_ok() {
+        if self
+            .tx
+            .send(ActorMsg::CancelLogin {
+                attempt_id: None,
+                reply,
+            })
+            .is_ok()
+        {
+            let _ = rx.await;
+        }
+    }
+
+    /// Cancels a specific PKCE login attempt if and only if `attempt_id` is still the active attempt.
+    pub async fn cancel_login_attempt(&self, attempt_id: u64) {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorMsg::CancelLogin {
+                attempt_id: Some(attempt_id),
+                reply,
+            })
+            .is_ok()
+        {
             let _ = rx.await;
         }
     }
