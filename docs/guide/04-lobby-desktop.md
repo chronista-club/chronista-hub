@@ -22,7 +22,7 @@ cargo run -p chronista-hub-lobby-desktop -- --check-bundle
 cargo run -p chronista-hub-lobby-desktop
 ```
 
-macOS と Windows ではネイティブウィンドウとトレイ（メニューバー）アイコンが起動する。ウィンドウを閉じてもトレイに常駐し、メニューの「Chronista Lobby を終了」（macOS は `Cmd+Q` も可）で接続を閉じて終了する。Linux では `LobbyBridgeHost` ライブラリ・テストと `--version` / `--check-bundle` CLI が動作する。
+macOS と Windows ではネイティブウィンドウ（「Chronista Hub」）とトレイ（メニューバー）アイコンが起動する。ウィンドウを閉じてもトレイに常駐し、メニューの「Chronista Hub を終了」（macOS は `Cmd+Q` も可）で接続を閉じて終了する。Linux では `LobbyBridgeHost` ライブラリ・テストと `--version` / `--check-bundle` CLI が動作する。
 
 ## 環境変数とデータ保存先
 
