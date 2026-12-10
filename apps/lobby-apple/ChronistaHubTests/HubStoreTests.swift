@@ -191,6 +191,98 @@ final class HubStoreTests: XCTestCase {
         XCTAssertNil(store.doorPickerMode)
         XCTAssertEqual(store.sharedGroups, ["rm_1"])
 
+        // Stale activeOrgManage and roomOrgDraft reset if org membership disappears
+        store.activeOrgManage = "alpha"
+        store.roomOrgDraft = "alpha"
+        var noOrgsPush = updatedPresencePush
+        noOrgsPush.snapshot.orgs = []
+        store.applyHostState(noOrgsPush)
+        XCTAssertNil(store.activeOrgManage)
+        XCTAssertEqual(store.roomOrgDraft, "")
+
+        await store.shutdown()
+    }
+
+    func testStartCancelStartLoginDoesNotClobberSecondAttempt() async throws {
+        @MainActor
+        final class MockWebAuthSession: WebAuthSessionControlling {
+            let url: URL
+            private(set) var startCount = 0
+            private(set) var isCanceled = false
+
+            init(url: URL) {
+                self.url = url
+            }
+
+            func start() -> Bool {
+                startCount += 1
+                return true
+            }
+
+            func cancel() {
+                isCanceled = true
+            }
+        }
+
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        var cfg = defaultAppleHubConfig(dataDir: tempDir.path)
+        cfg.callbackPort = 0
+
+        var createdSessions: [MockWebAuthSession] = []
+        let store = try HubStore(config: cfg) { url, _, _ in
+            let mock = MockWebAuthSession(url: url)
+            createdSessions.append(mock)
+            return mock
+        }
+
+        // Case A: Attempt 1 yields into controller.startLogin() before cancelLogin() -> startLogin()
+        store.startLogin()
+        await Task.yield()
+        store.cancelLogin()
+        store.startLogin()
+
+        // Wait up to 3 seconds for Attempt 2 to reach .loggingIn with an active non-canceled session
+        let deadline = Date().addingTimeInterval(3.0)
+        while Date() < deadline {
+            if store.hostState.auth.status == .loggingIn,
+               let latest = createdSessions.last,
+               latest.startCount == 1,
+               !latest.isCanceled {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        // Give any stale continuations extra time to settle and confirm Attempt 2 stays active
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        XCTAssertEqual(store.hostState.auth.status, .loggingIn)
+        let activeSession = try XCTUnwrap(createdSessions.last)
+        XCTAssertEqual(activeSession.startCount, 1)
+        XCTAssertFalse(activeSession.isCanceled, "Attempt 1 continuation must never cancel Attempt 2 session")
+
+        // Verify Attempt 2's Rust LoopbackCallback listener is genuinely bound and accepting HTTP callbacks
+        let comps = try XCTUnwrap(URLComponents(url: activeSession.url, resolvingAgainstBaseURL: false))
+        let redirectURI = try XCTUnwrap(comps.queryItems?.first(where: { $0.name == "redirect_uri" })?.value)
+        let probeURL = try XCTUnwrap(URL(string: "\(redirectURI)?error=access_denied"))
+        let (_, response) = try await URLSession.shared.data(from: probeURL)
+        let httpResp = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(httpResp.statusCode, 200, "Attempt 2 LoopbackCallback listener must remain alive")
+
+        // Wait for OAuth denial callback to auto-dismiss Attempt 2's session and return to .loggedOut
+        let dismissDeadline = Date().addingTimeInterval(3.0)
+        while Date() < dismissDeadline {
+            if store.hostState.auth.status == .loggedOut && activeSession.isCanceled {
+                break
+            }
+            try await Task.sleep(nanoseconds: 25_000_000)
+        }
+        XCTAssertEqual(store.hostState.auth.status, .loggedOut)
+        XCTAssertNotNil(store.hostState.auth.error)
+        XCTAssertTrue(activeSession.isCanceled, "OAuth error must auto-dismiss active webAuthSession")
+
         await store.shutdown()
     }
 }

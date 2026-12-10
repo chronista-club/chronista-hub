@@ -62,12 +62,51 @@ private final class ListenerBridge: AppleHubListener, Sendable {
     }
 }
 
+@MainActor
+public protocol WebAuthSessionControlling: AnyObject {
+    func start() -> Bool
+    func cancel()
+}
+
+private final class SystemWebAuthSessionAdapter: WebAuthSessionControlling {
+    private let session: ASWebAuthenticationSession
+
+    init(
+        url: URL,
+        callbackURLScheme: String,
+        anchorProvider: WebAuthAnchorProvider,
+        completionHandler: @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) {
+        let session = ASWebAuthenticationSession(
+            url: url,
+            callbackURLScheme: callbackURLScheme,
+            completionHandler: completionHandler
+        )
+        session.presentationContextProvider = anchorProvider
+        session.prefersEphemeralWebBrowserSession = false
+        self.session = session
+    }
+
+    func start() -> Bool {
+        session.start()
+    }
+
+    func cancel() {
+        session.cancel()
+    }
+}
+
 private final class WeakWebAuthSessionBox: @unchecked Sendable {
-    weak var session: ASWebAuthenticationSession?
+    weak var session: (any WebAuthSessionControlling)?
 }
 
 @MainActor
 public final class HubStore: ObservableObject {
+    public typealias WebAuthSessionFactory = @MainActor (
+        URL,
+        String,
+        @escaping @Sendable (URL?, (any Error)?) -> Void
+    ) -> any WebAuthSessionControlling
     public static let customURLScheme = "tech.anycreative.hub"
 
     @Published public private(set) var hostState: AppleHostState
@@ -107,20 +146,27 @@ public final class HubStore: ObservableObject {
 
     private let controller: AppleHubController
     private let anchorProvider = WebAuthAnchorProvider()
-    private var webAuthSession: ASWebAuthenticationSession?
+    private var webAuthSessionFactory: WebAuthSessionFactory?
+    private var webAuthSession: (any WebAuthSessionControlling)?
     private var isStartingLogin: Bool = false
     private var loginAttemptGen: UInt64 = 0
+    private var activeLoginAttemptGen: UInt64?
+    private var pendingCancelTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
 
-    public init(config: AppleHubConfig? = nil) throws {
+    public init(
+        config: AppleHubConfig? = nil,
+        webAuthSessionFactory: WebAuthSessionFactory? = nil
+    ) throws {
         initAppleTracing()
         let resolvedConfig = try config ?? Self.resolveDefaultConfig()
         let (stream, continuation) = AsyncStream<BridgeDelivery>.makeStream()
         let bridge = ListenerBridge(continuation: continuation)
         let ctrl = try AppleHubController(config: resolvedConfig, listener: bridge)
         self.controller = ctrl
+        self.webAuthSessionFactory = webAuthSessionFactory
         self.hostState = ctrl.state()
 
         self.streamTask = Task { [weak self] in
@@ -350,14 +396,25 @@ public final class HubStore: ObservableObject {
 
         // Auto-dismiss ASWebAuthenticationSession on login success, OAuth denial/error, or timeout/cancel
         if newState.auth.status == .loggedIn
-            || (wasLoggingIn && newState.auth.status == .loggedOut)
-            || (newState.auth.status == .loggedOut && newState.auth.error != nil) {
+            || (newState.auth.status == .loggedOut && newState.auth.error != nil)
+            || (wasLoggingIn && newState.auth.status == .loggedOut && !isStartingLogin) {
+            activeLoginAttemptGen = nil
+            isStartingLogin = false
             dismissWebAuthSession()
         }
 
         if newState.auth.status != .loggedIn {
             resetDrafts()
             return
+        }
+
+        if let managed = activeOrgManage,
+           !newState.snapshot.orgs.contains(where: { $0.handle == managed }) {
+            activeOrgManage = nil
+        }
+        if !roomOrgDraft.isEmpty,
+           !newState.snapshot.orgs.contains(where: { $0.handle == roomOrgDraft }) {
+            roomOrgDraft = ""
         }
 
         let pruned = Self.pruneSharedGroups(
@@ -467,8 +524,10 @@ public final class HubStore: ObservableObject {
 
     public func shutdown() async {
         loginAttemptGen &+= 1
+        activeLoginAttemptGen = nil
         isStartingLogin = false
         dismissWebAuthSession()
+        await pendingCancelTask?.value
         await controller.shutdown()
     }
 
@@ -494,38 +553,50 @@ public final class HubStore: ObservableObject {
 
     public func startLogin() {
         guard !isStartingLogin,
+              activeLoginAttemptGen == nil,
               webAuthSession == nil,
-              hostState.auth.status != .loggingIn,
               hostState.auth.status != .loggedIn else {
             return
         }
-        isStartingLogin = true
         loginAttemptGen &+= 1
         let attemptGen = loginAttemptGen
+        activeLoginAttemptGen = attemptGen
+        isStartingLogin = true
         notice = nil
+        let cancelToWait = pendingCancelTask
 
         Task {
-            defer { isStartingLogin = false }
+            defer {
+                if self.loginAttemptGen == attemptGen {
+                    self.isStartingLogin = false
+                }
+            }
+            if let cancelToWait {
+                await cancelToWait.value
+            }
+            guard self.activeLoginAttemptGen == attemptGen,
+                  self.hostState.auth.status != .loggedIn else {
+                return
+            }
+
             do {
                 let rawUrl = try await controller.startLogin()
-                guard self.loginAttemptGen == attemptGen,
+                guard self.activeLoginAttemptGen == attemptGen,
                       self.hostState.auth.status != .loggedIn else {
-                    if self.loginAttemptGen != attemptGen {
+                    if self.activeLoginAttemptGen == nil {
                         await controller.cancelLogin()
                     }
                     return
                 }
                 guard let authorizeURL = URL(string: rawUrl) else {
+                    self.activeLoginAttemptGen = nil
                     await controller.cancelLogin()
                     throw AppleFfiError.InvalidUrl(message: rawUrl)
                 }
 
                 dismissWebAuthSession()
                 let weakBox = WeakWebAuthSessionBox()
-                let session = ASWebAuthenticationSession(
-                    url: authorizeURL,
-                    callbackURLScheme: Self.customURLScheme
-                ) { [weak self] callbackURL, _ in
+                let completion: @Sendable (URL?, (any Error)?) -> Void = { [weak self] callbackURL, _ in
                     Task { @MainActor [weak self] in
                         guard let self else { return }
                         if let callbackURL {
@@ -533,37 +604,58 @@ public final class HubStore: ObservableObject {
                                 self.webAuthSession = nil
                             }
                             await self.completeCustomCallback(callbackURL)
-                        } else if let session = weakBox.session, self.webAuthSession === session {
+                        } else if let session = weakBox.session,
+                                  self.webAuthSession === session,
+                                  self.activeLoginAttemptGen == attemptGen {
                             // User tapped Cancel on this active ASWebAuthenticationSession sheet
                             self.webAuthSession = nil
+                            self.activeLoginAttemptGen = nil
                             if self.hostState.auth.status == .loggingIn {
                                 await self.controller.cancelLogin()
                             }
                         }
                     }
                 }
+                let session: any WebAuthSessionControlling
+                if let factory = self.webAuthSessionFactory {
+                    session = factory(authorizeURL, Self.customURLScheme, completion)
+                } else {
+                    session = SystemWebAuthSessionAdapter(
+                        url: authorizeURL,
+                        callbackURLScheme: Self.customURLScheme,
+                        anchorProvider: anchorProvider,
+                        completionHandler: completion
+                    )
+                }
                 weakBox.session = session
-                session.presentationContextProvider = anchorProvider
-                session.prefersEphemeralWebBrowserSession = false
                 self.webAuthSession = session
                 if !session.start() {
                     if self.webAuthSession === session {
                         self.webAuthSession = nil
                     }
-                    await controller.cancelLogin()
-                    self.notice = HubNotice(tone: .error, text: "認証シートを起動できませんでした。")
+                    if self.activeLoginAttemptGen == attemptGen {
+                        self.activeLoginAttemptGen = nil
+                        await controller.cancelLogin()
+                        self.notice = HubNotice(tone: .error, text: "認証シートを起動できませんでした。")
+                    }
                 }
             } catch {
-                reportError(error)
+                if self.activeLoginAttemptGen == attemptGen {
+                    self.activeLoginAttemptGen = nil
+                    reportError(error)
+                }
             }
         }
     }
 
     public func cancelLogin() {
         loginAttemptGen &+= 1
+        activeLoginAttemptGen = nil
         isStartingLogin = false
         dismissWebAuthSession()
-        Task {
+        let prevCancel = pendingCancelTask
+        pendingCancelTask = Task {
+            await prevCancel?.value
             await controller.cancelLogin()
         }
     }
@@ -586,6 +678,7 @@ public final class HubStore: ObservableObject {
 
     public func logout() {
         loginAttemptGen &+= 1
+        activeLoginAttemptGen = nil
         isStartingLogin = false
         dismissWebAuthSession()
         Task {
@@ -913,7 +1006,11 @@ public final class HubStore: ObservableObject {
         guard let roomId = activeRoom?.roomId else { return }
         showRoomDetail = true
         Task {
-            try? await controller.getRoomDetail(roomId: roomId)
+            do {
+                try await controller.getRoomDetail(roomId: roomId)
+            } catch {
+                reportError(error)
+            }
         }
     }
 
