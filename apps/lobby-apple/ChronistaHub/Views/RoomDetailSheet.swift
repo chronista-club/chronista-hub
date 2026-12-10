@@ -1,0 +1,149 @@
+import CreoUI
+import SwiftUI
+
+struct RoomDetailSheet: View {
+    @ObservedObject var store: HubStore
+    @Environment(\.creoTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
+                    membersSection
+                    worldsSection
+                    if store.me != nil {
+                        leaveSection
+                    }
+                }
+                .padding(CreoUITokens.spacingM)
+            }
+            .background(theme.surfaceBgBase)
+            .navigationTitle("詳細")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("閉じる") {
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private var membersSection: some View {
+        CreoCard(variant: .default, padding: .m) {
+            VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                Text("メンバー")
+                    .creoText(.titleCard)
+                    .foregroundStyle(theme.textPrimary)
+
+                let members = store.hostState.activeRoomDetail?.members ?? []
+                if members.isEmpty {
+                    Text("読み込み中…")
+                        .creoText(.bodyCaption)
+                        .foregroundStyle(theme.textSecondary)
+                } else {
+                    ForEach(members, id: \.memberUser) { member in
+                        HStack {
+                            Text(member.memberUser)
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                            Spacer()
+                            CreoBadge(member.role, variant: .neutral, size: .s)
+                        }
+                    }
+                }
+
+                HStack(spacing: CreoUITokens.spacingXs) {
+                    CreoTextField("@handle を招待", text: $store.roomInviteDraft, size: .s)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    CreoButton("招待", variant: .secondary, size: .s) {
+                        store.inviteRoomMember()
+                    }
+                }
+            }
+        }
+    }
+
+    private var worldsSection: some View {
+        CreoCard(variant: .default, padding: .m) {
+            VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+                Text("参加中の VP Worlds")
+                    .creoText(.titleCard)
+                    .foregroundStyle(theme.textPrimary)
+
+                let worlds = store.hostState.activeRoomDetail?.worlds ?? []
+                if worlds.isEmpty {
+                    Text("登録された World はありません")
+                        .creoText(.bodyCaption)
+                        .foregroundStyle(theme.textSecondary)
+                } else {
+                    ForEach(worlds, id: \.self) { nodeId in
+                        HStack {
+                            Text(nodeId)
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                            Spacer()
+                            CreoButton("外す", variant: .ghost, size: .s) {
+                                store.removeWorldFromActiveRoom(nodeId)
+                            }
+                        }
+                    }
+                }
+
+                if !store.ownedWorlds.isEmpty {
+                    FlowChipsView {
+                        ForEach(store.ownedWorlds, id: \.id) { world in
+                            Button {
+                                store.addWorldToActiveRoom(world.id)
+                            } label: {
+                                Text("+ \(world.name ?? world.id)")
+                                    .font(.system(size: CreoUITokens.typographySizeXs, weight: .medium))
+                                    .foregroundStyle(theme.brandPrimary)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(theme.brandPrimarySubtle)
+                                    .clipShape(Capsule())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                }
+
+                HStack(spacing: CreoUITokens.spacingXs) {
+                    CreoTextField("nd_...", text: $store.worldNodeDraft, size: .s)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    CreoButton("追加", variant: .secondary, size: .s) {
+                        store.addWorldToActiveRoom(store.worldNodeDraft)
+                    }
+                }
+            }
+        }
+    }
+
+    private var leaveSection: some View {
+        Button(role: .destructive) {
+            Task {
+                let left = await store.leaveActiveRoom()
+                if left {
+                    dismiss()
+                }
+            }
+        } label: {
+            Text("この Room から退出")
+                .font(.system(size: CreoUITokens.typographySizeM, weight: .semibold))
+                .foregroundStyle(theme.semanticErrorText)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .background(theme.semanticErrorSubtle)
+                .overlay(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusS)
+                        .stroke(theme.semanticError, lineWidth: 1)
+                )
+                .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+        }
+        .buttonStyle(.plain)
+    }
+}

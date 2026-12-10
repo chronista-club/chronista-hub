@@ -1,0 +1,591 @@
+//! End-to-end integration test for `chronista-hub-lobby-ffi`:
+//! real in-process Unison `chronista-hub-server` + mock OIDC PKCE server exercising both
+//! loopback PKCE login (`127.0.0.1:<port>/callback`) and custom-scheme PKCE login
+//! (`tech.anycreative.hub://callback`), mid-exchange cancel race safety, FIFO RPC ordering,
+//! `on_foreground()`, saved-token restoration, and revoked-token demotion.
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::Result;
+use axum::{Form, Json, Router, extract::State, http::StatusCode, routing::post};
+use base64::Engine;
+use chronista_hub_lobby_core::ReconnectPolicy;
+use chronista_hub_lobby_core::auth::{FileTokenStore, TokenSet, TokenStore, code_challenge_s256};
+use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
+use chronista_hub_lobby_ffi::{
+    AppleAuthStatus, AppleConnectionState, AppleHostEvent, AppleHostState, AppleHubConfig,
+    AppleHubController, AppleHubListener, AppleVisibility, UiPrefs,
+};
+use chronista_hub_server::auth::StubVerifier;
+use chronista_hub_server::config::UnisonCert;
+use chronista_hub_server::db::{connect_mem, run_pending_migrations};
+use chronista_hub_server::presence::{PresenceConfig, PresenceHub};
+use chronista_hub_server::storage::Storage;
+use chronista_hub_server::unison_server::spawn_unison_with_presence;
+use reqwest::Url;
+use serde_json::{Value, json};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+const WAIT: Duration = Duration::from_secs(10);
+
+fn user_jwt(sub: &str) -> String {
+    let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+    format!(
+        "{}.{}.sig",
+        b64(r#"{"alg":"none"}"#),
+        b64(&json!({ "sub": sub }).to_string())
+    )
+}
+
+#[derive(Default)]
+struct MockIdp {
+    expected_challenge: Mutex<Option<String>>,
+    expected_redirect: Mutex<Option<String>>,
+    subject: Mutex<String>,
+    hold_token_exchange: AtomicBool,
+    token_entered: tokio::sync::Notify,
+    release_token: tokio::sync::Notify,
+}
+
+async fn mock_token_endpoint(
+    State(idp): State<Arc<MockIdp>>,
+    Form(form): Form<HashMap<String, String>>,
+) -> (StatusCode, Json<Value>) {
+    let bad = |e: &str| (StatusCode::BAD_REQUEST, Json(json!({ "error": e })));
+    if form.get("client_id").map(String::as_str) != Some("test-lobby-apple") {
+        return bad("invalid_client");
+    }
+    match form.get("grant_type").map(String::as_str) {
+        Some("authorization_code") => {
+            if idp.hold_token_exchange.load(Ordering::SeqCst) {
+                idp.token_entered.notify_waiters();
+                idp.release_token.notified().await;
+            }
+            let verifier = form.get("code_verifier").cloned().unwrap_or_default();
+            if idp.expected_challenge.lock().unwrap().as_deref()
+                != Some(&code_challenge_s256(&verifier))
+            {
+                return bad("invalid_grant");
+            }
+            if form.get("code").map(String::as_str) != Some("pkce_apple_code")
+                || form.get("redirect_uri") != idp.expected_redirect.lock().unwrap().as_ref()
+            {
+                return bad("invalid_grant");
+            }
+            let sub = idp.subject.lock().unwrap().clone();
+            (
+                StatusCode::OK,
+                Json(json!({
+                    "access_token": user_jwt(&sub),
+                    "refresh_token": "rt-apple-1",
+                    "token_type": "Bearer",
+                    "expires_in": 3600,
+                    "scope": "openid profile email offline_access"
+                })),
+            )
+        }
+        Some("refresh_token") => bad("invalid_grant"),
+        _ => bad("unsupported_grant_type"),
+    }
+}
+
+struct TestListener {
+    state_tx: mpsc::UnboundedSender<AppleHostState>,
+    event_tx: mpsc::UnboundedSender<AppleHostEvent>,
+}
+
+impl AppleHubListener for TestListener {
+    fn on_state(&self, state: AppleHostState) {
+        let _ = self.state_tx.send(state);
+    }
+
+    fn on_event(&self, event: AppleHostEvent) {
+        let _ = self.event_tx.send(event);
+    }
+}
+
+struct StateDrain {
+    rx: mpsc::UnboundedReceiver<AppleHostState>,
+    _events: mpsc::UnboundedReceiver<AppleHostEvent>,
+    latest: Option<AppleHostState>,
+}
+
+impl StateDrain {
+    fn channel() -> (Box<dyn AppleHubListener>, Self) {
+        let (state_tx, rx) = mpsc::unbounded_channel();
+        let (event_tx, _events) = mpsc::unbounded_channel();
+        (
+            Box::new(TestListener { state_tx, event_tx }),
+            Self {
+                rx,
+                _events,
+                latest: None,
+            },
+        )
+    }
+
+    async fn wait_state(
+        &mut self,
+        what: &str,
+        pred: impl Fn(&AppleHostState) -> bool,
+    ) -> Result<AppleHostState> {
+        if let Some(s) = &self.latest
+            && pred(s)
+        {
+            return Ok(s.clone());
+        }
+        timeout(WAIT, async {
+            loop {
+                match self.rx.recv().await {
+                    Some(state) => {
+                        self.latest = Some(state.clone());
+                        if pred(&state) {
+                            return Ok(state);
+                        }
+                    }
+                    None => anyhow::bail!("listener channel closed waiting for {what}"),
+                }
+            }
+        })
+        .await
+        .map_err(|_| anyhow::anyhow!("timed out waiting for {what}: {:#?}", self.latest))?
+    }
+}
+
+fn fast_reconnect() -> ReconnectPolicy {
+    ReconnectPolicy {
+        initial: Duration::from_millis(50),
+        max: Duration::from_millis(300),
+        jitter: 0.1,
+    }
+}
+
+fn register_authorize_params(idp: &MockIdp, authorize_url: &str) -> Result<(String, String)> {
+    let parsed = Url::parse(authorize_url)?;
+    let q: HashMap<String, String> = parsed.query_pairs().into_owned().collect();
+    let redirect_uri = q["redirect_uri"].clone();
+    let state = q["state"].clone();
+    *idp.expected_challenge.lock().unwrap() = Some(q["code_challenge"].clone());
+    *idp.expected_redirect.lock().unwrap() = Some(redirect_uri.clone());
+    Ok((redirect_uri, state))
+}
+
+#[tokio::test]
+async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobby_and_logout()
+-> Result<()> {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+
+    // 1. Spin up real Unison chronista-hub-server in-process
+    let db = connect_mem("chronista", "lobby-apple-ffi-e2e").await?;
+    run_pending_migrations(
+        &db,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let storage = Storage::new(db);
+    let presence = PresenceHub::new(PresenceConfig {
+        grace: Duration::from_millis(300),
+        ..PresenceConfig::default()
+    });
+    let hub_server = spawn_unison_with_presence(
+        "[::1]:0",
+        UnisonCert::Dev,
+        None,
+        Arc::new(StubVerifier),
+        true,
+        storage,
+        presence,
+    )
+    .await?;
+    let unison_addr = hub_server.local_addr().to_string();
+
+    // 2. Spin up mock OIDC token server
+    let idp = Arc::new(MockIdp::default());
+    *idp.subject.lock().unwrap() = "alice-visionos-sub".into();
+    let idp_app = Router::new()
+        .route("/tenant/oauth/token", post(mock_token_endpoint))
+        .with_state(Arc::clone(&idp));
+    let idp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}/tenant/", idp_listener.local_addr()?);
+    let idp_task = tokio::spawn(async move {
+        let _ = axum::serve(idp_listener, idp_app).await;
+    });
+
+    // 3. Configure AppleHubController (loopback mode, callback_port = 0)
+    let data_dir = std::env::temp_dir().join(format!(
+        "chronista-lobby-apple-e2e-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config = AppleHubConfig {
+        unison_endpoint: unison_addr.clone(),
+        public_web_url: "https://hub.chronista.club".into(),
+        oidc_issuer: issuer.clone(),
+        oidc_audience: "https://hub.chronista.club".into(),
+        oidc_client_id: "test-lobby-apple".into(),
+        callback_port: 0,
+        custom_redirect_uri: None,
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        insecure_local_tls: true,
+        login_timeout_secs: 10,
+        connect_timeout_secs: 3,
+    };
+    let tokens_path = data_dir.join("tokens.json");
+    let cursors_path = data_dir.join("cursors.json");
+    let prefs_path = data_dir.join("ui-prefs.json");
+
+    let (listener, mut drain) = StateDrain::channel();
+    let controller =
+        AppleHubController::with_reconnect(config.clone(), listener, fast_reconnect())?;
+    assert_eq!(
+        controller.settings_url(),
+        "https://hub.chronista.club/settings"
+    );
+
+    let st = drain
+        .wait_state("initial loggedOut", |s| {
+            s.auth.status == AppleAuthStatus::LoggedOut
+        })
+        .await?;
+    assert_eq!(st.theme, "oldschool-dark");
+
+    // 4. Theme switching across CreoUI light/dark presets
+    let applied = controller.set_theme("sora-light".into()).await?;
+    assert_eq!(applied, "sora-light");
+    drain
+        .wait_state("sora-light theme", |s| s.theme == "sora-light")
+        .await?;
+    assert_eq!(UiPrefs::load(&prefs_path).theme, "sora-light");
+
+    // 5. Loopback StartLogin -> CancelLogin (and mid-exchange CancelLogin race test)
+    let auth_url_1 = controller.start_login().await?;
+    assert!(auth_url_1.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A"));
+    // Single-flight: calling start_login again returns the same active authorize_url
+    assert_eq!(controller.start_login().await?, auth_url_1);
+    drain
+        .wait_state("loggingIn", |s| s.auth.status == AppleAuthStatus::LoggingIn)
+        .await?;
+    controller.cancel_login().await;
+    drain
+        .wait_state("canceled back to loggedOut", |s| {
+            s.auth.status == AppleAuthStatus::LoggedOut
+        })
+        .await?;
+
+    // 5b. CancelLogin while /oauth/token HTTP exchange is in-flight must NEVER write tokens.json
+    idp.hold_token_exchange.store(true, Ordering::SeqCst);
+    let entered_fut = idp.token_entered.notified();
+    let auth_url_hold = controller.start_login().await?;
+    let (redirect_hold, state_hold) = register_authorize_params(&idp, &auth_url_hold)?;
+    tokio::spawn(async move {
+        let cb = format!("{redirect_hold}?code=pkce_apple_code&state={state_hold}");
+        let _ = reqwest::get(&cb).await;
+    });
+    timeout(WAIT, entered_fut).await?;
+    controller.cancel_login().await;
+    idp.hold_token_exchange.store(false, Ordering::SeqCst);
+    idp.release_token.notify_waiters();
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(
+        !tokens_path.exists(),
+        "CancelLogin during loopback token exchange must not leave tokens.json on disk"
+    );
+
+    // 6. Loopback StartLogin -> ASWebAuthenticationSession hits loopback redirect_uri -> LoggedIn
+    let auth_url = controller.start_login().await?;
+    let (redirect_uri, state_param) = register_authorize_params(&idp, &auth_url)?;
+    let cb_resp = reqwest::get(format!(
+        "{redirect_uri}?code=pkce_apple_code&state={state_param}"
+    ))
+    .await?;
+    assert_eq!(cb_resp.status(), reqwest::StatusCode::OK);
+
+    let st = drain
+        .wait_state("loggedIn & Unison Connected", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+                && s.snapshot.me.is_some()
+        })
+        .await?;
+    assert!(tokens_path.is_file(), "tokens.json persisted after login");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&tokens_path)?.permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "tokens.json must be 0600");
+    }
+    let usr_id = st.snapshot.me.as_ref().unwrap().usr_id.clone();
+
+    // 7. ClaimInitialHandle -> UpdateDisplayName -> SetMyPresence -> CreateOrg -> CreateRoom
+    controller
+        .claim_initial_handle("@vision-mito".into())
+        .await?;
+    drain
+        .wait_state("handle vision-mito claimed", |s| {
+            s.snapshot.me.as_ref().and_then(|m| m.handle.as_deref()) == Some("vision-mito")
+        })
+        .await?;
+
+    controller
+        .update_display_name(Some("Mito Spatial".into()))
+        .await?;
+    drain
+        .wait_state("display name updated", |s| {
+            s.snapshot
+                .me
+                .as_ref()
+                .and_then(|m| m.display_name.as_deref())
+                == Some("Mito Spatial")
+        })
+        .await?;
+
+    controller
+        .set_my_presence(
+            Some("Vision Pro で開発中".into()),
+            Some("ChronistaHub".into()),
+            AppleVisibility::Public,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .await?;
+    drain
+        .wait_state("own presence visible in humans roster", |s| {
+            s.snapshot
+                .humans
+                .iter()
+                .any(|h| h.id == usr_id && h.status_text.as_deref() == Some("Vision Pro で開発中"))
+        })
+        .await?;
+
+    controller
+        .create_org("spatial-org".into(), Some("Spatial Studio".into()))
+        .await?;
+    drain
+        .wait_state("org created", |s| {
+            s.snapshot.orgs.iter().any(|o| o.handle == "spatial-org")
+        })
+        .await?;
+
+    controller
+        .create_room("Spatial Room".into(), Some("spatial-org".into()))
+        .await?;
+    let st = drain
+        .wait_state("room created", |s| {
+            s.snapshot.rooms.iter().any(|r| r.name == "Spatial Room")
+        })
+        .await?;
+    let room_id = st.snapshot.rooms[0].room_id.clone();
+
+    // 8. SelectRoom -> SendMessage(target="agent@world") -> MarkRead -> on_foreground()
+    controller.select_room(Some(room_id.clone())).await?;
+    drain
+        .wait_state("room subscribed & detail fetched", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.room_id == room_id && a.subscribed)
+                && s.active_room_detail
+                    .as_ref()
+                    .is_some_and(|d| d.room.room_id == room_id)
+        })
+        .await?;
+
+    controller
+        .send_message(
+            room_id.clone(),
+            "空間コンピューティングから送信".into(),
+            Some("agent@world".into()),
+        )
+        .await?;
+    let st = drain
+        .wait_state("message delivered", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.messages.len() == 1)
+        })
+        .await?;
+    let delivered = &st.snapshot.active_room.as_ref().unwrap().messages[0];
+    assert_eq!(
+        delivered.body.as_deref(),
+        Some("空間コンピューティングから送信")
+    );
+    assert_eq!(delivered.target.as_deref(), Some("agent@world"));
+    let seq = delivered.seq;
+
+    controller.mark_read(room_id.clone(), seq).await?;
+    drain
+        .wait_state("read cursor advanced", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.read_seq == seq)
+        })
+        .await?;
+    let reopened_cursors = FileCursorStore::open(&cursors_path)?;
+    assert_eq!(reopened_cursors.get(&usr_id, &room_id)?, Some(seq));
+
+    // 9. Regression: FIFO command worker & stale MarkRead(first_room) across room switch
+    controller
+        .create_room("Second Spatial Room".into(), Some("spatial-org".into()))
+        .await?;
+    let st = drain
+        .wait_state("second room created", |s| {
+            s.snapshot
+                .rooms
+                .iter()
+                .any(|r| r.name == "Second Spatial Room")
+        })
+        .await?;
+    let second_room_id = st
+        .snapshot
+        .rooms
+        .iter()
+        .find(|r| r.name == "Second Spatial Room")
+        .unwrap()
+        .room_id
+        .clone();
+    controller
+        .send_message(second_room_id.clone(), "unread in second".into(), None)
+        .await?;
+
+    // Pipeline select_room(second_room_id) + stale mark_read(first_room_id, 1) concurrently
+    let c1 = Arc::clone(&controller);
+    let c2 = Arc::clone(&controller);
+    let second_clone = second_room_id.clone();
+    let first_clone = room_id.clone();
+    let sel_fut = tokio::spawn(async move { c1.select_room(Some(second_clone)).await });
+    tokio::task::yield_now().await;
+    let mark_fut = tokio::spawn(async move { c2.mark_read(first_clone, 1).await });
+    sel_fut.await??;
+    mark_fut.await??;
+
+    let st = drain
+        .wait_state("second room active with unread preserved", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.room_id == second_room_id && a.messages.len() == 1)
+        })
+        .await?;
+    assert_eq!(
+        st.snapshot.active_room.unwrap().read_seq,
+        0,
+        "stale mark_read for first room must not advance second room cursor"
+    );
+
+    // Exercise on_foreground() lifecycle hook
+    controller.on_foreground();
+    controller.refresh().await?;
+
+    // 10. Saved-token restoration -> Logout -> Revoked token demotion
+    controller.shutdown().await;
+    assert!(tokens_path.is_file(), "shutdown keeps tokens.json");
+
+    let (listener_restored, mut drain_restored) = StateDrain::channel();
+    let restored =
+        AppleHubController::with_reconnect(config.clone(), listener_restored, fast_reconnect())?;
+    drain_restored
+        .wait_state("restored session reconnects on Unison", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+                && s.snapshot.me.as_ref().and_then(|m| m.handle.as_deref()) == Some("vision-mito")
+        })
+        .await?;
+
+    restored.logout().await?;
+    let st = drain_restored
+        .wait_state("loggedOut after logout", |s| {
+            s.auth.status == AppleAuthStatus::LoggedOut
+        })
+        .await?;
+    assert!(st.snapshot.me.is_none());
+    assert!(!tokens_path.exists(), "tokens.json removed on logout");
+    restored.shutdown().await;
+
+    // Write expired token with revoked refresh token -> demotes to LoggedOut without blocking new()
+    FileTokenStore::new(&tokens_path).save(&TokenSet {
+        access_token: user_jwt("alice-visionos-sub"),
+        refresh_token: Some("revoked-refresh".into()),
+        id_token: None,
+        token_type: "Bearer".into(),
+        scope: None,
+        expires_at: Some(1),
+    })?;
+    let (listener_revoked, mut drain_revoked) = StateDrain::channel();
+    let revoked =
+        AppleHubController::with_reconnect(config.clone(), listener_revoked, fast_reconnect())?;
+    drain_revoked
+        .wait_state("revoked saved token demotes to LoggedOut", |s| {
+            s.auth.status == AppleAuthStatus::LoggedOut && s.auth.error.is_some()
+        })
+        .await?;
+    assert!(
+        !tokens_path.exists(),
+        "revoked saved token cleared from disk"
+    );
+    revoked.shutdown().await;
+
+    // 11. Custom-scheme PKCE login mode (`tech.anycreative.hub://callback` + `complete_callback_url`)
+    *idp.subject.lock().unwrap() = "bob-ios-custom-scheme-sub".into();
+    let mut custom_cfg = config;
+    custom_cfg.custom_redirect_uri = Some("tech.anycreative.hub://callback".into());
+    let (listener_custom, mut drain_custom) = StateDrain::channel();
+    let custom = AppleHubController::with_reconnect(custom_cfg, listener_custom, fast_reconnect())?;
+
+    // Mid-exchange CancelLogin test on custom-scheme mode too
+    idp.hold_token_exchange.store(true, Ordering::SeqCst);
+    let entered_custom = idp.token_entered.notified();
+    let custom_auth_url_1 = custom.start_login().await?;
+    let (custom_redir_1, custom_state_1) = register_authorize_params(&idp, &custom_auth_url_1)?;
+    assert_eq!(custom_redir_1, "tech.anycreative.hub://callback");
+    let custom_for_cb = Arc::clone(&custom);
+    let complete_task = tokio::spawn(async move {
+        custom_for_cb
+            .complete_callback_url(format!(
+                "tech.anycreative.hub://callback?code=pkce_apple_code&state={custom_state_1}"
+            ))
+            .await
+    });
+    timeout(WAIT, entered_custom).await?;
+    custom.cancel_login().await;
+    idp.hold_token_exchange.store(false, Ordering::SeqCst);
+    idp.release_token.notify_waiters();
+    assert!(
+        complete_task.await?.is_err(),
+        "canceled custom-scheme exchange must return Err"
+    );
+    assert!(!tokens_path.exists());
+
+    // Complete custom-scheme login cleanly
+    let custom_auth_url_2 = custom.start_login().await?;
+    let (_, custom_state_2) = register_authorize_params(&idp, &custom_auth_url_2)?;
+    custom
+        .complete_callback_url(format!(
+            "tech.anycreative.hub://callback?code=pkce_apple_code&state={custom_state_2}"
+        ))
+        .await?;
+    drain_custom
+        .wait_state("custom-scheme loggedIn & Unison Connected", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+                && s.snapshot.me.is_some()
+        })
+        .await?;
+    custom.logout().await?;
+    custom.shutdown().await;
+
+    idp_task.abort();
+    hub_server.shutdown().await?;
+    let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
+}

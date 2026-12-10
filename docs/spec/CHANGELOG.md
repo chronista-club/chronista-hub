@@ -23,6 +23,7 @@ DB migration は追加しない（既存 `001..016` で表現できる）。
   [guide 03](../guide/03-lobby-core.md)。
 - Quint `formal/quint/lobby.qnt`（現行 + 比較 4 モード）。
 - `apps/lobby-desktop`: SolidJS 2 + `@chronista-club/creo-ui` の再利用可能コンポーネント `<LobbySurface />`（`apps/lobby-desktop/ui`、単一 HTML バンドル）と macOS / Windows ネイティブデスクトップアプリ `chronista-lobby`（`apps/lobby-desktop/native`、`wry` custom protocol WebView + トレイ常駐 + OS 非依存 `LobbyBridgeHost`）。[design 05](../design/05-lobby-desktop.md)、[guide 04](../guide/04-lobby-desktop.md)。
+- `crates/chronista-hub-lobby-ffi` / `apps/lobby-apple`: UniFFI Rust ブリッジ（`AppleHubController`）と iOS（iPhone / iPad Universal）・visionOS（Apple Vision Pro）ネイティブ SwiftUI + `CreoUI` アプリ `Chronista Hub`（Bundle ID `tech.anycreative.hub`、`ASWebAuthenticationSession` + フォアグラウンド loopback / custom scheme PKCE 認証）。[design 06](../design/06-lobby-apple.md)、[guide 05](../guide/05-lobby-apple.md)。
 
 ### Changed（non-breaking）
 

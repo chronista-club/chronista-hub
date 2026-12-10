@@ -1,0 +1,1694 @@
+//! `AppleHubController` — UniFFI-exported actor controller driving PKCE auth and `LobbyEngine`.
+
+use std::collections::{BTreeSet, HashMap};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+
+use chronista_hub_lobby_core::auth::{
+    AccessTokenSource, AuthError, Authenticator, FileTokenStore, LoopbackCallback,
+    MemoryTokenStore, OidcConfig, PkceFlow, TokenSet, TokenStore,
+};
+use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
+use chronista_hub_lobby_core::{
+    Audience, HumanSummary, LobbyConfig, LobbyEngine, LobbyError, LobbyEvent, LobbySnapshot,
+    OrganizationDetail, ReconnectPolicy, RoomDetail, StoreError, Visibility,
+};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::task::AbortHandle;
+
+use crate::config::{
+    AppleHubConfig, ResolvedConfig, UiPrefs, normalize_theme, validate_external_url,
+};
+use crate::types::{
+    AppleAuthStatus, AppleAuthView, AppleFfiError, AppleHostEvent, AppleHostState, AppleHubInfo,
+    AppleHubListener, AppleRoomProgress, AppleSnapshot, AppleVisibility,
+};
+
+const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Per-engine-generation write fence around `FileTokenStore` so an in-flight OIDC token refresh
+/// from a stopped or logged-out engine generation can never recreate `tokens.json` after `logout()`.
+pub(crate) struct RevocableTokenStore {
+    inner: Arc<FileTokenStore>,
+    revoked: AtomicBool,
+}
+
+impl RevocableTokenStore {
+    pub(crate) fn new(inner: Arc<FileTokenStore>) -> Self {
+        Self {
+            inner,
+            revoked: AtomicBool::new(false),
+        }
+    }
+
+    pub(crate) fn revoke(&self) {
+        self.revoked.store(true, Ordering::SeqCst);
+    }
+}
+
+impl TokenStore for RevocableTokenStore {
+    fn load(&self) -> Result<Option<TokenSet>, StoreError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Ok(None);
+        }
+        self.inner.load()
+    }
+
+    fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.inner.save(tokens)
+    }
+
+    fn clear(&self) -> Result<(), StoreError> {
+        if self.revoked.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        self.inner.clear()
+    }
+}
+
+enum ListenerPush {
+    State(Box<AppleHostState>),
+    Event(Box<AppleHostEvent>),
+}
+
+enum EngineCommand {
+    Refresh,
+    OnForeground,
+    ClaimInitialHandle {
+        handle: String,
+    },
+    UpdateDisplayName {
+        display_name: Option<String>,
+    },
+    SetMyPresence {
+        status_text: Option<String>,
+        app: Option<String>,
+        visibility: Visibility,
+        audience_groups: Vec<String>,
+        audience_users: Vec<String>,
+        audience_worlds: Vec<String>,
+    },
+    ClearMyPresence,
+    CreateOrg {
+        handle: String,
+        display_name: Option<String>,
+    },
+    GetOrgDetail {
+        handle: String,
+    },
+    InviteOrgMember {
+        handle: String,
+        user: String,
+        role: String,
+    },
+    AcceptOrgInvite {
+        handle: String,
+    },
+    CancelOrgInvite {
+        handle: String,
+        user: String,
+    },
+    RemoveOrgMember {
+        handle: String,
+        user: String,
+    },
+    CreateRoom {
+        name: String,
+        org: Option<String>,
+    },
+    GetRoomDetail {
+        room_id: String,
+    },
+    InviteRoomMember {
+        room_id: String,
+        user: String,
+    },
+    AcceptRoomInvite {
+        room_id: String,
+    },
+    CancelRoomInvite {
+        room_id: String,
+        user: String,
+    },
+    RemoveRoomMember {
+        room_id: String,
+        user: String,
+    },
+    AddWorld {
+        room_id: String,
+        node_id: String,
+    },
+    RemoveWorld {
+        room_id: String,
+        node_id: String,
+    },
+    SelectRoom {
+        room_id: Option<String>,
+    },
+    MarkRead {
+        room_id: String,
+        seq: u64,
+    },
+    SendMessage {
+        room_id: String,
+        body: String,
+        target: Option<String>,
+    },
+    DeleteMessage {
+        room_id: String,
+        msg_id: String,
+    },
+}
+
+struct QueuedRpc {
+    command: EngineCommand,
+    reply: Option<oneshot::Sender<Result<(), AppleFfiError>>>,
+}
+
+enum ActorMsg {
+    SetTheme {
+        theme: String,
+        reply: oneshot::Sender<Result<String, AppleFfiError>>,
+    },
+    StartLogin {
+        reply: oneshot::Sender<Result<String, AppleFfiError>>,
+    },
+    CompleteCallbackUrl {
+        callback_url: String,
+        reply: oneshot::Sender<Result<(), AppleFfiError>>,
+    },
+    CancelLogin {
+        reply: oneshot::Sender<()>,
+    },
+    Logout {
+        reply: oneshot::Sender<Result<(), AppleFfiError>>,
+    },
+    OnForeground,
+    Rpc {
+        command: EngineCommand,
+        reply: oneshot::Sender<Result<(), AppleFfiError>>,
+    },
+    LoginFinished {
+        attempt_id: u64,
+        oidc: OidcConfig,
+        result: Result<TokenSet, AuthError>,
+    },
+    SnapshotChanged {
+        generation: u64,
+        snapshot: Box<LobbySnapshot>,
+    },
+    EngineEvent {
+        generation: u64,
+        event: LobbyEvent,
+    },
+    AuthCheckFinished {
+        generation: u64,
+        message: String,
+        login_required: bool,
+    },
+    RoomDetailFetched {
+        generation: u64,
+        room_id: String,
+        detail: Option<RoomDetail>,
+    },
+    OrgDetailFetched {
+        generation: u64,
+        handle: String,
+        detail: OrganizationDetail,
+    },
+    Shutdown {
+        reply: oneshot::Sender<()>,
+    },
+}
+
+struct CustomFlowSlot {
+    oidc: OidcConfig,
+    auth: Arc<Authenticator>,
+    flow: PkceFlow,
+}
+
+struct ActiveLogin {
+    attempt_id: u64,
+    authorize_url: String,
+    custom_slot: Option<CustomFlowSlot>,
+    custom_waiter: Option<oneshot::Sender<Result<(), AppleFfiError>>>,
+    cancel_tx: watch::Sender<bool>,
+    aborts: Vec<AbortHandle>,
+}
+
+impl ActiveLogin {
+    fn cancel(mut self) {
+        let _ = self.cancel_tx.send(true);
+        for abort in self.aborts {
+            abort.abort();
+        }
+        if let Some(waiter) = self.custom_waiter.take() {
+            let _ = waiter.send(Err(AppleFfiError::Auth {
+                message: "login canceled".into(),
+            }));
+        }
+    }
+}
+
+struct ActiveEngine {
+    generation: u64,
+    token_gate: Arc<RevocableTokenStore>,
+    authenticator: Arc<Authenticator>,
+    engine: Arc<LobbyEngine>,
+    cmd_tx: Option<mpsc::UnboundedSender<QueuedRpc>>,
+    stop_tx: watch::Sender<bool>,
+    worker: tokio::task::JoinHandle<()>,
+    watchers: Vec<AbortHandle>,
+}
+
+impl ActiveEngine {
+    async fn stop(mut self, clear_presence: bool) {
+        self.token_gate.revoke();
+        for w in self.watchers {
+            w.abort();
+        }
+        self.cmd_tx.take();
+        let _ = self.stop_tx.send(true);
+        let _ = tokio::time::timeout(Duration::from_millis(250), self.worker).await;
+
+        if clear_presence {
+            let _ =
+                tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.clear_my_presence()).await;
+        }
+        let _ = tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.shutdown()).await;
+    }
+}
+
+struct AppleHubActor {
+    config: ResolvedConfig,
+    token_store: Arc<FileTokenStore>,
+    cursors: Arc<FileCursorStore>,
+    shared_state: Arc<RwLock<AppleHostState>>,
+    notify_tx: Option<mpsc::UnboundedSender<ListenerPush>>,
+    notify_worker: Option<tokio::task::JoinHandle<()>>,
+    self_tx: mpsc::UnboundedSender<ActorMsg>,
+    rx: mpsc::UnboundedReceiver<ActorMsg>,
+    state: AppleHostState,
+    login_seq: u64,
+    active_login: Option<ActiveLogin>,
+    engine_gen: u64,
+    active_engine: Option<ActiveEngine>,
+}
+
+impl AppleHubActor {
+    fn restore_saved_session(&mut self) {
+        let has_saved = match self.token_store.load() {
+            Ok(Some(_)) => true,
+            Ok(None) => false,
+            Err(e) => {
+                tracing::warn!(error = %e, "failed to read saved tokens.json");
+                false
+            }
+        };
+        if !has_saved {
+            self.push_state();
+            return;
+        }
+        let redirect =
+            self.config.custom_redirect_uri.clone().unwrap_or_else(|| {
+                format!("http://127.0.0.1:{}/callback", self.config.callback_port)
+            });
+        let oidc = self.config.oidc_config(redirect);
+        self.start_engine_with_oidc(oidc);
+    }
+
+    fn start_engine_with_oidc(&mut self, oidc: OidcConfig) {
+        self.engine_gen = self.engine_gen.saturating_add(1);
+        let generation = self.engine_gen;
+        let token_gate = Arc::new(RevocableTokenStore::new(Arc::clone(&self.token_store)));
+        let authenticator = Arc::new(Authenticator::new(
+            oidc,
+            Arc::clone(&token_gate) as Arc<dyn TokenStore>,
+        ));
+
+        let lobby_cfg = LobbyConfig::new(
+            self.config.unison_endpoint.clone(),
+            Arc::clone(&authenticator) as Arc<dyn AccessTokenSource>,
+        )
+        .with_trust(self.config.trust_anchors.clone())
+        .with_cursors(Arc::clone(&self.cursors) as Arc<dyn CursorStore>)
+        .with_connect_timeout(self.config.connect_timeout)
+        .with_reconnect(self.config.reconnect);
+
+        let engine = Arc::new(LobbyEngine::start(lobby_cfg));
+        let initial_snapshot = engine.snapshot();
+
+        let mut snap_rx = engine.subscribe();
+        let snap_tx = self.self_tx.clone();
+        let snap_task = tokio::spawn(async move {
+            while snap_rx.changed().await.is_ok() {
+                let s = snap_rx.borrow().clone();
+                if snap_tx
+                    .send(ActorMsg::SnapshotChanged {
+                        generation,
+                        snapshot: Box::new(s),
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        });
+
+        let mut ev_rx = engine.events();
+        let ev_tx = self.self_tx.clone();
+        let ev_task = tokio::spawn(async move {
+            loop {
+                match ev_rx.recv().await {
+                    Ok(event) => {
+                        if ev_tx
+                            .send(ActorMsg::EngineEvent { generation, event })
+                            .is_err()
+                        {
+                            break;
+                        }
+                    }
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                }
+            }
+        });
+
+        // Single FIFO command worker per engine generation prevents SelectRoom / MarkRead reordering.
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<QueuedRpc>();
+        let (stop_tx, mut stop_rx) = watch::channel(false);
+        let worker_engine = Arc::clone(&engine);
+        let worker_actor_tx = self.self_tx.clone();
+        let worker = tokio::spawn(async move {
+            let cancel_reply = |reply: Option<oneshot::Sender<Result<(), AppleFfiError>>>| {
+                if let Some(tx) = reply {
+                    let _ = tx.send(Err(AppleFfiError::InvalidState {
+                        message: "session stopped".into(),
+                    }));
+                }
+            };
+
+            while let Some(mut item) = cmd_rx.recv().await {
+                if *stop_rx.borrow() {
+                    cancel_reply(item.reply.take());
+                    continue;
+                }
+                let fut = execute_engine_command(
+                    &worker_engine,
+                    generation,
+                    &worker_actor_tx,
+                    item.command,
+                );
+                tokio::select! {
+                    biased;
+                    _ = stop_rx.changed() => {
+                        cancel_reply(item.reply.take());
+                    }
+                    result = fut => {
+                        if *stop_rx.borrow() {
+                            cancel_reply(item.reply.take());
+                        } else if let Some(tx) = item.reply.take() {
+                            let _ = tx.send(result);
+                        }
+                    }
+                }
+            }
+        });
+
+        self.active_engine = Some(ActiveEngine {
+            generation,
+            token_gate,
+            authenticator,
+            engine,
+            cmd_tx: Some(cmd_tx),
+            stop_tx,
+            worker,
+            watchers: vec![snap_task.abort_handle(), ev_task.abort_handle()],
+        });
+
+        self.state.auth = AppleAuthView {
+            status: AppleAuthStatus::LoggedIn,
+            error: None,
+        };
+        self.apply_snapshot(initial_snapshot);
+        self.push_state();
+    }
+
+    fn apply_snapshot(&mut self, snapshot: LobbySnapshot) {
+        let usr_id = snapshot.me.as_ref().map(|m| m.usr_id.clone());
+        let valid_rooms: BTreeSet<String> =
+            snapshot.rooms.iter().map(|r| r.room_id.clone()).collect();
+        self.state
+            .room_progress
+            .retain(|room_id, _| valid_rooms.contains(room_id));
+
+        if let Some(usr) = &usr_id {
+            for room in &snapshot.rooms {
+                let persisted_read = self
+                    .cursors
+                    .get(usr, &room.room_id)
+                    .ok()
+                    .flatten()
+                    .unwrap_or(0);
+                let entry = self
+                    .state
+                    .room_progress
+                    .entry(room.room_id.clone())
+                    .or_default();
+                entry.read_seq = entry.read_seq.max(persisted_read);
+                entry.last_seq = entry.last_seq.max(entry.read_seq);
+            }
+        }
+
+        if let Some(active) = &snapshot.active_room {
+            self.state.room_progress.insert(
+                active.room_id.clone(),
+                AppleRoomProgress {
+                    last_seq: active.last_seq,
+                    read_seq: active.read_seq,
+                },
+            );
+            if self
+                .state
+                .active_room_detail
+                .as_ref()
+                .is_some_and(|d| d.room.room_id != active.room_id)
+            {
+                self.state.active_room_detail = None;
+            }
+        } else {
+            self.state.active_room_detail = None;
+        }
+
+        self.state.snapshot = snapshot.into();
+    }
+
+    fn sync_shared_state(&self) {
+        *self.shared_state.write().unwrap_or_else(|p| p.into_inner()) = self.state.clone();
+    }
+
+    fn push_state(&self) {
+        self.sync_shared_state();
+        if let Some(tx) = &self.notify_tx {
+            let _ = tx.send(ListenerPush::State(Box::new(self.state.clone())));
+        }
+    }
+
+    fn push_event(&self, event: LobbyEvent) {
+        if let Some(tx) = &self.notify_tx {
+            let _ = tx.send(ListenerPush::Event(Box::new(event.into())));
+        }
+    }
+
+    async fn run(mut self) {
+        while let Some(msg) = self.rx.recv().await {
+            match msg {
+                ActorMsg::SetTheme { theme, reply } => {
+                    let normalized = normalize_theme(&theme).to_string();
+                    self.state.theme = normalized.clone();
+                    let res = UiPrefs {
+                        theme: normalized.clone(),
+                    }
+                    .save(&self.config.ui_prefs_path())
+                    .map(|()| normalized);
+                    self.push_state();
+                    let _ = reply.send(res);
+                }
+                ActorMsg::StartLogin { reply } => {
+                    let res = self.begin_pkce_login().await;
+                    let _ = reply.send(res);
+                }
+                ActorMsg::CompleteCallbackUrl {
+                    callback_url,
+                    reply,
+                } => {
+                    self.handle_complete_callback(callback_url, reply);
+                }
+                ActorMsg::CancelLogin { reply } => {
+                    if let Some(login) = self.active_login.take() {
+                        login.cancel();
+                    }
+                    if self.state.auth.status == AppleAuthStatus::LoggingIn {
+                        self.state.auth = AppleAuthView {
+                            status: AppleAuthStatus::LoggedOut,
+                            error: None,
+                        };
+                        self.push_state();
+                    }
+                    let _ = reply.send(());
+                }
+                ActorMsg::Logout { reply } => {
+                    if let Some(login) = self.active_login.take() {
+                        login.cancel();
+                    }
+                    if let Some(active) = self.active_engine.take() {
+                        active.stop(true).await;
+                    }
+                    let clear_res = self
+                        .token_store
+                        .clear()
+                        .map_err(|e| AppleFfiError::Storage {
+                            message: e.to_string(),
+                        });
+                    self.state.auth = AppleAuthView {
+                        status: AppleAuthStatus::LoggedOut,
+                        error: None,
+                    };
+                    self.state.snapshot = AppleSnapshot::default();
+                    self.state.active_room_detail = None;
+                    self.state.org_details.clear();
+                    self.state.room_progress.clear();
+                    self.push_state();
+                    let _ = reply.send(clear_res);
+                }
+                ActorMsg::OnForeground => {
+                    if let Some(active) = &self.active_engine
+                        && let Some(cmd_tx) = &active.cmd_tx
+                    {
+                        let _ = cmd_tx.send(QueuedRpc {
+                            command: EngineCommand::OnForeground,
+                            reply: None,
+                        });
+                    }
+                }
+                ActorMsg::Rpc { command, reply } => {
+                    let Some(active) = &self.active_engine else {
+                        let _ = reply.send(Err(AppleFfiError::InvalidState {
+                            message: "not logged in".into(),
+                        }));
+                        continue;
+                    };
+                    let Some(cmd_tx) = &active.cmd_tx else {
+                        let _ = reply.send(Err(AppleFfiError::InvalidState {
+                            message: "session stopped".into(),
+                        }));
+                        continue;
+                    };
+                    if let Err(mpsc::error::SendError(mut failed)) = cmd_tx.send(QueuedRpc {
+                        command,
+                        reply: Some(reply),
+                    }) && let Some(tx) = failed.reply.take()
+                    {
+                        let _ = tx.send(Err(AppleFfiError::InvalidState {
+                            message: "session stopped".into(),
+                        }));
+                    }
+                }
+                ActorMsg::LoginFinished {
+                    attempt_id,
+                    oidc,
+                    result,
+                } => {
+                    if self
+                        .active_login
+                        .as_ref()
+                        .is_none_or(|a| a.attempt_id != attempt_id)
+                    {
+                        continue;
+                    }
+                    let mut finished_login = self.active_login.take().unwrap();
+                    let waiter = finished_login.custom_waiter.take();
+                    for abort in finished_login.aborts {
+                        abort.abort();
+                    }
+
+                    match result {
+                        Ok(tokens) => match self.token_store.save(&tokens) {
+                            Ok(()) => {
+                                self.start_engine_with_oidc(oidc);
+                                if let Some(w) = waiter {
+                                    let _ = w.send(Ok(()));
+                                }
+                            }
+                            Err(e) => {
+                                let msg = e.to_string();
+                                self.state.auth = AppleAuthView {
+                                    status: AppleAuthStatus::LoggedOut,
+                                    error: Some(msg.clone()),
+                                };
+                                self.push_state();
+                                if let Some(w) = waiter {
+                                    let _ = w.send(Err(AppleFfiError::Storage { message: msg }));
+                                }
+                            }
+                        },
+                        Err(e) => {
+                            let msg = e.to_string();
+                            self.state.auth = AppleAuthView {
+                                status: AppleAuthStatus::LoggedOut,
+                                error: Some(msg.clone()),
+                            };
+                            self.push_state();
+                            if let Some(w) = waiter {
+                                let _ = w.send(Err(AppleFfiError::Auth { message: msg }));
+                            }
+                        }
+                    }
+                }
+                ActorMsg::SnapshotChanged {
+                    generation,
+                    snapshot,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_some_and(|e| e.generation == generation)
+                    {
+                        self.apply_snapshot(*snapshot);
+                        self.push_state();
+                    }
+                }
+                ActorMsg::EngineEvent { generation, event } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_none_or(|e| e.generation != generation)
+                    {
+                        continue;
+                    }
+                    self.on_engine_event(generation, event);
+                }
+                ActorMsg::AuthCheckFinished {
+                    generation,
+                    message,
+                    login_required,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_none_or(|e| e.generation != generation)
+                    {
+                        continue;
+                    }
+                    if login_required {
+                        if let Some(active) = self.active_engine.take() {
+                            active.stop(false).await;
+                        }
+                        let _ = self.token_store.clear();
+                        self.state.auth = AppleAuthView {
+                            status: AppleAuthStatus::LoggedOut,
+                            error: Some(message),
+                        };
+                        self.state.snapshot = AppleSnapshot::default();
+                        self.state.active_room_detail = None;
+                        self.state.org_details.clear();
+                        self.state.room_progress.clear();
+                        self.push_state();
+                    } else {
+                        self.push_event(LobbyEvent::AuthenticationFailed { message });
+                    }
+                }
+                ActorMsg::RoomDetailFetched {
+                    generation,
+                    room_id,
+                    detail,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_some_and(|e| e.generation == generation)
+                        && self
+                            .state
+                            .snapshot
+                            .active_room
+                            .as_ref()
+                            .is_some_and(|a| a.room_id == room_id)
+                    {
+                        self.state.active_room_detail = detail.map(Into::into);
+                        self.push_state();
+                    }
+                }
+                ActorMsg::OrgDetailFetched {
+                    generation,
+                    handle,
+                    detail,
+                } => {
+                    if self
+                        .active_engine
+                        .as_ref()
+                        .is_some_and(|e| e.generation == generation)
+                    {
+                        self.state.org_details.insert(handle, detail.into());
+                        self.push_state();
+                    }
+                }
+                ActorMsg::Shutdown { reply } => {
+                    if let Some(login) = self.active_login.take() {
+                        login.cancel();
+                    }
+                    if let Some(active) = self.active_engine.take() {
+                        active.stop(false).await;
+                    }
+                    self.notify_tx.take();
+                    if let Some(worker) = self.notify_worker.take() {
+                        let _ = tokio::time::timeout(Duration::from_millis(500), worker).await;
+                    }
+                    let _ = reply.send(());
+                    return;
+                }
+            }
+        }
+    }
+
+    fn on_engine_event(&mut self, generation: u64, event: LobbyEvent) {
+        match &event {
+            LobbyEvent::RoomRevoked { room_id } => {
+                if self
+                    .state
+                    .active_room_detail
+                    .as_ref()
+                    .is_some_and(|d| d.room.room_id == *room_id)
+                {
+                    self.state.active_room_detail = None;
+                }
+                self.state.room_progress.remove(room_id);
+                self.push_state();
+                self.push_event(event);
+            }
+            LobbyEvent::AuthenticationFailed { message } => {
+                let Some(active) = self.active_engine.as_mut() else {
+                    return;
+                };
+                if active.generation != generation {
+                    return;
+                }
+                let authenticator = Arc::clone(&active.authenticator);
+                let timeout_dur = self.config.connect_timeout;
+                let tx = self.self_tx.clone();
+                let msg = message.clone();
+                let check_task = tokio::spawn(async move {
+                    let login_required = matches!(
+                        tokio::time::timeout(timeout_dur, authenticator.valid_tokens()).await,
+                        Ok(Err(AuthError::LoginRequired))
+                    );
+                    let _ = tx.send(ActorMsg::AuthCheckFinished {
+                        generation,
+                        message: msg,
+                        login_required,
+                    });
+                });
+                active.watchers.push(check_task.abort_handle());
+            }
+            LobbyEvent::MessageReceived { room_id, message } => {
+                let entry = self.state.room_progress.entry(room_id.clone()).or_default();
+                entry.last_seq = entry.last_seq.max(message.seq);
+                self.sync_shared_state();
+                self.push_event(event);
+            }
+            _ => {
+                self.push_event(event);
+            }
+        }
+    }
+
+    async fn begin_pkce_login(&mut self) -> Result<String, AppleFfiError> {
+        if self.state.auth.status == AppleAuthStatus::LoggedIn {
+            return Err(AppleFfiError::InvalidState {
+                message: "already logged in".into(),
+            });
+        }
+        if let Some(active) = &self.active_login {
+            // Single-flight: return active authorize_url instead of double-binding callback_port.
+            return Ok(active.authorize_url.clone());
+        }
+
+        if let Some(custom_redirect) = self.config.custom_redirect_uri.clone() {
+            let oidc = self.config.oidc_config(custom_redirect);
+            let temp_store: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::new());
+            let auth = Arc::new(Authenticator::new(oidc.clone(), temp_store));
+            let flow = auth.begin_login();
+            let authorize_url = flow.authorize_url().map_err(|e| AppleFfiError::Auth {
+                message: e.to_string(),
+            })?;
+            validate_external_url(&authorize_url)?;
+
+            self.login_seq = self.login_seq.saturating_add(1);
+            let attempt_id = self.login_seq;
+            let timeout = self.config.login_timeout;
+            let tx = self.self_tx.clone();
+            let oidc_for_timeout = oidc.clone();
+            let (cancel_tx, mut cancel_rx) = watch::channel(false);
+
+            let timeout_task = tokio::spawn(async move {
+                tokio::select! {
+                    _ = cancel_rx.changed() => return,
+                    () = tokio::time::sleep(timeout) => {}
+                }
+                let _ = tx.send(ActorMsg::LoginFinished {
+                    attempt_id,
+                    oidc: oidc_for_timeout,
+                    result: Err(AuthError::Timeout),
+                });
+            });
+
+            self.active_login = Some(ActiveLogin {
+                attempt_id,
+                authorize_url: authorize_url.clone(),
+                custom_slot: Some(CustomFlowSlot { oidc, auth, flow }),
+                custom_waiter: None,
+                cancel_tx,
+                aborts: vec![timeout_task.abort_handle()],
+            });
+            self.state.auth = AppleAuthView {
+                status: AppleAuthStatus::LoggingIn,
+                error: None,
+            };
+            self.push_state();
+            return Ok(authorize_url);
+        }
+
+        let loopback = LoopbackCallback::bind(self.config.callback_port)
+            .await
+            .map_err(|e| {
+                let msg = e.to_string();
+                self.state.auth = AppleAuthView {
+                    status: AppleAuthStatus::LoggedOut,
+                    error: Some(msg.clone()),
+                };
+                self.push_state();
+                AppleFfiError::Auth { message: msg }
+            })?;
+
+        let oidc = self.config.oidc_config(loopback.redirect_uri());
+        let temp_store: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::new());
+        let auth = Authenticator::new(oidc.clone(), temp_store);
+        let flow = auth.begin_login();
+        let authorize_url = flow.authorize_url().map_err(|e| AppleFfiError::Auth {
+            message: e.to_string(),
+        })?;
+        if let Err(err) = validate_external_url(&authorize_url) {
+            drop(loopback);
+            self.state.auth = AppleAuthView {
+                status: AppleAuthStatus::LoggedOut,
+                error: Some(err.to_string()),
+            };
+            self.push_state();
+            return Err(err);
+        }
+
+        self.login_seq = self.login_seq.saturating_add(1);
+        let attempt_id = self.login_seq;
+        let timeout = self.config.login_timeout;
+        let tx = self.self_tx.clone();
+        let (cancel_tx, mut cancel_rx) = watch::channel(false);
+
+        let task = tokio::spawn(async move {
+            let outcome = tokio::select! {
+                _ = cancel_rx.changed() => return,
+                res = async {
+                    let callback_url = loopback.wait(timeout).await?;
+                    auth.complete_login(&flow, &callback_url).await
+                } => res,
+            };
+            let _ = tx.send(ActorMsg::LoginFinished {
+                attempt_id,
+                oidc,
+                result: outcome,
+            });
+        });
+
+        self.active_login = Some(ActiveLogin {
+            attempt_id,
+            authorize_url: authorize_url.clone(),
+            custom_slot: None,
+            custom_waiter: None,
+            cancel_tx,
+            aborts: vec![task.abort_handle()],
+        });
+        self.state.auth = AppleAuthView {
+            status: AppleAuthStatus::LoggingIn,
+            error: None,
+        };
+        self.push_state();
+        Ok(authorize_url)
+    }
+
+    fn handle_complete_callback(
+        &mut self,
+        callback_url: String,
+        reply: oneshot::Sender<Result<(), AppleFfiError>>,
+    ) {
+        let Some(active) = self.active_login.as_mut() else {
+            let _ = reply.send(Err(AppleFfiError::InvalidState {
+                message: "no active login flow".into(),
+            }));
+            return;
+        };
+        let Some(slot) = active.custom_slot.take() else {
+            let _ = reply.send(Err(AppleFfiError::InvalidState {
+                message: "active login uses loopback callback or is already completing".into(),
+            }));
+            return;
+        };
+
+        let attempt_id = active.attempt_id;
+        let mut cancel_rx = active.cancel_tx.subscribe();
+        let tx = self.self_tx.clone();
+        active.custom_waiter = Some(reply);
+
+        let task = tokio::spawn(async move {
+            let outcome = tokio::select! {
+                _ = cancel_rx.changed() => return,
+                res = slot.auth.complete_login(&slot.flow, &callback_url) => res,
+            };
+            let _ = tx.send(ActorMsg::LoginFinished {
+                attempt_id,
+                oidc: slot.oidc,
+                result: outcome,
+            });
+        });
+        active.aborts.push(task.abort_handle());
+    }
+}
+
+async fn refresh_room_detail_in_bg(
+    engine: &Arc<LobbyEngine>,
+    generation: u64,
+    tx: &mpsc::UnboundedSender<ActorMsg>,
+    room_id: &str,
+) {
+    let detail = engine.room_detail(room_id).await.ok();
+    let _ = tx.send(ActorMsg::RoomDetailFetched {
+        generation,
+        room_id: room_id.to_string(),
+        detail,
+    });
+}
+
+fn map_lobby_err(err: LobbyError) -> AppleFfiError {
+    AppleFfiError::Rpc {
+        message: err.to_string(),
+    }
+}
+
+async fn execute_engine_command(
+    engine: &Arc<LobbyEngine>,
+    generation: u64,
+    tx: &mpsc::UnboundedSender<ActorMsg>,
+    cmd: EngineCommand,
+) -> Result<(), AppleFfiError> {
+    match cmd {
+        EngineCommand::Refresh => {
+            engine.refresh().await.map_err(map_lobby_err)?;
+            if let Some(active) = engine.snapshot().active_room {
+                refresh_room_detail_in_bg(engine, generation, tx, &active.room_id).await;
+            }
+            Ok(())
+        }
+        EngineCommand::OnForeground => {
+            let _ = engine.resume().await;
+            let _ = engine.refresh().await;
+            if let Some(active) = engine.snapshot().active_room {
+                refresh_room_detail_in_bg(engine, generation, tx, &active.room_id).await;
+            }
+            Ok(())
+        }
+        EngineCommand::ClaimInitialHandle { handle } => engine
+            .claim_initial_handle(handle.trim().trim_start_matches('@'))
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::UpdateDisplayName { display_name } => engine
+            .update_display_name(display_name.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::SetMyPresence {
+            status_text,
+            app,
+            visibility,
+            audience_groups,
+            audience_users,
+            audience_worlds,
+        } => {
+            let summary = HumanSummary { app, status_text };
+            let audience = match visibility {
+                Visibility::Shared => Some(Audience {
+                    users: audience_users,
+                    worlds: audience_worlds,
+                    groups: audience_groups,
+                }),
+                Visibility::Public | Visibility::Private => None,
+            };
+            engine
+                .set_my_presence(summary, visibility, audience)
+                .await
+                .map_err(map_lobby_err)
+        }
+        EngineCommand::ClearMyPresence => engine.clear_my_presence().await.map_err(map_lobby_err),
+        EngineCommand::CreateOrg {
+            handle,
+            display_name,
+        } => engine
+            .create_organization(
+                handle.trim().trim_start_matches('@'),
+                display_name.as_deref(),
+            )
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::GetOrgDetail { handle } => {
+            let detail = engine.organization(&handle).await.map_err(map_lobby_err)?;
+            let _ = tx.send(ActorMsg::OrgDetailFetched {
+                generation,
+                handle,
+                detail,
+            });
+            Ok(())
+        }
+        EngineCommand::InviteOrgMember { handle, user, role } => {
+            engine
+                .invite_org_member(&handle, &user, &role)
+                .await
+                .map_err(map_lobby_err)?;
+            if let Ok(detail) = engine.organization(&handle).await {
+                let _ = tx.send(ActorMsg::OrgDetailFetched {
+                    generation,
+                    handle,
+                    detail,
+                });
+            }
+            Ok(())
+        }
+        EngineCommand::AcceptOrgInvite { handle } => engine
+            .accept_org_invite(&handle)
+            .await
+            .map_err(map_lobby_err),
+        EngineCommand::CancelOrgInvite { handle, user } => engine
+            .cancel_org_invite(&handle, &user)
+            .await
+            .map_err(map_lobby_err),
+        EngineCommand::RemoveOrgMember { handle, user } => engine
+            .remove_org_member(&handle, &user)
+            .await
+            .map_err(map_lobby_err),
+        EngineCommand::CreateRoom { name, org } => engine
+            .create_room(&name, org.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::GetRoomDetail { room_id } => {
+            let detail = engine.room_detail(&room_id).await.map_err(map_lobby_err)?;
+            let _ = tx.send(ActorMsg::RoomDetailFetched {
+                generation,
+                room_id,
+                detail: Some(detail),
+            });
+            Ok(())
+        }
+        EngineCommand::InviteRoomMember { room_id, user } => {
+            engine
+                .invite_room_member(&room_id, &user)
+                .await
+                .map_err(map_lobby_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        EngineCommand::AcceptRoomInvite { room_id } => engine
+            .accept_room_invite(&room_id)
+            .await
+            .map_err(map_lobby_err),
+        EngineCommand::CancelRoomInvite { room_id, user } => {
+            engine
+                .cancel_room_invite(&room_id, &user)
+                .await
+                .map_err(map_lobby_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        EngineCommand::RemoveRoomMember { room_id, user } => {
+            engine
+                .remove_room_member(&room_id, &user)
+                .await
+                .map_err(map_lobby_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        EngineCommand::AddWorld { room_id, node_id } => {
+            engine
+                .add_world(&room_id, &node_id)
+                .await
+                .map_err(map_lobby_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        EngineCommand::RemoveWorld { room_id, node_id } => {
+            engine
+                .remove_world(&room_id, &node_id)
+                .await
+                .map_err(map_lobby_err)?;
+            refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
+            Ok(())
+        }
+        EngineCommand::SelectRoom { room_id } => {
+            engine
+                .select_room(room_id.as_deref())
+                .await
+                .map_err(map_lobby_err)?;
+            if let Some(id) = room_id {
+                refresh_room_detail_in_bg(engine, generation, tx, &id).await;
+            }
+            Ok(())
+        }
+        EngineCommand::MarkRead { room_id, seq } => {
+            if engine
+                .snapshot()
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.room_id == room_id)
+            {
+                engine
+                    .mark_active_room_read(seq)
+                    .await
+                    .map(|_| ())
+                    .map_err(map_lobby_err)
+            } else {
+                Ok(())
+            }
+        }
+        EngineCommand::SendMessage {
+            room_id,
+            body,
+            target,
+        } => engine
+            .send_message(&room_id, &body, target.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::DeleteMessage { room_id, msg_id } => engine
+            .delete_message(&room_id, &msg_id)
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+    }
+}
+
+/// UniFFI Object managing an internal multi-thread Tokio runtime, PKCE login, and `LobbyEngine`.
+#[derive(uniffi::Object)]
+pub struct AppleHubController {
+    settings_url: String,
+    shared_state: Arc<RwLock<AppleHostState>>,
+    tx: mpsc::UnboundedSender<ActorMsg>,
+    runtime: Mutex<Option<tokio::runtime::Runtime>>,
+}
+
+impl AppleHubController {
+    /// Rust-only constructor allowing custom `ReconnectPolicy` in fast integration tests.
+    pub fn with_reconnect(
+        config: AppleHubConfig,
+        listener: Box<dyn AppleHubListener>,
+        reconnect: ReconnectPolicy,
+    ) -> Result<Arc<Self>, AppleFfiError> {
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let resolved = ResolvedConfig::from_ffi(config, reconnect)?;
+        let settings_url = resolved.settings_url()?;
+
+        std::fs::create_dir_all(&resolved.data_dir).map_err(|e| AppleFfiError::Storage {
+            message: format!("failed to create data_dir: {e}"),
+        })?;
+        let prefs = UiPrefs::load(&resolved.ui_prefs_path());
+        let token_store = Arc::new(FileTokenStore::new(resolved.tokens_path()));
+        let cursors = Arc::new(FileCursorStore::open(resolved.cursors_path()).map_err(|e| {
+            AppleFfiError::Storage {
+                message: format!("failed to open cursors.json: {e}"),
+            }
+        })?);
+
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("chronista-apple-hub")
+            .enable_all()
+            .build()
+            .map_err(|e| AppleFfiError::InvalidState {
+                message: format!("failed to start tokio runtime: {e}"),
+            })?;
+
+        let initial_state = AppleHostState {
+            auth: AppleAuthView {
+                status: AppleAuthStatus::LoggedOut,
+                error: None,
+            },
+            hub: AppleHubInfo {
+                unison_endpoint: resolved.unison_endpoint.clone(),
+                public_web_url: resolved.public_web_url.clone(),
+            },
+            theme: prefs.theme,
+            snapshot: AppleSnapshot::default(),
+            active_room_detail: None,
+            org_details: HashMap::new(),
+            room_progress: HashMap::new(),
+        };
+        let shared_state = Arc::new(RwLock::new(initial_state.clone()));
+
+        let (notify_tx, mut notify_rx) = mpsc::unbounded_channel::<ListenerPush>();
+        let notify_worker = runtime.spawn(async move {
+            while let Some(item) = notify_rx.recv().await {
+                match item {
+                    ListenerPush::State(state) => listener.on_state(*state),
+                    ListenerPush::Event(event) => listener.on_event(*event),
+                }
+            }
+        });
+
+        let (self_tx, rx) = mpsc::unbounded_channel();
+        let tx = self_tx.clone();
+        let shared_for_actor = Arc::clone(&shared_state);
+
+        runtime.spawn(async move {
+            let mut actor = AppleHubActor {
+                config: resolved,
+                token_store,
+                cursors,
+                shared_state: shared_for_actor,
+                notify_tx: Some(notify_tx),
+                notify_worker: Some(notify_worker),
+                self_tx,
+                rx,
+                state: initial_state,
+                login_seq: 0,
+                active_login: None,
+                engine_gen: 0,
+                active_engine: None,
+            };
+            actor.restore_saved_session();
+            actor.run().await;
+        });
+
+        Ok(Arc::new(Self {
+            settings_url,
+            shared_state,
+            tx,
+            runtime: Mutex::new(Some(runtime)),
+        }))
+    }
+
+    async fn send_rpc(&self, command: EngineCommand) -> Result<(), AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::Rpc { command, reply })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
+    }
+}
+
+#[uniffi::export]
+impl AppleHubController {
+    #[uniffi::constructor]
+    pub fn new(
+        config: AppleHubConfig,
+        listener: Box<dyn AppleHubListener>,
+    ) -> Result<Arc<Self>, AppleFfiError> {
+        Self::with_reconnect(config, listener, ReconnectPolicy::default())
+    }
+
+    /// Returns the latest cached `AppleHostState` synchronously without blocking on I/O.
+    pub fn state(&self) -> AppleHostState {
+        self.shared_state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+
+    /// Returns the validated `/settings` web URL (`https://` or loopback `http://`).
+    pub fn settings_url(&self) -> String {
+        self.settings_url.clone()
+    }
+
+    /// Notifies the controller that the iOS / visionOS scene transitioned to `.active`.
+    pub fn on_foreground(&self) {
+        let _ = self.tx.send(ActorMsg::OnForeground);
+    }
+
+    pub async fn set_theme(&self, theme: String) -> Result<String, AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::SetTheme { theme, reply })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
+    }
+
+    /// Starts PKCE login (binding `LoopbackCallback` on `127.0.0.1:<callback_port>` unless
+    /// `custom_redirect_uri` is configured) and returns the validated `authorize_url` to open in
+    /// `ASWebAuthenticationSession`.
+    pub async fn start_login(&self) -> Result<String, AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::StartLogin { reply })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
+    }
+
+    /// Completes a custom-scheme PKCE login (`tech.anycreative.hub://callback?code=...&state=...`).
+    pub async fn complete_callback_url(&self, callback_url: String) -> Result<(), AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::CompleteCallbackUrl {
+                callback_url,
+                reply,
+            })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
+    }
+
+    /// Cancels an active PKCE login attempt and immediately releases any bound loopback port.
+    pub async fn cancel_login(&self) {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(ActorMsg::CancelLogin { reply }).is_ok() {
+            let _ = rx.await;
+        }
+    }
+
+    /// Clears presence, stops `LobbyEngine`, revokes token refresh writes, and removes `tokens.json`.
+    pub async fn logout(&self) -> Result<(), AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::Logout { reply })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
+    }
+
+    pub async fn refresh(&self) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::Refresh).await
+    }
+
+    pub async fn claim_initial_handle(&self, handle: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::ClaimInitialHandle { handle })
+            .await
+    }
+
+    pub async fn update_display_name(
+        &self,
+        display_name: Option<String>,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::UpdateDisplayName { display_name })
+            .await
+    }
+
+    pub async fn set_my_presence(
+        &self,
+        status_text: Option<String>,
+        app: Option<String>,
+        visibility: AppleVisibility,
+        audience_groups: Vec<String>,
+        audience_users: Vec<String>,
+        audience_worlds: Vec<String>,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::SetMyPresence {
+            status_text,
+            app,
+            visibility: visibility.into(),
+            audience_groups,
+            audience_users,
+            audience_worlds,
+        })
+        .await
+    }
+
+    pub async fn clear_my_presence(&self) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::ClearMyPresence).await
+    }
+
+    pub async fn create_org(
+        &self,
+        handle: String,
+        display_name: Option<String>,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::CreateOrg {
+            handle,
+            display_name,
+        })
+        .await
+    }
+
+    pub async fn get_org_detail(&self, handle: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::GetOrgDetail { handle }).await
+    }
+
+    pub async fn invite_org_member(
+        &self,
+        handle: String,
+        user: String,
+        role: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::InviteOrgMember { handle, user, role })
+            .await
+    }
+
+    pub async fn accept_org_invite(&self, handle: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::AcceptOrgInvite { handle })
+            .await
+    }
+
+    pub async fn cancel_org_invite(
+        &self,
+        handle: String,
+        user: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::CancelOrgInvite { handle, user })
+            .await
+    }
+
+    pub async fn remove_org_member(
+        &self,
+        handle: String,
+        user: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::RemoveOrgMember { handle, user })
+            .await
+    }
+
+    pub async fn create_room(
+        &self,
+        name: String,
+        org: Option<String>,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::CreateRoom { name, org }).await
+    }
+
+    pub async fn get_room_detail(&self, room_id: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::GetRoomDetail { room_id })
+            .await
+    }
+
+    pub async fn invite_room_member(
+        &self,
+        room_id: String,
+        user: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::InviteRoomMember { room_id, user })
+            .await
+    }
+
+    pub async fn accept_room_invite(&self, room_id: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::AcceptRoomInvite { room_id })
+            .await
+    }
+
+    pub async fn cancel_room_invite(
+        &self,
+        room_id: String,
+        user: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::CancelRoomInvite { room_id, user })
+            .await
+    }
+
+    pub async fn remove_room_member(
+        &self,
+        room_id: String,
+        user: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::RemoveRoomMember { room_id, user })
+            .await
+    }
+
+    pub async fn add_world(&self, room_id: String, node_id: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::AddWorld { room_id, node_id })
+            .await
+    }
+
+    pub async fn remove_world(
+        &self,
+        room_id: String,
+        node_id: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::RemoveWorld { room_id, node_id })
+            .await
+    }
+
+    pub async fn select_room(&self, room_id: Option<String>) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::SelectRoom { room_id }).await
+    }
+
+    pub async fn mark_read(&self, room_id: String, seq: u64) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::MarkRead { room_id, seq })
+            .await
+    }
+
+    pub async fn send_message(
+        &self,
+        room_id: String,
+        body: String,
+        target: Option<String>,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::SendMessage {
+            room_id,
+            body,
+            target,
+        })
+        .await
+    }
+
+    pub async fn delete_message(
+        &self,
+        room_id: String,
+        msg_id: String,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::DeleteMessage { room_id, msg_id })
+            .await
+    }
+
+    /// Stops `LobbyEngine` while preserving saved tokens and cursors on disk.
+    pub async fn shutdown(&self) {
+        let (reply, rx) = oneshot::channel();
+        if self.tx.send(ActorMsg::Shutdown { reply }).is_ok() {
+            let _ = rx.await;
+        }
+    }
+}
+
+impl Drop for AppleHubController {
+    fn drop(&mut self) {
+        let (reply, _rx) = oneshot::channel();
+        let _ = self.tx.send(ActorMsg::Shutdown { reply });
+        if let Some(rt) = self
+            .runtime
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .take()
+        {
+            if tokio::runtime::Handle::try_current().is_ok() {
+                std::thread::spawn(move || {
+                    rt.shutdown_timeout(Duration::from_millis(250));
+                });
+            } else {
+                rt.shutdown_timeout(Duration::from_millis(250));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{Json, Router, routing::post};
+    use serde_json::json;
+
+    #[tokio::test]
+    async fn revocable_token_store_blocks_in_flight_refresh_from_recreating_tokens_after_logout() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                let release = Arc::clone(&release_route);
+                async move {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    Json(json!({
+                        "access_token": "fresh-after-logout",
+                        "refresh_token": "rt-fresh",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-apple-revocable-token-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let tokens_path = dir.join("tokens.json");
+        let file_store = Arc::new(FileTokenStore::new(&tokens_path));
+        file_store
+            .save(&TokenSet {
+                access_token: "stale".into(),
+                refresh_token: Some("rt-1".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+        assert!(tokens_path.is_file());
+
+        let gate = Arc::new(RevocableTokenStore::new(Arc::clone(&file_store)));
+        let mut oidc = OidcConfig::new("client", "http://127.0.0.1:32800/callback");
+        oidc.issuer = issuer;
+        let auth = Arc::new(Authenticator::new(
+            oidc,
+            Arc::clone(&gate) as Arc<dyn TokenStore>,
+        ));
+
+        let entered_wait = entered.notified();
+        let refresh_task = tokio::spawn({
+            let auth = Arc::clone(&auth);
+            async move { auth.valid_tokens().await }
+        });
+        entered_wait.await;
+
+        gate.revoke();
+        file_store.clear().unwrap();
+        assert!(!tokens_path.exists());
+
+        release.notify_waiters();
+        let _ = refresh_task.await.unwrap();
+        assert!(
+            !tokens_path.exists(),
+            "revoked token gate must prevent in-flight refresh from recreating tokens.json"
+        );
+        assert_eq!(file_store.load().unwrap(), None);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

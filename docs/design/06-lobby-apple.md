@@ -1,0 +1,47 @@
+# 06. Apple ロビー（`apps/lobby-apple` / `crates/chronista-hub-lobby-ffi`）
+
+> **Status**: Active
+> **Related**: [spec 03](../spec/03-unison-lobby.md)、[design 04](./04-unison-lobby-core.md)、[design 05](./05-lobby-desktop.md)、[guide 05](../guide/05-lobby-apple.md)
+> **対象**: `crates/chronista-hub-lobby-ffi`、`apps/lobby-apple`（アプリ名 `Chronista Hub`、Bundle ID `tech.anycreative.hub`）
+
+## 構成
+
+iOS（iPhone / iPad Universal）および visionOS（Apple Vision Pro）向けのネイティブロビーアプリを 2 層で構成する。
+
+1. **`crates/chronista-hub-lobby-ffi`**（Rust UniFFI proc-macro クレート）:
+   `chronista-hub-lobby-core`（`Authenticator` + `LobbyEngine` + `FileTokenStore` + `FileCursorStore`）を内包し、専用のマルチスレッド Tokio ランタイム上で駆動する。Swift 側へは `AppleHubController` オブジェクト、値型レコード・列挙型（`AppleHostState` / `AppleHostEvent` 等）、およびコールバックインターフェース `AppleHubListener` を公開する。
+2. **`apps/lobby-apple`**（Swift 6 + SwiftUI + `CreoUI`）:
+   XcodeGen（`apps/lobby-apple/project.yml`）をプロジェクト定義の正本とし、単一ソースツリー `ChronistaHub/` から `ChronistaHubIOS`（iOS 17.0+、iPhone / iPad）と `ChronistaHubVision`（visionOS 2.0+、ウインドウ既定 `1040×720` + `.glassBackgroundEffect()`）の 2 ターゲットを生成する。`.xcodeproj`・UniFFI 生成コード・生成アプリアイコンはリポジトリにコミットせず、`scripts/build-apple-app.sh` が決定的に生成する。
+
+```mermaid
+flowchart LR
+    UI["SwiftUI + CreoUI (iOS / visionOS)"] -- "async UniFFI calls" --> FFI["AppleHubController (chronista-hub-lobby-ffi)"]
+    FFI -- "AppleHubListener -> AsyncStream -> @MainActor" --> UI
+    FFI -- "ASWebAuthenticationSession + LoopbackCallback" --> Auth["Authenticator + FileTokenStore (0600)"]
+    FFI -- "Unison QUIC 1 本" --> Engine["LobbyEngine + FileCursorStore"]
+```
+
+## Rust FFI ブリッジ（`AppleHubController`）
+
+- **独立 Tokio ランタイムと Swift Concurrency の分離**: `AppleHubController` は内部に専用の `tokio::runtime::Runtime` を保持し、公開 `async fn` は actor チャネルへの送信と `oneshot::Receiver` の待機だけを行う。Swift の協調スレッドプール上で Tokio I/O やタイマーを直接実行しないため、executor 間の結合問題を生じない。`Drop` 時は既存の Tokio コンテキスト内から呼ばれた場合でも別 OS スレッドへ逃がして `shutdown_timeout` を実行し、ランタイム破棄パニックを防ぐ。
+- **`ASWebAuthenticationSession` とフォアグラウンド Loopback PKCE 認証**:
+  - 既定動作では `start_login()` がアプリプロセス内の `127.0.0.1:32800`（設定で変更可、テスト時は `0`）に `LoopbackCallback` を bind し、Creo ID に登録済みの `http://127.0.0.1:32800/callback` を `redirect_uri` とする認可 URL を返す。
+  - Swift 側の `HubStore` は `ASWebAuthenticationSession`（`prefersEphemeralWebBrowserSession = false`）をモーダル表示して Safari の既存セッション・Passkey・Sign in with Apple を共有する。認可完了後にシート内ブラウザが `http://127.0.0.1:32800/callback` へリダイレクトすると、同一プロセス内で待機中の `LoopbackCallback` が即座に認可コードを受け取ってトークン交換と `LobbyEngine` 起動を完了する。`HubStore` は `auth.status == .loggedIn` への遷移を検知した瞬間に `ASWebAuthenticationSession.cancel()` を呼んでシートを自動的に閉じる。利用者がシートのキャンセルボタンを押した場合は `cancel_login()` を呼んで待受ポートを即時解放する。
+  - 将来のカスタム URL スキーム登録にも備え、`custom_redirect_uri`（例: `tech.anycreative.hub://callback`）と `complete_callback_url(url)`、`Info.plist` の `CFBundleURLSchemes`、SwiftUI `.onOpenURL` による完了経路も併せて備える。
+- **デスクトップブリッジと同等の安全不変条件**:
+  - **世代別トークン書き込みフェンス（`RevocableTokenStore`）**: `logout()` 実行時に当該エンジン世代の `RevocableTokenStore` を即座に失効させてから `tokens.json` を削除するため、進行中の OIDC トークン更新レスポンスが遅延到着しても `tokens.json` が再生成されることはない。
+  - **単発・キャンセル安全なログイン**: ログインタスク内では一時的な `MemoryTokenStore` を使い、actor ループ上で `active_login` の `attempt_id` 一致を確認した後にのみ `FileTokenStore`（Unix permission `0600`）へ永続化する。トークン交換の通信途中に `cancel_login()` が呼ばれた場合もディスクにトークンを残さない。
+  - **エンジン世代別 FIFO ワーカーと `room_id` 付き既読更新**: Unison RPC は単一の FIFO キューで直列実行し、`mark_read(room_id, seq)` は実行時点のアクティブ Room が一致する場合のみカーソルを進める。Room 切替直後に旧 Room の遅延 `mark_read` が届いても新 Room の未読カーソルを誤って進めない。
+  - **非ブロッキング起動復元と失効時の自動降格**: 起動時に保存済み `tokens.json` があればネットワーク応答を待たずに `LobbyEngine` を起動し、UI の初期描画を止めない。リフレッシュトークン失効時はバックグラウンド再検査（タイムアウト付き）を経て `tokens.json` を消去し、`LoggedOut` に戻す。
+  - **フォアグラウンド復帰（`on_foreground`）**: iOS / visionOS の `scenePhase` が `.active` に戻った際、バックオフ待機からの即時再接続（`LobbyEngine::resume`）と一覧再同期（`LobbyEngine::refresh`）を非ブロッキングで要求する。
+
+## セキュリティ境界
+
+- **外部 URL 検証（`validate_external_url` / `check_apple_external_url`）**: `ASWebAuthenticationSession` や外部ブラウザ（`/settings`）に渡す URL は必ず `reqwest::Url` で検証し、制御文字を拒否した上で `https://<host>` または loopback（`http://127.0.0.1` / `http://localhost` / `http://[::1]`）のみを許可する。
+- **TLS 検証省略の loopback 限定（fail-closed）**: `insecure_local_tls` が `true` のとき、接続先 `unison_endpoint` が `127.0.0.1` / `localhost` / `[::1]` でなければ初期化自体を `InvalidConfig` エラーで拒否する。
+
+## UI・テーマ・空間表示
+
+- **`CreoUI` 8 テーマ対応**: ローカル Swift Package `CreoUI`（`apps/lobby-apple/scripts/prepare-apple-deps.sh` が `.deps/creo-ui-swift` へリンク）の `CreoTheme` 全 8 プリセット（既定 `oldschool-dark`、ほか `oldschool-light` / `mint-dark` / `mint-light` / `sora-dark` / `sora-light` / `contrast-dark` / `contrast-light`）を `@Environment(\.creoTheme)` でルート注入し、`ui-prefs.json` に永続化する。
+- **アダプティブレイアウト**: Apple Vision Pro および iPad（regular width）では左カラム（ステータス・People / Worlds / Fields・Organizations & Rooms）と右カラム（Room チャット）の 2 カラム分割とし、iPhone（compact width）では一覧と Room チャットを単一カラムで切り替える。visionOS ではウインドウに `.glassBackgroundEffect()` を適用し、視線とピンチ操作に適したタップ領域を確保する。
+- **Reduce Motion 対応**: `PresenceDotView` は `@Environment(\.accessibilityReduceMotion)` を参照し、`grace`（猶予中）を通常時は緩やかな明滅、視差効果を減らす設定時はアニメーションなしの中空リングで表現する。
