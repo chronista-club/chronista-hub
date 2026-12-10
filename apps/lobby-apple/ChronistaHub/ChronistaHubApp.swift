@@ -21,9 +21,6 @@ struct ChronistaHubApp: App {
             RootView(store: store)
                 .creoTheme(store.currentCreoTheme)
                 .preferredColorScheme(store.currentThemeOption.colorScheme)
-                .onOpenURL { url in
-                    store.handleOpenURL(url)
-                }
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         store.onForeground()

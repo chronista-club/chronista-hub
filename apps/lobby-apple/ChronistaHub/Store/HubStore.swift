@@ -96,7 +96,8 @@ private final class SystemWebAuthSessionAdapter: WebAuthSessionControlling {
     }
 }
 
-private final class WeakWebAuthSessionBox: @unchecked Sendable {
+@MainActor
+private final class WeakWebAuthSessionBox {
     weak var session: (any WebAuthSessionControlling)?
 }
 
@@ -657,12 +658,11 @@ public final class HubStore: ObservableObject {
                         if let callbackURL {
                             if usesCustom,
                                let expected = self.configuredCustomRedirectURL,
-                               Self.matchesCustomRedirectEndpoint(callbackURL, expected: expected) {
-                                if let session = weakBox.session,
-                                   self.activeWebAuth?.session === session,
-                                   self.activeWebAuth?.attemptId == attemptId {
-                                    self.activeWebAuth = nil
-                                }
+                               Self.matchesCustomRedirectEndpoint(callbackURL, expected: expected),
+                               let session = weakBox.session,
+                               self.activeWebAuth?.session === session,
+                               self.activeWebAuth?.attemptId == attemptId {
+                                self.activeWebAuth = nil
                                 await self.completeCustomCallback(callbackURL)
                             }
                         } else if let session = weakBox.session,
@@ -715,20 +715,6 @@ public final class HubStore: ObservableObject {
         pendingCancelTask = Task {
             await prevCancel?.value
             await controller.cancelLogin()
-        }
-    }
-
-    public func handleOpenURL(_ url: URL) {
-        guard let expected = configuredCustomRedirectURL else { return }
-        let expectsCustom = (activeWebAuth?.usesCustomRedirect == true)
-            || hostState.auth.status == .loggingIn
-        guard expectsCustom,
-              Self.matchesCustomRedirectEndpoint(url, expected: expected) else {
-            return
-        }
-        dismissWebAuthSession()
-        Task {
-            await completeCustomCallback(url)
         }
     }
 

@@ -290,19 +290,11 @@ final class HubStoreTests: XCTestCase {
             "stale State(LoggedOut) with older attemptId must never dismiss active newer webAuthSession"
         )
 
-        // Restore live Attempt 2 .loggingIn view and verify unexpected custom-scheme handleOpenURL
-        // during default loopback login is ignored cleanly without canceling activeSession or setting an error
+        // Restore live Attempt 2 .loggingIn view
         var liveLoggingIn = delayedOldState
         liveLoggingIn.auth = AppleAuthView(status: .loggingIn, attemptId: attempt2Id, error: nil)
         store.applyHostState(liveLoggingIn)
         store.notice = nil
-        store.handleOpenURL(try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?code=x&state=y")))
-        try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertFalse(
-            activeSession.isCanceled,
-            "handleOpenURL must be ignored during loopback login without canceling loopback webAuthSession"
-        )
-        XCTAssertNil(store.notice, "ignored custom-scheme URL in loopback mode must not surface spurious error")
 
         // Verify Attempt 2's Rust LoopbackCallback listener is genuinely bound and accepting HTTP callbacks
         let comps = try XCTUnwrap(URLComponents(url: activeSession.url, resolvingAgainstBaseURL: false))
@@ -327,13 +319,17 @@ final class HubStoreTests: XCTestCase {
         await store.shutdown()
     }
 
-    func testCustomRedirectModeIgnoresStrayNonMatchingOpenURLWithoutDismissingSheet() async throws {
+    func testCustomRedirectWebAuthCompletionValidatesEndpointAndIsAtMostOnce() async throws {
         @MainActor
         final class MockWebAuthSession: WebAuthSessionControlling {
             let url: URL
+            let completion: @Sendable (URL?, (any Error)?) -> Void
             private(set) var isCanceled = false
 
-            init(url: URL) { self.url = url }
+            init(url: URL, completion: @escaping @Sendable (URL?, (any Error)?) -> Void) {
+                self.url = url
+                self.completion = completion
+            }
             func start() -> Bool { true }
             func cancel() { isCanceled = true }
         }
@@ -345,8 +341,8 @@ final class HubStoreTests: XCTestCase {
         cfg.customRedirectUri = "tech.anycreative.hub://callback"
 
         var createdSession: MockWebAuthSession?
-        let store = try HubStore(config: cfg) { url, _, _ in
-            let mock = MockWebAuthSession(url: url)
+        let store = try HubStore(config: cfg) { url, _, completion in
+            let mock = MockWebAuthSession(url: url, completion: completion)
             createdSession = mock
             return mock
         }
@@ -364,27 +360,29 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.hostState.auth.status, .loggingIn)
         XCTAssertFalse(session.isCanceled)
 
-        // Stray deep link with non-matching host/path must NOT dismiss the active custom-redirect sheet
-        store.handleOpenURL(try XCTUnwrap(URL(string: "tech.anycreative.hub://other?code=x&state=y")))
+        // Non-matching callback endpoint must be ignored without clearing active session or surfacing error
+        session.completion(try XCTUnwrap(URL(string: "tech.anycreative.hub://other?code=x&state=y")), nil)
         try await Task.sleep(nanoseconds: 50_000_000)
-        XCTAssertFalse(
-            session.isCanceled,
-            "stray non-matching custom-scheme URL must not dismiss active webAuthSession"
-        )
         XCTAssertEqual(store.hostState.auth.status, .loggingIn)
         XCTAssertNil(store.notice)
 
-        // Matching endpoint (`tech.anycreative.hub://callback?error=access_denied`) dismisses sheet & finishes attempt
-        store.handleOpenURL(try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?error=access_denied")))
+        // Matching callback URL completes attempt once; a duplicate invocation is ignored cleanly without error notice
+        let validDenyURL = try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?error=access_denied"))
+        session.completion(validDenyURL, nil)
+        session.completion(validDenyURL, nil)
         let finishDeadline = Date().addingTimeInterval(3.0)
         while Date() < finishDeadline {
-            if store.hostState.auth.status == .loggedOut && session.isCanceled {
+            if store.hostState.auth.status == .loggedOut {
                 break
             }
             try await Task.sleep(nanoseconds: 25_000_000)
         }
-        XCTAssertTrue(session.isCanceled)
         XCTAssertEqual(store.hostState.auth.status, .loggedOut)
+        XCTAssertEqual(
+            store.notice?.text,
+            "authorization denied: access_denied",
+            "first callback surfaces clean OAuth denial once; duplicate callback is ignored without 'no active login flow'"
+        )
 
         await store.shutdown()
     }
