@@ -252,6 +252,8 @@ impl Storage {
                 UPDATE type::record('user', $org) SET membership_revision = (membership_revision ?? 0) + 1;
                 LET $role = (SELECT VALUE role FROM org_membership WHERE org_user = $org AND member_user = $actor)[0] ?? '';
                 IF $role NOT IN ['owner','admin','member'] { THROW 'rooms:forbidden' };
+                -- 団体名義で表に出す（公開・@handle#slug）のは団体の owner/admin だけ
+                IF ($public = true OR $slug != NULL) AND $role NOT IN ['owner','admin'] { THROW 'rooms:forbidden' };
             };
             CREATE type::record('room', $id) CONTENT {
                 room_id: $id, name: $name, org_user: IF $org = NULL { NONE } ELSE { $org }, created_by: $actor,
@@ -280,6 +282,7 @@ impl Storage {
         self.room_transaction(&format!("BEGIN TRANSACTION; {ROOM_CONTEXT}
             IF NOT ($manager) {{ THROW 'rooms:forbidden' }};
             IF ($room.kind ?? 'standard') = 'direct' AND ($public = true OR $slug != NULL) {{ THROW 'rooms:bad_request' }};
+            IF $room.org_user != NONE AND ($public = true OR $slug != NULL) AND $org_role NOT IN ['owner', 'admin'] {{ THROW 'rooms:forbidden' }};
             LET $owner = $room.org_user ?? $room.created_by;
             UPDATE type::record('room', $scope) SET
                 name = IF $name = NULL {{ name }} ELSE {{ $name }},
@@ -297,6 +300,7 @@ impl Storage {
         self.room_transaction(&format!("BEGIN TRANSACTION; {ROOM_CONTEXT}
             IF ($room.is_public ?? false) != true OR ($room.kind ?? 'standard') != 'standard' {{ THROW 'rooms:not_found' }};
             IF array::len((SELECT VALUE usr_id FROM user WHERE usr_id = $actor AND account_type = 'user')) = 0 {{ THROW 'rooms:forbidden' }};
+            IF array::len((SELECT VALUE member_user FROM room_ban WHERE room_id = $scope AND member_user = $actor)) > 0 {{ THROW 'rooms:forbidden' }};
             IF NOT ($active) {{
                 CREATE room_member CONTENT {{ room_id: $scope, member_user: $actor, role: 'member' }};
             }};
@@ -436,8 +440,16 @@ impl Storage {
                 "",
             ),
         };
+        // 管理者に除名された人を呼び戻せるのは管理者だけ（承認で ban が外れる）。
+        let ban_guard = match scope {
+            MembershipScope::Org(_) => "",
+            MembershipScope::Room(_) => {
+                "IF array::len((SELECT VALUE member_user FROM room_ban WHERE room_id = $scope AND member_user = $target)) > 0 AND NOT ($manager) { THROW 'rooms:forbidden' };"
+            }
+        };
         self.room_transaction(&format!("BEGIN TRANSACTION; {}
             IF NOT ({permission}) {{ THROW 'rooms:forbidden' }};
+            {ban_guard}
             IF array::len((SELECT VALUE usr_id FROM user WHERE usr_id = $target AND account_type = 'user')) = 0 {{ THROW 'rooms:bad_request' }};
             IF array::len((SELECT VALUE role FROM {members} WHERE {key} = $scope AND member_user = $target)) > 0 {extra_member} {{ THROW 'rooms:conflict' }};
             CREATE {invites} CONTENT {{ {key}: $scope, invitee_user: $target, inviter_user: $actor {role_field} }};
@@ -451,11 +463,18 @@ impl Storage {
         } else {
             "'member'"
         };
+        let unban = match scope {
+            MembershipScope::Org(_) => "",
+            MembershipScope::Room(_) => {
+                "DELETE room_ban WHERE room_id = $scope AND member_user = $actor;"
+            }
+        };
         self.room_transaction(&format!("BEGIN TRANSACTION; {}
             LET $invite = (SELECT * FROM {invites} WHERE {key} = $scope AND invitee_user = $actor)[0];
             IF $invite = NONE {{ THROW 'rooms:not_found' }};
             CREATE {members} CONTENT {{ {key}: $scope, member_user: $actor, role: {role} }};
             DELETE {invites} WHERE {key} = $scope AND invitee_user = $actor;
+            {unban}
             COMMIT TRANSACTION;", scope.context()), json!({"scope":scope.id(),"actor":actor})).await
     }
 
@@ -500,9 +519,21 @@ impl Storage {
                     IF array::len((SELECT VALUE member_user FROM room_member WHERE room_id = $scope)) > 1 { THROW 'rooms:conflict' };
                     DELETE room_invite WHERE room_id = $scope;
                     DELETE room_world WHERE room_id = $scope;
+                    DELETE room_ban WHERE room_id = $scope;
                     DELETE room_message WHERE room_id = $scope;
                     DELETE type::record('room', $scope);
                 };",
+        };
+        // 管理者による除名は記録し、公開 Room への自由参加・1 対 1 窓口の再開で戻れないようにする（本人の退出は記録しない）。
+        let ban = match scope {
+            MembershipScope::Org(_) => "",
+            MembershipScope::Room(_) => {
+                "IF $actor != $target AND array::len((SELECT VALUE id FROM type::record('room', $scope))) > 0 {
+                    IF array::len((SELECT VALUE member_user FROM room_ban WHERE room_id = $scope AND member_user = $target)) = 0 {
+                        CREATE room_ban CONTENT { room_id: $scope, member_user: $target, banned_by: $actor };
+                    };
+                };"
+            }
         };
         self.room_transaction(&format!("BEGIN TRANSACTION; {}
             IF $actor != $target AND NOT ($manager) {{ THROW 'rooms:forbidden' }};
@@ -511,6 +542,7 @@ impl Storage {
             LET $owners = array::len((SELECT VALUE member_user FROM {members} WHERE {key} = $scope AND role = 'owner'));
             {owner_guard}
             DELETE {members} WHERE {key} = $scope AND member_user = $target;
+            {ban}
             COMMIT TRANSACTION;", scope.context()), json!({"scope":scope.id(),"actor":actor,"target":target})).await
     }
 

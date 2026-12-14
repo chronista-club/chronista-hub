@@ -361,6 +361,8 @@ impl Storage {
                 CREATE room_member CONTENT { room_id: $id, member_user: $actor, role: 'member' };
             } ELSE {
                 UPDATE type::record('room', $existing) SET membership_revision = (membership_revision ?? 0) + 1;
+                -- 相手側に外された人は、扉が開いていても窓口を開き直せない
+                IF array::len((SELECT VALUE member_user FROM room_ban WHERE room_id = $existing AND member_user = $actor)) > 0 { THROW 'rooms:forbidden' };
                 IF array::len((SELECT VALUE role FROM room_member WHERE room_id = $existing AND member_user = $actor)) = 0 {
                     CREATE room_member CONTENT { room_id: $existing, member_user: $actor, role: 'member' };
                 };

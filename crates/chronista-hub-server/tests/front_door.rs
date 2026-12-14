@@ -1032,3 +1032,167 @@ async fn concurrent_front_door_updates_keep_both_changes() {
         );
     }
 }
+
+#[tokio::test]
+async fn removed_people_stay_out_and_only_org_managers_publish() {
+    let hub = live("fd_bans").await;
+    hub.person("alice", "alice").await;
+    hub.person("bob", "bob").await;
+    hub.person("carol", "carol").await;
+    let alice = hub.client(Some("alice")).await;
+    let arooms = alice.open_channel("rooms").await.unwrap();
+    let bob = hub.client(Some("bob")).await;
+    let brooms = bob.open_channel("rooms").await.unwrap();
+
+    // 公開 Room: 管理者に外された人は自由参加で戻れない。本人の退出なら戻れる。招待 → 承認で解除
+    let room = ok(
+        &arooms,
+        "CreateRoom",
+        json!({"name":"Open","slug":"open","is_public":true}),
+    )
+    .await;
+    let rid = room["roomId"].as_str().unwrap().to_string();
+    ok(&brooms, "JoinPublicRoom", json!({"room_id":rid})).await;
+    ok(
+        &brooms,
+        "RemoveRoomMember",
+        json!({"room_id":rid,"user":"me"}),
+    )
+    .await;
+    ok(&brooms, "JoinPublicRoom", json!({"room_id":rid})).await;
+    ok(
+        &arooms,
+        "RemoveRoomMember",
+        json!({"room_id":rid,"user":"@bob"}),
+    )
+    .await;
+    assert!(
+        err(&brooms, "JoinPublicRoom", json!({"room_id":rid}))
+            .await
+            .contains("forbidden"),
+        "a removed member cannot self-join back"
+    );
+    assert!(
+        err(
+            &brooms,
+            "SendMessage",
+            json!({"room_id":rid,"body":"back?"})
+        )
+        .await
+        .contains("forbidden")
+    );
+    let crooms = hub
+        .client(Some("carol"))
+        .await
+        .open_channel("rooms")
+        .await
+        .unwrap();
+    ok(&crooms, "JoinPublicRoom", json!({"room_id":rid})).await;
+    assert!(
+        err(
+            &crooms,
+            "InviteRoomMember",
+            json!({"room_id":rid,"user":"@bob"})
+        )
+        .await
+        .contains("forbidden"),
+        "only managers can call a removed member back"
+    );
+    ok(
+        &arooms,
+        "InviteRoomMember",
+        json!({"room_id":rid,"user":"@bob"}),
+    )
+    .await;
+    ok(&brooms, "AcceptRoomInvite", json!({"room_id":rid})).await;
+    ok(
+        &brooms,
+        "SendMessage",
+        json!({"room_id":rid,"body":"ただいま"}),
+    )
+    .await;
+    ok(
+        &brooms,
+        "RemoveRoomMember",
+        json!({"room_id":rid,"user":"me"}),
+    )
+    .await;
+    ok(&brooms, "JoinPublicRoom", json!({"room_id":rid})).await;
+
+    // 1 対 1 窓口: 相手に外された人は扉が開いていても開き直せない
+    let bfd = bob.open_channel("frontdoor").await.unwrap();
+    let window = ok(&bfd, "OpenDirectContact", json!({"handle":"alice"})).await;
+    let wid = window["roomId"].as_str().unwrap();
+    ok(
+        &arooms,
+        "RemoveRoomMember",
+        json!({"room_id":wid,"user":"@bob"}),
+    )
+    .await;
+    assert!(
+        err(&bfd, "OpenDirectContact", json!({"handle":"alice"}))
+            .await
+            .contains("forbidden")
+    );
+    assert!(
+        err(&brooms, "ListMessages", json!({"room_id":wid}))
+            .await
+            .contains("forbidden")
+    );
+
+    // 団体名義の公開・slug は団体の owner/admin だけ
+    ok(&arooms, "CreateOrg", json!({"handle":"alice-co"})).await;
+    ok(
+        &arooms,
+        "InviteOrgMember",
+        json!({"handle":"alice-co","user":"@carol"}),
+    )
+    .await;
+    ok(&crooms, "AcceptOrgInvite", json!({"handle":"alice-co"})).await;
+    for payload in [
+        json!({"name":"Front","org":"alice-co","is_public":true}),
+        json!({"name":"Front","org":"alice-co","slug":"front"}),
+    ] {
+        assert!(
+            err(&crooms, "CreateRoom", payload)
+                .await
+                .contains("forbidden"),
+            "plain org members cannot speak for the org"
+        );
+    }
+    let inner = ok(
+        &crooms,
+        "CreateRoom",
+        json!({"name":"Inner","org":"alice-co"}),
+    )
+    .await;
+    let iid = inner["roomId"].as_str().unwrap();
+    assert!(
+        err(
+            &crooms,
+            "UpdateRoom",
+            json!({"room_id":iid,"is_public":true})
+        )
+        .await
+        .contains("forbidden"),
+        "room ownership alone does not publish an org room"
+    );
+    ok(
+        &crooms,
+        "UpdateRoom",
+        json!({"room_id":iid,"name":"Inner circle"}),
+    )
+    .await;
+    ok(
+        &arooms,
+        "UpdateRoom",
+        json!({"room_id":iid,"is_public":true,"slug":"inner"}),
+    )
+    .await;
+    ok(
+        &arooms,
+        "CreateRoom",
+        json!({"name":"Hall","org":"alice-co","slug":"hall","is_public":true}),
+    )
+    .await;
+}

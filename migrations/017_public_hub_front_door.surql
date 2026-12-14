@@ -105,6 +105,15 @@ DEFINE INDEX OVERWRITE room_public ON room FIELDS is_public;
 UPDATE room SET kind = 'standard' WHERE kind = NONE;
 UPDATE room SET is_public = false WHERE is_public = NONE;
 
+-- 管理者による除名の記録。公開 Room への招待なし参加と 1 対 1 窓口の再開を拒む。
+-- 本人の退出は記録しない。管理者の招待 → 本人の承認で外れる
+DEFINE TABLE OVERWRITE room_ban TYPE NORMAL SCHEMAFULL;
+DEFINE FIELD OVERWRITE room_id ON room_ban TYPE string;
+DEFINE FIELD OVERWRITE member_user ON room_ban TYPE string;
+DEFINE FIELD OVERWRITE banned_by ON room_ban TYPE string;
+DEFINE FIELD OVERWRITE created_at ON room_ban TYPE datetime DEFAULT time::now();
+DEFINE INDEX OVERWRITE room_ban_pair ON room_ban FIELDS room_id, member_user UNIQUE;
+
 -- @anycreative#center (公開)。団体がある環境だけ。メンバーは団体の membership 経由
 IF array::len((SELECT VALUE usr_id FROM user WHERE usr_id = 'usr_vspVZdfCBo2YG3DN' AND account_type = 'organization')) > 0
    AND array::len((SELECT VALUE room_id FROM room WHERE slug_key = 'usr_vspVZdfCBo2YG3DN#center')) = 0

@@ -90,3 +90,12 @@ Human カードの owner は個人なので、団体の玄関に出るのは団�
 各 seed は存在確認の IF で囲む。`@chronista-club` は「予約名の行がある、または行が無い」かつ
 「本物の人・団体が使っていない・取り置き中でない・固定 usr_id の行が無い」ときだけ、予約行を消して作る
 （消してから作るので `user_handle_idx` と衝突しない）。
+
+## 除名の記録と団体名義の公開（自動セキュリティレビュー指摘への対応）
+
+- `remove_member`（Room scope）は `actor != target`（管理者による除名）のとき `room_ban` を作る。
+  `join_public_room` と `open_direct_contact` の既存窓口の分岐は ban を見て `forbidden`。招待は ban 中の相手なら
+  `$manager` を要求し、`accept_invite` が ban を消す。Room 削除時は ban も消す。`direct` Room は招待できないので、
+  外された窓口は戻らない（新しい窓口も同じ `direct_key` なので開けない）。
+- `create_room` / `update_room` は、団体 Room で `is_public = true` か slug を指定するとき `$org_role IN ['owner','admin']`
+  を要求する。団体の一般 member が団体の看板（`@org#slug`、公開 stream）を名乗れないようにする。
