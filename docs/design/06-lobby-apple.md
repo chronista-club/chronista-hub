@@ -11,7 +11,7 @@ iOS（iPhone / iPad Universal）および visionOS（Apple Vision Pro）向け�
 1. **`crates/chronista-hub-lobby-ffi`**（Rust UniFFI proc-macro クレート）:
    `chronista-hub-lobby-core`（`Authenticator` + `LobbyEngine` + `FileTokenStore` + `FileCursorStore`）を内包し、専用のマルチスレッド Tokio ランタイム上で駆動する。Swift 側へは `AppleHubController` オブジェクト、値型レコード・列挙型（`AppleHostState` / `AppleHostEvent` 等）、およびコールバックインターフェース `AppleHubListener` を公開する。
 2. **`apps/lobby-apple`**（Swift 6 + SwiftUI + `CreoUI`）:
-   XcodeGen（`apps/lobby-apple/project.yml`）をプロジェクト定義の正本とし、単一ソースツリー `ChronistaHub/` から `ChronistaHubIOS`（iOS 17.0+、iPhone / iPad）と `ChronistaHubVision`（visionOS 2.0+、ウインドウ既定 `1040×720` + `.glassBackgroundEffect()`）の 2 ターゲットを生成する。`.xcodeproj`・UniFFI 生成コード・生成アプリアイコンはリポジトリにコミットせず、`scripts/build-apple-app.sh` が決定的に生成する。
+   XcodeGen（`apps/lobby-apple/project.yml`）をプロジェクト定義の正本とし、単一ソースツリー `ChronistaHub/` から `ChronistaHubIOS`（iOS 17.0+、iPhone / iPad）と `ChronistaHubVision`（visionOS 2.0+、ウインドウ既定 `1040×720` + `.glassBackgroundEffect()`）の 2 ターゲットを生成する。iOS 用の `Assets.xcassets`（`AppIcon.appiconset`、ルート `.vp.kdl` の Repo アイコンとしても参照）はリポジトリで管理し、`.xcodeproj`・UniFFI 生成コード・visionOS 用 `AssetsVision.xcassets` はコミットせず `scripts/build-apple-app.sh` が決定的に生成する。
 
 ```mermaid
 flowchart LR
