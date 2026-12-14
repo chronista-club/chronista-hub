@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.10.0" {
+protocol "chronista-hub" version="0.11.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -158,15 +158,67 @@ protocol "chronista-hub" version="0.10.0" {
                 field "removed" type="json" required=#true
             }
         }
-        request "CreateRoom" description="Same contract as POST /v1/rooms: name 1..100 characters after trim; org (handle) requires active org membership. Caller becomes room owner." {
+        request "CreateRoom" description="Same contract as POST /v1/rooms: name 1..100 characters after trim; org (handle) requires active org membership. Caller becomes room owner. slug (^[a-z0-9][a-z0-9-]{0,62}$) is unique per owner (org, else creator) and addresses the room as @handle#slug. is_public (default false) makes it readable by anyone, guests included; posting stays member-only." {
             field "name" type="string" required=#true
             field "org" type="string"
+            field "slug" type="string"
+            field "is_public" type="json"
             returns "Room" {
                 field "roomId" type="string" required=#true
                 field "name" type="string" required=#true
                 field "orgUser" type="json"
                 field "createdBy" type="string" required=#true
                 field "createdAt" type="string" required=#true
+                field "slug" type="json"
+                field "isPublic" type="json" required=#true
+                field "kind" type="string" required=#true
+            }
+        }
+        request "UpdateRoom" description="Room owner or org owner/admin. name / slug (null removes) / is_public. Turning is_public off immediately revokes SubscribeRoom streams of guests and non-members. A direct room can never be public nor take a slug." {
+            field "room_id" type="string" required=#true
+            field "name" type="string"
+            field "slug" type="json"
+            field "is_public" type="json"
+            returns "Room" {
+                field "roomId" type="string" required=#true
+                field "name" type="string" required=#true
+                field "orgUser" type="json"
+                field "createdBy" type="string" required=#true
+                field "createdAt" type="string" required=#true
+                field "slug" type="json"
+                field "isPublic" type="json" required=#true
+                field "kind" type="string" required=#true
+            }
+        }
+        request "ResolveRoom" description="Guest-safe. room_id, or handle + slug (@handle#slug). Public standard rooms resolve for anyone; other rooms only for callers who can read them, otherwise 'not found'." {
+            field "room_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            returns "ResolvedRoom" {
+                field "roomId" type="string" required=#true
+                field "name" type="string" required=#true
+                field "orgUser" type="json"
+                field "createdBy" type="string" required=#true
+                field "createdAt" type="string" required=#true
+                field "slug" type="json"
+                field "isPublic" type="json" required=#true
+                field "kind" type="string" required=#true
+                field "ownerHandle" type="json"
+            }
+        }
+        request "JoinPublicRoom" description="Authenticated user joins a public standard room without an invitation (idempotent, role member) and can post right after. room_id, or handle + slug. Private or direct rooms are 'not found'." {
+            field "room_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            returns "Room" {
+                field "roomId" type="string" required=#true
+                field "name" type="string" required=#true
+                field "orgUser" type="json"
+                field "createdBy" type="string" required=#true
+                field "createdAt" type="string" required=#true
+                field "slug" type="json"
+                field "isPublic" type="json" required=#true
+                field "kind" type="string" required=#true
             }
         }
         request "GetRoom" description="Direct or org active member, or a World verified on this connection and enrolled in the room." {
@@ -241,7 +293,7 @@ protocol "chronista-hub" version="0.10.0" {
                 field "deletedAt" type="json"
             }
         }
-        request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100." {
+        request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100. Guest-safe for public standard rooms." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             field "limit" type="json"
@@ -268,7 +320,7 @@ protocol "chronista-hub" version="0.10.0" {
                 field "deletedAt" type="json"
             }
         }
-        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or World verification." {
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or World verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             returns "RoomSnapshot" {
@@ -276,6 +328,76 @@ protocol "chronista-hub" version="0.10.0" {
                 field "roomId" type="string" required=#true
                 field "lastSeq" type="json" required=#true
                 field "messages" type="json" required=#true
+            }
+        }
+    }
+
+    channel "frontdoor" from="client" lifetime="persistent" {
+        request "GetFrontDoor" description="Guest-safe front door of hub.chronista.club/@handle (person or organization; reserved names are 'not found', old handles follow the rename). Sections whose toggle is off are absent: presence (showPresence, cards owned by the handle visible to the caller), activity (showActivity, newest first, activity_limit 1..50 default 20, activity_cursor = previous nextCursor), publicRooms (showPublicRooms). isFollowing is null for guests." {
+            field "handle" type="string" required=#true
+            field "activity_limit" type="json"
+            field "activity_cursor" type="string"
+            returns "FrontDoor" {
+                field "usrId" type="string" required=#true
+                field "handle" type="string" required=#true
+                field "displayName" type="json"
+                field "canonicalPath" type="string" required=#true
+                field "accountType" type="string" required=#true
+                field "bio" type="json"
+                field "pinnedLinks" type="json" required=#true
+                field "toggles" type="json" required=#true
+                field "followerCount" type="json" required=#true
+                field "isFollowing" type="json"
+                field "presence" type="json"
+                field "activity" type="json"
+                field "publicRooms" type="json"
+            }
+        }
+        request "UpdateFrontDoor" description="The person themself or an organization owner/admin. Partial: absent keys stay. bio (string up to 500, null clears), pinned_links (up to 10 of { label 1..60, url https }), allow_follow / show_public_rooms / allow_direct_contact (default true), show_presence / show_activity (default false). Returns the FrontDoor." {
+            field "handle" type="string" required=#true
+            field "bio" type="json"
+            field "pinned_links" type="json"
+            field "allow_follow" type="json"
+            field "show_public_rooms" type="json"
+            field "allow_direct_contact" type="json"
+            field "show_presence" type="json"
+            field "show_activity" type="json"
+            returns "FrontDoor" {
+                field "usrId" type="string" required=#true
+                field "handle" type="string" required=#true
+                field "toggles" type="json" required=#true
+            }
+        }
+        request "Follow" description="Follow a person or organization (idempotent). New follows need the target's allow_follow; following yourself is invalid." {
+            field "handle" type="string" required=#true
+            returns "FollowState" {
+                field "following" type="json" required=#true
+                field "followerCount" type="json" required=#true
+            }
+        }
+        request "Unfollow" description="Always allowed, idempotent." {
+            field "handle" type="string" required=#true
+            returns "FollowState" {
+                field "following" type="json" required=#true
+                field "followerCount" type="json" required=#true
+            }
+        }
+        request "ListFollowing" description="Who the caller follows, newest first: public profile + followedAt." {
+            returns "Following" {
+                field "following" type="json" required=#true
+            }
+        }
+        request "OpenDirectContact" description="Get or create the 1:1 contact room (kind direct, never public) between the caller and handle. Needs the target's allow_direct_contact for new and re-opened windows. Person: the two of them; organization: the caller plus the org's active members. No invites or Worlds can be added. Use rooms.SendMessage / SubscribeRoom with the returned room." {
+            field "handle" type="string" required=#true
+            returns "Room" {
+                field "roomId" type="string" required=#true
+                field "name" type="string" required=#true
+                field "orgUser" type="json"
+                field "createdBy" type="string" required=#true
+                field "createdAt" type="string" required=#true
+                field "slug" type="json"
+                field "isPublic" type="json" required=#true
+                field "kind" type="string" required=#true
             }
         }
     }

@@ -63,6 +63,65 @@ pub struct Room {
     pub org_user: Option<String>,
     pub created_by: String,
     pub created_at: String,
+    /// `@handle#slug` (protocol 0.11.0). Absent on older servers.
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// Two-way switch: public rooms are readable by anyone (including guests); posting stays member-only.
+    #[serde(default)]
+    pub is_public: bool,
+    /// `standard` or `direct` (a 1:1 contact window that can never be public).
+    #[serde(default = "standard_kind")]
+    pub kind: String,
+}
+
+fn standard_kind() -> String {
+    "standard".into()
+}
+
+/// A room resolved by `ResolveRoom`, with the handle it lives under.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResolvedRoom {
+    #[serde(flatten)]
+    pub room: Room,
+    pub owner_handle: Option<String>,
+}
+
+/// Points at a room by id or by `@handle#slug`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RoomRef {
+    Id(String),
+    Slug { handle: String, slug: String },
+}
+
+impl RoomRef {
+    pub fn slug(handle: impl Into<String>, slug: impl Into<String>) -> Self {
+        Self::Slug {
+            handle: handle.into(),
+            slug: slug.into(),
+        }
+    }
+    fn payload(&self) -> Value {
+        match self {
+            Self::Id(id) => json!({ "room_id": id }),
+            Self::Slug { handle, slug } => json!({ "handle": handle, "slug": slug }),
+        }
+    }
+}
+
+/// Optional `CreateRoom` fields.
+#[derive(Debug, Clone, Default)]
+pub struct NewRoomOptions {
+    pub slug: Option<String>,
+    pub is_public: bool,
+}
+
+/// `UpdateRoom` patch. `slug: Some(None)` removes the slug.
+#[derive(Debug, Clone, Default)]
+pub struct RoomUpdate {
+    pub name: Option<String>,
+    pub slug: Option<Option<String>>,
+    pub is_public: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -526,6 +585,40 @@ impl UnisonRoomsSession {
     pub async fn create_room(&self, name: &str, org: Option<&str>) -> Result<Room, SdkError> {
         self.request("CreateRoom", json!({"name":name,"org":org}))
             .await
+    }
+    pub async fn create_room_with(
+        &self,
+        name: &str,
+        org: Option<&str>,
+        options: &NewRoomOptions,
+    ) -> Result<Room, SdkError> {
+        self.request(
+            "CreateRoom",
+            json!({"name":name,"org":org,"slug":options.slug,"is_public":options.is_public}),
+        )
+        .await
+    }
+    /// Room owner or org owner/admin. Turning `is_public` off revokes guest / non-member streams.
+    pub async fn update_room(&self, room: &str, update: &RoomUpdate) -> Result<Room, SdkError> {
+        let mut payload = json!({ "room_id": room });
+        if let Some(name) = &update.name {
+            payload["name"] = json!(name);
+        }
+        if let Some(slug) = &update.slug {
+            payload["slug"] = json!(slug);
+        }
+        if let Some(public) = update.is_public {
+            payload["is_public"] = json!(public);
+        }
+        self.request("UpdateRoom", payload).await
+    }
+    /// Join a public room without an invitation (idempotent); you can post right after.
+    pub async fn join_public_room(&self, room: &RoomRef) -> Result<Room, SdkError> {
+        self.request("JoinPublicRoom", room.payload()).await
+    }
+    /// Guest-safe: public rooms resolve for anyone, others only for those who can read them.
+    pub async fn resolve_room(&self, room: &RoomRef) -> Result<ResolvedRoom, SdkError> {
+        self.request("ResolveRoom", room.payload()).await
     }
     pub async fn room(&self, room: &str) -> Result<RoomDetail, SdkError> {
         self.request("GetRoom", json!({"room_id":room})).await

@@ -5,6 +5,7 @@ pub mod config;
 pub mod consumer;
 pub mod db;
 pub mod event_log;
+pub mod front_door;
 pub mod mailbox;
 pub mod model;
 pub mod presence;

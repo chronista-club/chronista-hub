@@ -2,9 +2,11 @@
 // mem_1ChrGL9eBVKgCicPsq64Lx — Unison 0.10.0 の account チャネルと rooms 管理 RPC。
 
 mod account;
+mod front_door;
 mod rooms;
 mod sse;
 pub use account::*;
+pub use front_door::*;
 pub use rooms::*;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};

@@ -36,6 +36,47 @@ pub struct Room {
     pub org_user: Option<String>,
     pub created_by: String,
     pub created_at: String,
+    /// `@handle#slug` の slug。名義（`org_user`、無ければ `created_by`）ごとに一意。
+    #[serde(default)]
+    pub slug: Option<String>,
+    /// 二択: true なら未ログインを含む全員が読める。投稿は従来どおりメンバーだけ。
+    #[serde(default)]
+    pub is_public: bool,
+    /// `standard` | `direct`（1 対 1 窓口。公開できない）。
+    #[serde(default = "standard_kind")]
+    pub kind: String,
+}
+
+fn standard_kind() -> String {
+    "standard".into()
+}
+
+/// `CreateRoom` の任意項目。
+#[derive(Debug, Clone, Default)]
+pub struct RoomOptions {
+    pub slug: Option<String>,
+    pub is_public: bool,
+}
+
+/// `UpdateRoom` の差分。`slug: Some(None)` は slug を外す。
+#[derive(Debug, Clone, Default)]
+pub struct RoomPatch {
+    pub name: Option<String>,
+    pub slug: Option<Option<String>>,
+    pub is_public: Option<bool>,
+}
+
+fn room_slug(input: &str) -> Result<String, RoomFault> {
+    crate::model::canonical_room_slug(input).ok_or(RoomFault::BadRequest)
+}
+
+fn room_name(input: &str) -> Result<&str, RoomFault> {
+    let name = input.trim();
+    if (1..=100).contains(&name.chars().count()) {
+        Ok(name)
+    } else {
+        Err(RoomFault::BadRequest)
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -88,7 +129,22 @@ LET $active = $actor_role IN ['owner', 'member'] OR $org_role IN ['owner', 'admi
 LET $enroller = $actor_role = 'owner' OR $org_role IN ['owner', 'admin', 'member'];
 ";
 
-const ROOM_FIELDS: &str = "room_id, name, org_user, created_by, <string> created_at AS created_at";
+/// 未ログインの公開 Room 読取用。`ROOM_CONTEXT` と同じ変数を作るが、行の `membership_revision` は進めない
+/// （匿名の読取が Room・団体の行に書き込み競合を起こさないように）。非公開化の失効は
+/// `bump_memberships` 後の再認可で担保される。
+pub(super) const ROOM_CONTEXT_READ: &str = "
+LET $room = (SELECT * FROM ONLY type::record('room', $scope));
+IF $room = NONE { THROW 'rooms:not_found' };
+LET $actor_role = (SELECT VALUE role FROM room_member WHERE room_id = $scope AND member_user = $actor)[0] ?? '';
+LET $org_role = (SELECT VALUE role FROM org_membership WHERE org_user = $room.org_user AND member_user = $actor)[0] ?? '';
+LET $manager = $actor_role = 'owner' OR $org_role IN ['owner', 'admin'];
+LET $active = $actor_role IN ['owner', 'member'] OR $org_role IN ['owner', 'admin', 'member'];
+LET $enroller = $actor_role = 'owner' OR $org_role IN ['owner', 'admin', 'member'];
+";
+
+pub(super) const ROOM_FIELDS: &str =
+    "room_id, name, org_user, created_by, <string> created_at AS created_at,
+ slug, is_public ?? false AS is_public, kind ?? 'standard' AS kind";
 
 impl Storage {
     pub(crate) async fn room_query<T: DeserializeOwned>(
@@ -107,7 +163,7 @@ impl Storage {
         Ok(serde_json::from_value(Value::Array(rows))?)
     }
 
-    async fn room_transaction(&self, sql: &str, binds: Value) -> anyhow::Result<()> {
+    pub(super) async fn room_transaction(&self, sql: &str, binds: Value) -> anyhow::Result<()> {
         retry_on_conflict("room_transaction", || async {
             let mut response = self.db().conn().query(sql).bind(binds.clone()).await?;
             let errors = response.take_errors();
@@ -183,11 +239,13 @@ impl Storage {
         actor: &str,
         name: &str,
         org: Option<&str>,
+        options: RoomOptions,
     ) -> anyhow::Result<Room> {
-        let name = name.trim();
-        if !(1..=100).contains(&name.chars().count()) {
-            return Err(RoomFault::BadRequest.into());
-        }
+        let name = room_name(name)?;
+        let slug = options.slug.as_deref().map(room_slug).transpose()?;
+        let slug_key = slug
+            .as_ref()
+            .map(|s| format!("{}#{s}", org.unwrap_or(actor)));
         let id = new_usr_id().replacen("usr_", "rm_", 1);
         self.room_transaction("BEGIN TRANSACTION;
             IF $org != NULL {
@@ -196,13 +254,84 @@ impl Storage {
                 IF $role NOT IN ['owner','admin','member'] { THROW 'rooms:forbidden' };
             };
             CREATE type::record('room', $id) CONTENT {
-                room_id: $id, name: $name, org_user: IF $org = NULL { NONE } ELSE { $org }, created_by: $actor
+                room_id: $id, name: $name, org_user: IF $org = NULL { NONE } ELSE { $org }, created_by: $actor,
+                kind: 'standard', is_public: $public,
+                slug: IF $slug = NULL { NONE } ELSE { $slug }, slug_key: IF $slug_key = NULL { NONE } ELSE { $slug_key }
             };
             CREATE room_member CONTENT { room_id: $id, member_user: $actor, role: 'owner' };
-            COMMIT TRANSACTION;", json!({"actor":actor,"name":name,"org":org,"id":id})).await?;
+            COMMIT TRANSACTION;", json!({"actor":actor,"name":name,"org":org,"id":id,"public":options.is_public,"slug":slug,"slug_key":slug_key})).await?;
         self.get_room(&id)
             .await?
             .ok_or_else(|| anyhow::anyhow!("created room missing"))
+    }
+
+    /// Room owner または Org owner/admin が name・slug・公開フラグを変える。`direct` は公開も slug も持てない。
+    pub async fn update_room(
+        &self,
+        actor: &str,
+        room: &str,
+        patch: RoomPatch,
+    ) -> anyhow::Result<Room> {
+        let name = patch.name.as_deref().map(room_name).transpose()?;
+        let slug = match &patch.slug {
+            Some(Some(s)) => Some(room_slug(s)?),
+            _ => None,
+        };
+        self.room_transaction(&format!("BEGIN TRANSACTION; {ROOM_CONTEXT}
+            IF NOT ($manager) {{ THROW 'rooms:forbidden' }};
+            IF ($room.kind ?? 'standard') = 'direct' AND ($public = true OR $slug != NULL) {{ THROW 'rooms:bad_request' }};
+            LET $owner = $room.org_user ?? $room.created_by;
+            UPDATE type::record('room', $scope) SET
+                name = IF $name = NULL {{ name }} ELSE {{ $name }},
+                is_public = IF $public = NULL {{ is_public ?? false }} ELSE {{ $public }},
+                slug = IF $set_slug {{ IF $slug = NULL {{ NONE }} ELSE {{ $slug }} }} ELSE {{ slug }},
+                slug_key = IF $set_slug {{ IF $slug = NULL {{ NONE }} ELSE {{ $owner + '#' + $slug }} }} ELSE {{ slug_key }};
+            COMMIT TRANSACTION;"), json!({"scope":room,"actor":actor,"name":name,"public":patch.is_public,"set_slug":patch.slug.is_some(),"slug":slug})).await?;
+        self.get_room(room)
+            .await?
+            .ok_or_else(|| RoomFault::NotFound.into())
+    }
+
+    /// 公開 standard Room に招待なしで参加する（冪等）。非公開・`direct` は存在を明かさず not found。
+    pub async fn join_public_room(&self, actor: &str, room: &str) -> anyhow::Result<Room> {
+        self.room_transaction(&format!("BEGIN TRANSACTION; {ROOM_CONTEXT}
+            IF ($room.is_public ?? false) != true OR ($room.kind ?? 'standard') != 'standard' {{ THROW 'rooms:not_found' }};
+            IF array::len((SELECT VALUE usr_id FROM user WHERE usr_id = $actor AND account_type = 'user')) = 0 {{ THROW 'rooms:forbidden' }};
+            IF NOT ($active) {{
+                CREATE room_member CONTENT {{ room_id: $scope, member_user: $actor, role: 'member' }};
+            }};
+            DELETE room_invite WHERE room_id = $scope AND invitee_user = $actor;
+            COMMIT TRANSACTION;"), json!({"scope":room,"actor":actor})).await?;
+        self.get_room(room)
+            .await?
+            .ok_or_else(|| RoomFault::NotFound.into())
+    }
+
+    /// `@handle#slug` の Room（公開かどうかは呼び出し側で判定する）。
+    pub async fn room_by_slug(&self, owner: &str, slug: &str) -> anyhow::Result<Option<Room>> {
+        let Some(slug) = crate::model::canonical_room_slug(slug) else {
+            return Ok(None);
+        };
+        let rooms: Vec<Room> = self
+            .room_query(
+                &format!("SELECT {ROOM_FIELDS} FROM room WHERE slug_key = $key LIMIT 1"),
+                json!({"key": format!("{owner}#{slug}")}),
+            )
+            .await?;
+        Ok(rooms.into_iter().next())
+    }
+
+    /// 名義（人 or 団体）の公開 standard Room。
+    pub async fn public_rooms_of(&self, owner: &str) -> anyhow::Result<Vec<Room>> {
+        self.room_query(
+            &format!(
+                "SELECT {ROOM_FIELDS} FROM room WHERE is_public = true AND kind = 'standard'
+                 AND (org_user = $owner OR (org_user = NONE AND created_by = $owner))
+                 ORDER BY created_at, room_id"
+            ),
+            json!({"owner":owner}),
+        )
+        .await
     }
 
     pub async fn get_room(&self, room: &str) -> anyhow::Result<Option<Room>> {
@@ -302,7 +431,7 @@ impl Storage {
         let (permission, extra_member, role_field) = match scope {
             MembershipScope::Org(_) => ("$manager", "", ", role: $role"),
             MembershipScope::Room(_) => (
-                "$active",
+                "$active AND ($room.kind ?? 'standard') != 'direct'",
                 "OR array::len((SELECT VALUE role FROM org_membership WHERE org_user = $room.org_user AND member_user = $target AND role IN ['owner','admin','member'])) > 0",
                 "",
             ),
@@ -394,7 +523,7 @@ impl Storage {
         enroll: bool,
     ) -> anyhow::Result<()> {
         let operation = if enroll {
-            "IF NOT ($enroller) OR NOT ($owns) { THROW 'rooms:forbidden' };
+            "IF NOT ($enroller) OR NOT ($owns) OR ($room.kind ?? 'standard') = 'direct' { THROW 'rooms:forbidden' };
              CREATE room_world CONTENT { room_id: $scope, node_id: $node, added_by: $actor };"
         } else {
             "IF NOT ($manager) AND NOT ($owns) { THROW 'rooms:forbidden' };
