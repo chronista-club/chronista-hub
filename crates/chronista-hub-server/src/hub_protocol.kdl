@@ -158,7 +158,7 @@ protocol "chronista-hub" version="0.11.0" {
                 field "removed" type="json" required=#true
             }
         }
-        request "CreateRoom" description="Same contract as POST /v1/rooms: name 1..100 characters after trim; org (handle) requires active org membership. Caller becomes room owner. slug (^[a-z0-9][a-z0-9-]{0,62}$) is unique per owner (org, else creator) and addresses the room as @handle#slug. is_public (default false) makes it readable by anyone, guests included; posting stays member-only." {
+        request "CreateRoom" description="Same contract as POST /v1/rooms: name 1..100 characters after trim; org (handle) requires active org membership. Caller becomes room owner. slug (^[a-z0-9][a-z0-9-]{0,62}$) is unique per owner (org, else creator) and addresses the room as @handle#slug. is_public (default false) makes it readable by anyone, guests included; posting stays member-only. For an org room, is_public = true or a slug requires org owner/admin." {
             field "name" type="string" required=#true
             field "org" type="string"
             field "slug" type="string"
@@ -174,7 +174,7 @@ protocol "chronista-hub" version="0.11.0" {
                 field "kind" type="string" required=#true
             }
         }
-        request "UpdateRoom" description="Room owner or org owner/admin. name / slug (null removes) / is_public. Turning is_public off immediately revokes SubscribeRoom streams of guests and non-members. A direct room can never be public nor take a slug." {
+        request "UpdateRoom" description="Room owner or org owner/admin. name / slug (null removes) / is_public. On an org room, setting is_public = true or a slug requires org owner/admin (room ownership alone is not enough); narrowing is open to the room owner. Turning is_public off immediately revokes SubscribeRoom streams of guests and non-members. A direct room can never be public nor take a slug." {
             field "room_id" type="string" required=#true
             field "name" type="string"
             field "slug" type="json"
@@ -206,7 +206,7 @@ protocol "chronista-hub" version="0.11.0" {
                 field "ownerHandle" type="json"
             }
         }
-        request "JoinPublicRoom" description="Authenticated user joins a public standard room without an invitation (idempotent, role member) and can post right after. room_id, or handle + slug. Private or direct rooms are 'not found'." {
+        request "JoinPublicRoom" description="Authenticated user joins a public standard room without an invitation (idempotent, role member) and can post right after. room_id, or handle + slug. Private or direct rooms are 'not found'. A person removed by a manager is forbidden until a manager invites them back and they accept." {
             field "room_id" type="string"
             field "handle" type="string"
             field "slug" type="string"
@@ -234,7 +234,7 @@ protocol "chronista-hub" version="0.11.0" {
                 field "worlds" type="json" required=#true
             }
         }
-        request "InviteRoomMember" description="An active room member invites a person who is not already a member." {
+        request "InviteRoomMember" description="An active room member invites a person who is not already a member. A person removed by a manager can only be invited by a manager; accepting lifts the removal. Direct rooms take no invites." {
             field "room_id" type="string" required=#true
             field "user" type="string" required=#true
             returns "Invited" {
@@ -254,7 +254,7 @@ protocol "chronista-hub" version="0.11.0" {
                 field "cancelled" type="json" required=#true
             }
         }
-        request "RemoveRoomMember" description="Manager removal or self-leave. The last owner leaving an otherwise empty room deletes it." {
+        request "RemoveRoomMember" description="Manager removal or self-leave. The last owner leaving an otherwise empty room deletes it. A manager removal is recorded: the person cannot JoinPublicRoom or re-open the direct room until invited back; self-leave is not recorded." {
             field "room_id" type="string" required=#true
             field "user" type="string" required=#true
             returns "Removed" {
@@ -387,7 +387,7 @@ protocol "chronista-hub" version="0.11.0" {
                 field "following" type="json" required=#true
             }
         }
-        request "OpenDirectContact" description="Get or create the 1:1 contact room (kind direct, never public) between the caller and handle. Needs the target's allow_direct_contact for new and re-opened windows. Person: the two of them; organization: the caller plus the org's active members. No invites or Worlds can be added. Use rooms.SendMessage / SubscribeRoom with the returned room." {
+        request "OpenDirectContact" description="Get or create the 1:1 contact room (kind direct, never public) between the caller and handle. Needs the target's allow_direct_contact for new and re-opened windows. Person: the two of them; organization: the caller plus the org's active members. No invites or Worlds can be added. A party removed from the existing window by the other side is forbidden from re-opening it. Use rooms.SendMessage / SubscribeRoom with the returned room." {
             field "handle" type="string" required=#true
             returns "Room" {
                 field "roomId" type="string" required=#true

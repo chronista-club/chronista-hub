@@ -928,15 +928,15 @@ room-mailbox {
         request "AcceptOrgInvite" description="handle。accepted"
         request "CancelOrgInvite" description="handle/user。cancelled"
         request "RemoveOrgMember" description="handle/user。removed"
-        request "CreateRoom" description="name/org?/slug?/is_public?。Room（slug/isPublic/kind 付き）"
-        request "UpdateRoom" description="room_id/name?/slug?(null で外す)/is_public?。Room owner か Org owner/admin。非公開化で Guest・非メンバーの購読は revoked。direct は公開・slug 不可"
+        request "CreateRoom" description="name/org?/slug?/is_public?。Room（slug/isPublic/kind 付き）。団体 Room の公開・slug は団体 owner/admin だけ"
+        request "UpdateRoom" description="room_id/name?/slug?(null で外す)/is_public?。Room owner か Org owner/admin（団体 Room の公開化・slug 付与は団体 owner/admin だけ）。非公開化で Guest・非メンバーの購読は revoked。direct は公開・slug 不可"
         request "ResolveRoom" auth="guest-read" description="room_id か handle+slug（@handle#slug）。公開 standard は誰にでも、他は読める人だけ（見えなければ not found）。ownerHandle 付き"
-        request "JoinPublicRoom" description="room_id か handle+slug。公開 standard Room に招待なしで member として冪等参加"
+        request "JoinPublicRoom" description="room_id か handle+slug。公開 standard Room に招待なしで member として冪等参加。管理者に外された人（room_ban）は forbidden"
         request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 World。members/invites/worlds"
-        request "InviteRoomMember" description="room_id/user。inviteeUser"
+        request "InviteRoomMember" description="room_id/user。inviteeUser。room_ban 中の相手は管理者だけが招待でき、承認で解除。direct は招待不可"
         request "AcceptRoomInvite" description="room_id。accepted"
         request "CancelRoomInvite" description="room_id/user。cancelled"
-        request "RemoveRoomMember" description="room_id/user。removed"
+        request "RemoveRoomMember" description="room_id/user。removed。管理者による除名は room_ban に記録（本人の退出は記録しない）"
         request "AddWorld" description="room_id/node_id(nd_)。Room 側権限と World 所有/代理権。nodeId"
         request "RemoveWorld" description="room_id/node_id。removed"
     }
@@ -946,6 +946,7 @@ front-door {
     // spec 04 / design 07。migration 017_public_hub_front_door.surql
     storage "hub_profile" key="usr_id" toggles="allow_follow,show_public_rooms,allow_direct_contact (既定 ON),show_presence,show_activity (既定 OFF)"
     storage "hub_follow" unique="follower_user,target_user"
+    storage "room_ban" unique="room_id,member_user" description="管理者による Room からの除名。自由参加・窓口の開き直しを拒む、招待の承認で解除"
     storage "activity_item" key="owner_usr_id,item_key" order="published_at desc"
     room-fields "slug,is_public,kind" kinds="standard,direct" visibility="二択（公開 = 誰でも読める、投稿はメンバーだけ）"
     http "PUT /v1/activities/{handle}/{item_key}" auth="product-token" scopes="register_publication|register_resource"
@@ -956,7 +957,7 @@ front-door {
         request "Follow" description="handle。相手の allow_follow が要る（新規のみ）、自分は不可"
         request "Unfollow" description="handle。常に可、冪等"
         request "ListFollowing" description="following（公開プロフィール + followedAt）"
-        request "OpenDirectContact" description="handle。kind=direct の 1 対 1 Room を取得または作成。相手の allow_direct_contact が要る"
+        request "OpenDirectContact" description="handle。kind=direct の 1 対 1 Room を取得または作成。相手の allow_direct_contact が要る。相手側に外された人は開き直せない"
     }
 }
 

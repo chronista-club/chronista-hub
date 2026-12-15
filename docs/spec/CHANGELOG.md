@@ -22,8 +22,13 @@
   join_public_room, resolve_room}`、`RoomRef`、`Room.{slug,is_public,kind}`。[guide 06](../guide/06-front-door-sdk.md)。
 - Lean `formal/lean/PublicHubCore.lean`（26 定理、全 77 定理 0 axioms）、Quint `formal/quint/publichub.qnt`（5 モード）。
 
+- `room_ban`（migration 017）: 管理者による Room からの除名を記録。外された人は `JoinPublicRoom` でも 1 対 1 窓口の開き直しでも
+  戻れない。本人の退出は記録しない。ban 中の人を招待できるのは管理者だけで、承認で解除。
+
 ### Changed
 
+- 団体 Room の公開化・slug 付与（`CreateRoom` / `UpdateRoom`）は団体の owner/admin だけ。Room の作成者というだけでは足りない
+  （公開をやめる・slug を外すのは従来どおり Room owner も可）。
 - `@chronista-club` は予約名でなくなる（`/@chronista-club` と `GET /v1/users/@chronista-club` は団体として 200）。予約名は 11 件。
 - `node-tree.kdl` の Unison チャネルの `protocol-version` を `0.11.0` に。既存 RPC の形は変わらない（Room に項目が増えるだけ）。
 
