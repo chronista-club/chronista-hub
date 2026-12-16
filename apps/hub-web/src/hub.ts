@@ -158,6 +158,10 @@ class UnisonHub implements HubApi {
 	}
 }
 
+/** SDK が `unison.auth` の拒否（ok=false）で投げるエラー。 */
+const isAuthDenied = (e: unknown) =>
+	e instanceof Error && e.message.includes("authentication denied");
+
 export interface OpenHubOptions {
 	endpoints: UnisonEndpoints;
 	token: string | null;
@@ -167,7 +171,8 @@ export interface OpenHubOptions {
 }
 
 /**
- * token があれば `unison.auth` で提示して繋ぐ。拒否されたら（期限切れ等）Guest で繋ぎ直し、`authRejected` を立てる。
+ * token があれば `unison.auth` で提示して繋ぐ。verifier に拒否されたら（期限切れ等）Guest で繋ぎ直し、`authRejected` を立てる。
+ * 繋がらなかっただけなら throw（token は残し、呼び出し側が繋ぎ直す）。
  */
 export async function openHub(
 	opts: OpenHubOptions,
@@ -185,7 +190,9 @@ export async function openHub(
 				credential: new TextEncoder().encode(opts.token),
 			});
 			return { hub: new UnisonHub(client, true), authRejected: false };
-		} catch {
+		} catch (e) {
+			// 断線・タイムアウトで token を捨てない。Guest に落とすのは verifier が拒んだとき（期限切れ・失効）だけ。
+			if (!isAuthDenied(e)) throw e;
 			const client = await connect(base);
 			return { hub: new UnisonHub(client, false), authRejected: true };
 		}

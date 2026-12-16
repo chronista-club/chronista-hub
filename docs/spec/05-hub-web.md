@@ -13,7 +13,7 @@
   どちらも raw QUIC と同じ `ProtocolServer` に合流する（チャネル・認可・接続単位の状態は入口に依らない）。
   ブラウザは WebTransport の URL があれば先に試し、無ければ / 失敗すれば `wss://<host>/unison` へ落ちる。
 - **シェルは SSR の中身を持つ。** どのページも同じ HTML シェルで、JS 無しでも読める中身（名義・紹介・公開物・アプリ一覧）、
-  `<title>` と OGP、ページの材料（`<script id="hub-cfg" type="application/json">`、`<` は `<`）を持つ。
+  `<title>` と OGP、ページの材料（`<script id="hub-cfg" type="application/json">`、`<` は `\u003c`）を持つ。
 - **実行する JS / CSS は同一オリジンの `/assets/app.<hash>.{js,css}` だけ。** CSP は `script-src 'self'`（inline script なし）、
   `connect-src` は `'self'`・公開 URL の `wss://`・Creo ID・WebTransport の origin。資産はビルド時に埋め込み、immutable で返す。
 - **既存の HTTP 契約は変えない。** `/@{handle}/{slug}` の 302、大文字・末尾スラッシュ・旧 handle の 301（`no-store`）、

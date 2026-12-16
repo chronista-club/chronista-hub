@@ -74,6 +74,7 @@ describe("route", () => {
     expect(roomSlugFromHash("")).toBeNull();
     expect(roomSlugFromHash("#")).toBeNull();
     expect(roomSlugFromHash("#<script>")).toBeNull();
+		expect(roomSlugFromHash("#%E0%A4%A")).toBeNull();
   });
   test("returnTo only allows same-origin paths", () => {
     expect(safeReturnTo("/@anycreative#center")).toBe("/@anycreative#center");

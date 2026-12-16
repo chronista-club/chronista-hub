@@ -2,7 +2,7 @@
 //!
 //! どのページも同じ Creo UI シェル（`apps/hub-web`）を返す。シェルは
 //! - JS 無しでも読める SSR の中身（名義・公開物・アプリ一覧）を `#root` の初期内容に持ち、
-//! - ページの材料を `<script id="hub-cfg" type="application/json">` に置き（`<` は `<`）、
+//! - ページの材料を `<script id="hub-cfg" type="application/json">` に置き（`<` は `\u003c`）、
 //! - 実行する JS / CSS は同一オリジンの `/assets/app.<hash>.{js,css}` だけ（CSP `script-src 'self'`）。
 //!
 //! 画面のデータはブラウザが `/unison`（WebSocket Mux、または WebTransport）で Unison から取る。

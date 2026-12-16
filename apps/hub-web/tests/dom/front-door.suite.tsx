@@ -381,10 +381,38 @@ async function ownersArrangeTheirFrontDoorInline() {
 	dispose();
 }
 
+
+async function aPendingJoinIsCompletedAfterLogin() {
+	history.replaceState(null, "", "/@anycreative");
+	const { memoryStorage } = await import("../../src/auth");
+	const storage = memoryStorage();
+	storage.setItem("hub.pending", JSON.stringify({ action: "join", handle: "anycreative", slug: "center" }));
+	const h = await harness(
+		CFG,
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({ publishers: [] }),
+			GetFrontDoor: () => door({ isFollowing: false }),
+			ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
+			JoinPublicRoom: () => CENTER,
+			__messages: () => [],
+		},
+		{ token, storage },
+	);
+	const dispose = mount(h.session);
+	await tick(10);
+	assert($('[data-testid="room-chip-center"]')?.getAttribute("aria-pressed") === "true", "room reselected");
+	assert(h.hub.count("JoinPublicRoom") === 1, "joined once after login");
+	assert($('[data-testid="composer"]'), "can post right away");
+	assert(h.storage.getItem("hub.pending") === null, "pending consumed");
+	dispose();
+}
+
 export async function runSuite() {
 	await guestSeesTheFrontDoorAndTheCenterStream();
 	await sectionsThatAreOffAreNotDrawn();
 	await untrustedTextStaysText();
 	await afterLoginThePendingFollowRunsAndMembersCanTalk();
 	await ownersArrangeTheirFrontDoorInline();
+	await aPendingJoinIsCompletedAfterLogin();
 }

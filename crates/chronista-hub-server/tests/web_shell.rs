@@ -1,5 +1,5 @@
 // mem_1Ci23Fpwx2Mv5W1ZM6PRsH — Web 面（`/`・`/start`・`/settings`・`/@{handle}`）の Creo UI シェル。
-// JS 無しでも読める SSR の中身、`<title>` / OGP、`hub-cfg` の `<` 逃がし、同一オリジン `/assets/*` と CSP。
+// JS 無しでも読める SSR の中身、`<title>` / OGP、`hub-cfg` の `\u003c` 逃がし、同一オリジン `/assets/*` と CSP。
 mod common;
 use common::connect_test;
 

@@ -2,7 +2,12 @@ const SLUG = /^[a-z0-9][a-z0-9-]{0,62}$/;
 
 /** `/@handle#center` の `#center`。slug の規則に合わないものは無視する。 */
 export function roomSlugFromHash(hash: string): string | null {
-  const s = decodeURIComponent(hash.replace(/^#/, "")).trim().toLowerCase();
+  let s: string;
+  try {
+    s = decodeURIComponent(hash.replace(/^#/, "")).trim().toLowerCase();
+  } catch {
+    return null; // 壊れた % は slug ではない
+  }
   return SLUG.test(s) ? s : null;
 }
 

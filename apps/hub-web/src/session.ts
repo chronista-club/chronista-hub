@@ -20,7 +20,7 @@ export interface Notice {
 	text: string;
 }
 
-/** ログイン前に押したボタン（Follow / 声をかける）を、戻ってきたあとに実行するための控え。 */
+/** ログイン前に押したボタン（Follow / 声をかける / 参加）を、戻ってきたあとに 1 回だけ実行するための控え。 */
 export interface Pending {
 	action: "follow" | "contact" | "join";
 	handle: string;

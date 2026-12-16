@@ -171,4 +171,22 @@ describe("openHub", () => {
 		expect(attempt).toBe(2);
 		await hub.close();
 	});
+
+	test("a network failure keeps the token (only a verifier denial means logged out)", async () => {
+		let attempt = 0;
+		const transport = {
+			async connect(): Promise<never> {
+				attempt += 1;
+				throw new Error("WebSocket closed before open");
+			},
+		};
+		const err = await openHub({
+			endpoints: { url: "ws://localhost/unison" },
+			token: "still-valid",
+			transport,
+			awaitIdentity: false,
+		}).catch((e) => e);
+		expect(err).toBeInstanceOf(Error);
+		expect(attempt).toBe(1);
+	});
 });

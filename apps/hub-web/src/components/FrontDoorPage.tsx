@@ -58,7 +58,13 @@ const KIND_LABEL: Record<string, string> = {
 };
 
 /** 一つの Room（`@handle#slug`）を引いて stream を出す。Guest でも読める。書くには参加が要る。 */
-function PublicRoom(props: { session: Session; handle: string; slug: string }) {
+function PublicRoom(props: {
+	session: Session;
+	handle: string;
+	slug: string;
+	/** ログイン前に「参加」を押して戻ってきたとき、Room が引けたらそのまま参加する。 */
+	autoJoin?: boolean;
+}) {
 	const s = props.session;
 	const [room, setRoom] = createSignal<Room | null>(null);
 	const [missing, setMissing] = createSignal(false);
@@ -75,7 +81,11 @@ function PublicRoom(props: { session: Session; handle: string; slug: string }) {
 			setJoined(false);
 			hub
 				.call<Room>("rooms", "ResolveRoom", { handle: props.handle, slug })
-				.then((r) => !cancelled && setRoom(r))
+				.then((r) => {
+					if (cancelled) return;
+					setRoom(r);
+					if (props.autoJoin && s.loggedIn()) void join(r);
+				})
 				.catch(() => !cancelled && setMissing(true));
 			return () => {
 				cancelled = true;
@@ -83,9 +93,10 @@ function PublicRoom(props: { session: Session; handle: string; slug: string }) {
 		},
 	);
 
-	async function join() {
+	// Solid 2 は書き込みをまとめて反映するので、引いた直後は Room を引数で受ける。
+	async function join(resolved?: Room) {
 		const hub = s.hub();
-		const r = room();
+		const r = resolved ?? room();
 		if (!r) return;
 		if (!s.loggedIn())
 			return s.login(undefined, {
@@ -173,6 +184,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 	const [editing, setEditing] = createSignal(false);
 	const [contact, setContact] = createSignal<Room | null>(null);
 	const [busy, setBusy] = createSignal(false);
+	const [autoJoin, setAutoJoin] = createSignal<string | null>(null);
 
 	const onHash = () => setSelected(roomSlugFromHash(location.hash));
 	window.addEventListener("hashchange", onHash);
@@ -215,7 +227,10 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 		if (!p) return;
 		if (p.action === "follow" && !door()?.isFollowing) await toggleFollow();
 		else if (p.action === "contact") await openContact();
-		else if (p.action === "join" && p.slug) setSelected(p.slug);
+		else if (p.action === "join" && p.slug) {
+			setAutoJoin(p.slug);
+			pick(p.slug);
+		}
 	}
 
 	createEffect(
@@ -461,7 +476,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 								</div>
 								<Show when={selected()} keyed>
 									{(slug) => (
-										<PublicRoom session={s} handle={d.handle} slug={slug} />
+										<PublicRoom session={s} handle={d.handle} slug={slug} autoJoin={autoJoin() === slug} />
 									)}
 								</Show>
 							</section>

@@ -2,7 +2,7 @@
 //!
 //! - dist が無い・入力より古いとき: bun で `bun install --frozen-lockfile && bun run build`。
 //! - bun が無い環境（Docker の rust stage 等）: 既にある dist をそのまま使う（Dockerfile は web-builder stage で作って渡す）。
-//! - どちらも無ければ止まる（UI の無いバイナリを黙って出さない）。
+//! - bun があるのに build が失敗した・dist も bun も無い: 止まる（古い UI や UI の無いバイナリを黙って出さない）。
 
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
@@ -38,13 +38,19 @@ fn inputs_newer_than(inputs: &[PathBuf], output: &Path) -> bool {
         .any(|input| mtime(input).is_some_and(|t| t > built))
 }
 
-fn try_build_with_bun(web_dir: &Path) -> bool {
+enum Bun {
+    Built,
+    Missing,
+    Failed,
+}
+
+fn try_build_with_bun(web_dir: &Path) -> Bun {
     let has_bun = Command::new("bun")
         .arg("--version")
         .output()
         .is_ok_and(|o| o.status.success());
     if !has_bun {
-        return false;
+        return Bun::Missing;
     }
     if !web_dir.join("node_modules").is_dir() {
         let installed = Command::new("bun")
@@ -53,14 +59,15 @@ fn try_build_with_bun(web_dir: &Path) -> bool {
             .status()
             .is_ok_and(|s| s.success());
         if !installed {
-            return false;
+            return Bun::Failed;
         }
     }
-    Command::new("bun")
+    let built = Command::new("bun")
         .args(["run", "build"])
         .current_dir(web_dir)
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    if built { Bun::Built } else { Bun::Failed }
 }
 
 fn content_type(name: &str) -> &'static str {
@@ -112,14 +119,19 @@ fn main() {
         inputs.push(theme);
     }
 
-    if (!manifest.is_file() || inputs_newer_than(&inputs, &manifest))
-        && !try_build_with_bun(&web_dir)
-        && !manifest.is_file()
-    {
-        panic!(
-            "apps/hub-web/dist is missing and could not be built automatically.\n\
-             Run `cd apps/hub-web && bun install --frozen-lockfile && bun run build` first."
-        );
+    if !manifest.is_file() || inputs_newer_than(&inputs, &manifest) {
+        match try_build_with_bun(&web_dir) {
+            Bun::Built => {}
+            // bun があるのに作れないなら、古い dist を黙って埋め込まない。
+            Bun::Failed => panic!(
+                "`bun run build` failed in apps/hub-web (see the output above); refusing to embed a stale dist."
+            ),
+            Bun::Missing if manifest.is_file() => {}
+            Bun::Missing => panic!(
+                "apps/hub-web/dist is missing and bun is not installed.\n\
+                 Run `cd apps/hub-web && bun install --frozen-lockfile && bun run build` first."
+            ),
+        }
     }
     println!("cargo:rerun-if-changed={}", manifest.display());
 
