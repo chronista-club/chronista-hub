@@ -4,19 +4,14 @@ use axum::extract::{Path, State};
 use axum::http::{StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
+use serde_json::json;
+
 use crate::app::{AppError, AppState};
 use crate::model::{canonical_handle, canonical_slug};
-use crate::start::{escape, html, page};
+use crate::web::{Shell, escape, render};
 
 fn handle_of(at: &str) -> Option<String> {
     at.strip_prefix('@').and_then(canonical_handle)
-}
-
-fn not_found() -> Response {
-    html(
-        StatusCode::NOT_FOUND,
-        &page("見つかりません", "<p>このページはありません。</p>"),
-    )
 }
 
 fn moved(location: String) -> Response {
@@ -38,12 +33,15 @@ fn canonical_path(at: &str, slug: Option<&str>) -> Option<String> {
     }
 }
 
-pub async fn profile_slash(Path(at): Path<String>) -> Response {
-    canonical_path(&at, None).map_or_else(not_found, moved)
+pub async fn profile_slash(State(st): State<AppState>, Path(at): Path<String>) -> Response {
+    canonical_path(&at, None).map_or_else(|| crate::web::not_found(&st), moved)
 }
 
-pub async fn publication_slash(Path((at, slug)): Path<(String, String)>) -> Response {
-    canonical_path(&at, Some(&slug)).map_or_else(not_found, moved)
+pub async fn publication_slash(
+    State(st): State<AppState>,
+    Path((at, slug)): Path<(String, String)>,
+) -> Response {
+    canonical_path(&at, Some(&slug)).map_or_else(|| crate::web::not_found(&st), moved)
 }
 
 pub async fn profile(
@@ -51,13 +49,13 @@ pub async fn profile(
     Path(at): Path<String>,
 ) -> Result<Response, AppError> {
     let Some(path) = canonical_path(&at, None) else {
-        return Ok(not_found());
+        return Ok(crate::web::not_found(&st));
     };
     if path != format!("/{at}") {
         return Ok(moved(path));
     }
     let Some(h) = handle_of(&at) else {
-        return Ok(not_found());
+        return Ok(crate::web::not_found(&st));
     };
     let Some(u) = st.storage.get_user_by_handle(&h).await? else {
         return Ok(
@@ -68,18 +66,19 @@ pub async fn profile(
                 .and_then(|u| u.handle)
             {
                 Some(new) => moved(format!("/@{new}")),
-                None => not_found(),
+                None => crate::web::not_found(&st),
             },
         );
     };
     let Some(p) = u.public() else {
-        return Ok(not_found());
+        return Ok(crate::web::not_found(&st));
     };
     let kind = if u.is_organization() {
         "団体"
     } else {
         "個人"
     };
+    let settings = st.storage.front_settings(&u.usr_id).await?;
     let pubs = st.storage.list_publications(&u.usr_id).await?;
     let list = if pubs.is_empty() {
         "<p class=\"note\">公開しているものはまだありません。</p>".to_string()
@@ -89,24 +88,59 @@ pub async fn profile(
             .map(|x| {
                 let path = format!("/@{}/{}", p.handle, x.slug);
                 format!(
-                    "<li><a href=\"{href}\"><span class=\"text\"><strong>{title}</strong><span>{path}</span></span></a></li>",
+                    "<li><a href=\"{href}\"><strong>{title}</strong> <span>{path}</span></a></li>",
                     href = escape(&path),
                     title = escape(x.title.as_deref().unwrap_or(&x.slug)),
                     path = escape(&format!("@{}/{}", p.handle, x.slug)),
                 )
             })
             .collect();
-        format!("<ul class=\"apps\">{items}</ul>")
+        format!("<ul class=\"hub-ssr-list\">{items}</ul>")
     };
+    let links: String = settings
+        .pinned_links
+        .iter()
+        .map(|l| {
+            format!(
+                "<li><a href=\"{}\" rel=\"noopener noreferrer\">{}</a></li>",
+                escape(&l.url),
+                escape(&l.label)
+            )
+        })
+        .collect();
     let title = p
         .display_name
         .clone()
         .unwrap_or_else(|| format!("@{}", p.handle));
-    let body = format!(
-        "<p class=\"note\">@{handle} · {kind}</p>{list}",
-        handle = escape(&p.handle),
+    let bio = settings.bio.clone().unwrap_or_default();
+    let mut shell = Shell::new(
+        StatusCode::OK,
+        json!({ "page": "frontdoor", "handle": p.handle }),
+        title.clone(),
     );
-    Ok(html(StatusCode::OK, &page(&title, &body)))
+    shell.description = if bio.is_empty() {
+        format!("@{} · {kind} — Chronista Hub の玄関", p.handle)
+    } else {
+        bio.clone()
+    };
+    shell.og_type = "profile";
+    shell.path = Some(p.canonical_path.clone());
+    shell.ssr = format!(
+        "<h1>{name}</h1><p class=\"note\">@{handle} · {kind}</p>{bio}{links}<h2>公開しているもの</h2>{list}",
+        name = escape(&title),
+        handle = escape(&p.handle),
+        bio = if bio.is_empty() {
+            String::new()
+        } else {
+            format!("<p>{}</p>", escape(&bio))
+        },
+        links = if links.is_empty() {
+            String::new()
+        } else {
+            format!("<ul class=\"hub-ssr-links\">{links}</ul>")
+        },
+    );
+    Ok(render(&st, shell))
 }
 
 // 公開 URL の案内先は登録で変わるため、302 を記憶させない。
@@ -115,13 +149,13 @@ pub async fn publication(
     Path((at, slug)): Path<(String, String)>,
 ) -> Result<Response, AppError> {
     let Some(path) = canonical_path(&at, Some(&slug)) else {
-        return Ok(not_found());
+        return Ok(crate::web::not_found(&st));
     };
     if path != format!("/{at}/{slug}") {
         return Ok(moved(path));
     }
     let (Some(h), Some(slug)) = (handle_of(&at), canonical_slug(&slug)) else {
-        return Ok(not_found());
+        return Ok(crate::web::not_found(&st));
     };
     let Some(u) = st.storage.get_user_by_handle(&h).await? else {
         return Ok(
@@ -132,12 +166,12 @@ pub async fn publication(
                 .and_then(|u| u.handle)
             {
                 Some(new) => moved(format!("/@{new}/{slug}")),
-                None => not_found(),
+                None => crate::web::not_found(&st),
             },
         );
     };
     if u.public().is_none() {
-        return Ok(not_found());
+        return Ok(crate::web::not_found(&st));
     }
     match st.storage.get_publication(&u.usr_id, &slug).await? {
         Some(p) => Ok((

@@ -34,8 +34,8 @@ async fn run() -> anyhow::Result<()> {
         )
         .init();
 
-    // aws-lc-rs と ring の共存で rustls 自動検出が panic するため、ring を明示する。
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // aws-lc-rs と ring の共存で rustls 自動検出が panic するため、club-unison 既定（耐量子優先）と同じ aws-lc-rs を明示する。
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let cfg = Config::from_env()?;
 
@@ -81,18 +81,36 @@ async fn run() -> anyhow::Result<()> {
     // 在席は HTTP と Unison で同じ Hub を共有する（揮発、再起動で消え接続側が再送する）。
     let presence = PresenceHub::default();
 
-    // ServerHandle は drop で shutdown するため、プロセスの生存期間保持する。
-    let _unison = chronista_hub_server::unison_server::spawn_unison_with_presence(
-        &cfg.unison_addr,
-        cfg.unison_cert.clone(),
-        cfg.unison_cert_out.clone(),
+    // raw QUIC・WebTransport・WebSocket `/unison` が同じ ProtocolServer（チャネル・接続規則）を共有する。
+    let protocol = chronista_hub_server::unison_server::build_protocol_server(
         verifier.clone(),
         cfg.federation_auth_required,
         storage.clone(),
         presence.clone(),
     )
     .await
+    .context("build Unison protocol server")?;
+    // ServerHandle は drop で shutdown するため、プロセスの生存期間保持する。
+    let _unison = chronista_hub_server::unison_server::listen_unison(
+        protocol.clone(),
+        &cfg.unison_addr,
+        cfg.unison_cert.clone(),
+        cfg.unison_cert_out.clone(),
+    )
+    .await
     .context("spawn Unison surface")?;
+    let _web_transport = match cfg.web_transport_addr.as_deref() {
+        Some(addr) => Some(
+            chronista_hub_server::unison_server::listen_web_transport(
+                protocol.clone(),
+                addr,
+                cfg.unison_cert.clone(),
+            )
+            .await
+            .context("spawn WebTransport surface")?,
+        ),
+        None => None,
+    };
 
     if cfg.auth.admin_key.is_some() {
         tracing::info!("admin API enabled (token issue/rotate/revoke)");
@@ -111,14 +129,18 @@ async fn run() -> anyhow::Result<()> {
         service: SERVICE_NAME.to_string(),
         version: VERSION.to_string(),
     };
-    let app = build_router_with_presence(state, presence);
+    let app = build_router_with_presence(state, presence)
+        .merge(chronista_hub_server::web::unison_router(protocol));
 
     let addr = format!("0.0.0.0:{}", cfg.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     tracing::info!(%addr, "listening + consumer running");
 
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
         .await?;
 
     consumer.stop().await;

@@ -50,7 +50,7 @@ struct Live {
 }
 
 async fn live(name: &str) -> Live {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = common::connect_test("chronista", name).await.unwrap();
     run_pending_migrations(&db, &migrations()).await.unwrap();
     let st = Storage::new(db.clone());
@@ -257,7 +257,7 @@ async fn migration_017_opens_the_two_front_doors() {
 
 #[tokio::test]
 async fn migration_017_backfills_rooms_and_links_mako_as_club_owner() {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = common::connect_test("chronista", "fd_backfill")
         .await
         .unwrap();

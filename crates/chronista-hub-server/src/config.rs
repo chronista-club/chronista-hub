@@ -11,6 +11,8 @@ pub struct Config {
     pub unison_addr: String,
     pub unison_cert: UnisonCert,
     pub unison_cert_out: Option<String>,
+    /// ブラウザ向け WebTransport の待ち受け（未設定なら WebSocket `/unison` だけ）。
+    pub web_transport_addr: Option<String>,
     pub federation_auth_required: bool,
     pub auth: AuthConfig,
 }
@@ -52,6 +54,8 @@ pub struct SettingsConfig {
     pub client_id: String,
     pub public_url: String,
     pub audience: String,
+    /// ブラウザへ案内する WebTransport の URL（`https://host:port/`）。無ければ WebSocket だけを使う。
+    pub web_transport_url: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -142,6 +146,9 @@ impl Config {
                 .unwrap_or_else(|_| "[::1]:7879".into()),
             unison_cert,
             unison_cert_out,
+            web_transport_addr: std::env::var("HUB_WEBTRANSPORT_ADDR")
+                .ok()
+                .filter(|s| !s.is_empty()),
             federation_auth_required,
             auth: AuthConfig {
                 issuer,
@@ -172,6 +179,9 @@ impl Config {
                             .ok()
                             .filter(|s| !s.is_empty())
                             .unwrap_or_else(|| "https://id.anycreative.tech".into()),
+                        web_transport_url: std::env::var("HUB_WEBTRANSPORT_URL")
+                            .ok()
+                            .filter(|s| s.starts_with("https://")),
                     }),
             },
         })

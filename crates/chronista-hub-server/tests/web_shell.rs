@@ -1,0 +1,277 @@
+// mem_1Ci23Fpwx2Mv5W1ZM6PRsH — Web 面（`/`・`/start`・`/settings`・`/@{handle}`）の Creo UI シェル。
+// JS 無しでも読める SSR の中身、`<title>` / OGP、`hub-cfg` の `<` 逃がし、同一オリジン `/assets/*` と CSP。
+mod common;
+use common::connect_test;
+
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::body::Body;
+use axum::http::{HeaderMap, Request, StatusCode, header};
+use chronista_hub_server::app::{AppState, build_router};
+use chronista_hub_server::auth::StubVerifier;
+use chronista_hub_server::config::SettingsConfig;
+use chronista_hub_server::db::run_pending_migrations;
+use chronista_hub_server::event_log::EventLog;
+use chronista_hub_server::product_token::ProductTokenStore;
+use chronista_hub_server::storage::Storage;
+use http_body_util::BodyExt;
+use serde_json::Value;
+use tower::ServiceExt;
+
+const ISSUER: &str = "https://id.creo-memories.in/";
+
+struct Web {
+    router: axum::Router,
+    st: Storage,
+}
+
+async fn web(name: &str, settings: Option<SettingsConfig>) -> Web {
+    let db = connect_test("chronista", name).await.unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    run_pending_migrations(&db, &dir).await.unwrap();
+    let st = Storage::new(db.clone());
+    let router = build_router(AppState {
+        storage: st.clone(),
+        event_log: EventLog::new(db.clone()),
+        verifier: Arc::new(StubVerifier),
+        product_tokens: ProductTokenStore::new(db),
+        admin_key: None,
+        issuer: ISSUER.into(),
+        settings,
+        service: "chronista-hub".into(),
+        version: "0.0.1".into(),
+    });
+    Web { router, st }
+}
+
+fn configured() -> SettingsConfig {
+    SettingsConfig {
+        client_id: "AbCdEf0123456789".into(),
+        public_url: "https://hub.chronista.club".into(),
+        audience: "https://id.anycreative.tech".into(),
+        web_transport_url: None,
+    }
+}
+
+impl Web {
+    async fn get(&self, uri: &str, accept: Option<&str>) -> (StatusCode, HeaderMap, Vec<u8>) {
+        let mut req = Request::builder().uri(uri);
+        if let Some(a) = accept {
+            req = req.header(header::ACCEPT, a);
+        }
+        let resp = self
+            .router
+            .clone()
+            .oneshot(req.body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+        let status = resp.status();
+        let headers = resp.headers().clone();
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, headers, body.to_vec())
+    }
+
+    async fn page(&self, uri: &str) -> (StatusCode, HeaderMap, String) {
+        let (s, h, b) = self.get(uri, Some("text/html")).await;
+        (s, h, String::from_utf8(b).unwrap())
+    }
+}
+
+fn cfg_of(body: &str) -> Value {
+    let open = "<script id=\"hub-cfg\" type=\"application/json\">";
+    let start = body.find(open).expect("hub-cfg present") + open.len();
+    let end = body[start..].find("</script>").unwrap() + start;
+    serde_json::from_str(&body[start..end]).unwrap()
+}
+
+fn asset_paths(body: &str) -> (String, String) {
+    let js = body
+        .split("<script type=\"module\" src=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("module script")
+        .to_string();
+    let css = body
+        .split("<link rel=\"stylesheet\" href=\"")
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .expect("stylesheet")
+        .to_string();
+    (js, css)
+}
+
+fn assert_strict_csp(headers: &HeaderMap) -> String {
+    let csp = headers[header::CONTENT_SECURITY_POLICY]
+        .to_str()
+        .unwrap()
+        .to_string();
+    assert!(csp.contains("default-src 'none'"), "{csp}");
+    assert!(csp.contains("script-src 'self';"), "{csp}");
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+    assert!(!csp.contains("unsafe-eval"), "{csp}");
+    assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
+    assert!(csp.contains("base-uri 'none'"), "{csp}");
+    csp
+}
+
+#[tokio::test]
+async fn the_front_door_shell_carries_title_og_and_route_for_the_app() {
+    let w = web("shell_fd", Some(configured())).await;
+    let (status, headers, body) = w.page("/@anycreative").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert_eq!(headers["cache-control"], "no-store");
+    assert!(body.contains("<title>ANYCREATIVE"), "{body}");
+    assert!(body.contains("<meta property=\"og:title\" content=\"ANYCREATIVE"), "{body}");
+    assert!(body.contains("<meta property=\"og:description\""), "{body}");
+    assert!(body.contains("<meta property=\"og:url\" content=\"https://hub.chronista.club/@anycreative\""));
+    // JS が無くても読める（SSR）中身。
+    assert!(body.contains("団体"));
+    assert!(body.contains("href=\"/@anycreative/ship-log\""));
+    let cfg = cfg_of(&body);
+    assert_eq!(cfg["route"]["page"], "frontdoor");
+    assert_eq!(cfg["route"]["handle"], "anycreative");
+    assert_eq!(cfg["unison"]["websocketPath"], "/unison");
+    assert!(cfg["unison"]["webTransportUrl"].is_null());
+    assert_eq!(cfg["auth"]["clientId"], "AbCdEf0123456789");
+    assert_eq!(cfg["auth"]["issuer"], ISSUER);
+    assert_eq!(
+        cfg["auth"]["redirectUri"],
+        "https://hub.chronista.club/settings"
+    );
+    let csp = assert_strict_csp(&headers);
+    assert!(
+        csp.contains("connect-src 'self' wss://hub.chronista.club https://id.creo-memories.in;"),
+        "{csp}"
+    );
+    // 実行する script は同一オリジンの外部ファイルだけ（inline は JSON データのみ）。
+    assert_eq!(body.matches("<script").count(), 2, "{body}");
+}
+
+#[tokio::test]
+async fn shell_values_are_escaped_in_html_and_in_the_json_island() {
+    let w = web("shell_escape", Some(configured())).await;
+    let id = w.st.ensure_user("evil-sub").await.unwrap().usr_id;
+    w.st.claim_handle(&id, "evil").await.unwrap();
+    w.st
+        .set_display_name(&id, Some("</script><script>alert(1)</script>\"&"))
+        .await
+        .unwrap();
+    let (status, _, body) = w.page("/@evil").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!body.contains("<script>alert(1)"), "{body}");
+    assert!(body.contains("&lt;/script&gt;&lt;script&gt;alert(1)&lt;/script&gt;&quot;&amp;"));
+    let cfg_start = body.find("id=\"hub-cfg\"").unwrap();
+    let island = &body[cfg_start..];
+    let island = &island[..island.find("</script>").unwrap()];
+    assert!(!island[1..].contains('<'), "{island}");
+    assert_eq!(cfg_of(&body)["route"]["handle"], "evil");
+}
+
+#[tokio::test]
+async fn unknown_and_reserved_handles_are_404_pages_from_the_same_shell() {
+    let w = web("shell_404", None).await;
+    for uri in ["/@nobody", "/@chronista"] {
+        let (status, headers, body) = w.page(uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+        assert_eq!(cfg_of(&body)["route"]["page"], "notFound", "{uri}");
+        assert!(body.contains("見つかりません"));
+    }
+}
+
+#[tokio::test]
+async fn redirects_keep_their_contract() {
+    let w = web("shell_redirects", None).await;
+    for (asked, canonical) in [
+        ("/@AnyCreative", "/@anycreative"),
+        ("/@anycreative/", "/@anycreative"),
+    ] {
+        let (status, headers, _) = w.page(asked).await;
+        assert_eq!(status, StatusCode::MOVED_PERMANENTLY, "{asked}");
+        assert_eq!(headers["location"], canonical);
+        assert_eq!(headers["cache-control"], "no-store");
+    }
+    let (status, headers, _) = w.page("/@anycreative/ship-log").await;
+    assert_eq!(status, StatusCode::FOUND);
+    assert_eq!(headers["cache-control"], "no-store");
+}
+
+#[tokio::test]
+async fn assets_are_same_origin_hashed_and_immutable() {
+    let w = web("shell_assets", None).await;
+    let (_, _, body) = w.page("/@anycreative").await;
+    let (js, css) = asset_paths(&body);
+    assert!(js.starts_with("/assets/app.") && js.ends_with(".js"), "{js}");
+    assert!(css.starts_with("/assets/app.") && css.ends_with(".css"), "{css}");
+    let (status, headers, bytes) = w.get(&js, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
+    assert!(headers["cache-control"].to_str().unwrap().contains("immutable"));
+    assert_eq!(headers["x-content-type-options"], "nosniff");
+    assert!(!bytes.is_empty());
+    let (status, headers, _) = w.get(&css, None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/css"));
+    for missing in ["/assets/app.nope.js", "/assets/../Cargo.toml", "/assets/"] {
+        assert_eq!(w.get(missing, None).await.0, StatusCode::NOT_FOUND, "{missing}");
+    }
+}
+
+#[tokio::test]
+async fn the_top_page_is_html_for_browsers_and_json_for_everyone_else() {
+    let w = web("shell_top", None).await;
+    let (status, headers, body) = w.page("/").await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert_eq!(cfg_of(&body)["route"]["page"], "top");
+    assert!(body.contains("href=\"/@anycreative\""));
+    assert!(body.contains("href=\"/@chronista-club\""));
+    assert!(cfg_of(&body)["auth"].is_null(), "no login without a client");
+    assert!(
+        cfg_of(&body)["apps"].as_array().is_some_and(|a| !a.is_empty()),
+        "Creo Apps on the top page"
+    );
+    assert_strict_csp(&headers);
+    let (status, _, json) = w.get("/", None).await;
+    assert_eq!(status, StatusCode::OK);
+    let v: Value = serde_json::from_slice(&json).unwrap();
+    assert_eq!(v["service"], "chronista-hub");
+}
+
+#[tokio::test]
+async fn start_and_settings_are_the_same_app_with_their_own_route() {
+    let w = web("shell_start_settings", Some(configured())).await;
+    let (status, headers, body) = w.page("/start").await;
+    assert_eq!(status, StatusCode::OK);
+    let cfg = cfg_of(&body);
+    assert_eq!(cfg["route"]["page"], "start");
+    assert!(
+        cfg["apps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|a| a["loginUrl"] == "https://app.creo-memories.in/auth/login"),
+        "{cfg}"
+    );
+    assert_strict_csp(&headers);
+    let (status, headers, body) = w.page("/settings").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(cfg_of(&body)["route"]["page"], "settings");
+    assert_strict_csp(&headers);
+}
+
+#[tokio::test]
+async fn a_web_transport_url_is_offered_and_allowed_by_csp() {
+    let mut s = configured();
+    s.web_transport_url = Some("https://hub.chronista.club:4433/".into());
+    let w = web("shell_wt", Some(s)).await;
+    let (_, headers, body) = w.page("/@anycreative").await;
+    assert_eq!(
+        cfg_of(&body)["unison"]["webTransportUrl"],
+        "https://hub.chronista.club:4433/"
+    );
+    let csp = assert_strict_csp(&headers);
+    assert!(csp.contains("https://hub.chronista.club:4433"), "{csp}");
+}

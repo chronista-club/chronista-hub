@@ -1,0 +1,551 @@
+/* hub.chronista.club — Creo UI tokens の上に置く Web 面の配置。色はすべて token から。 */
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body {
+  margin: 0;
+  min-height: 100%;
+  background: var(--color-surface-bg-base);
+  color: var(--color-text-primary);
+  font-family:
+    -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Yu Gothic UI", "Segoe UI",
+    sans-serif;
+  font-size: 15px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--color-brand-primary);
+}
+
+code {
+  font-size: 0.9em;
+}
+
+/* ---- JS が動く前（SSR）の読み物 ---- */
+.hub-ssr {
+  max-width: 44rem;
+  margin: 0 auto;
+  padding: 3rem 1.25rem;
+}
+.hub-ssr h1 {
+  font-size: 1.6rem;
+  margin: 0 0 0.5rem;
+}
+.hub-ssr h2 {
+  font-size: 1.05rem;
+  margin: 2rem 0 0.5rem;
+}
+.hub-ssr .note,
+.hub-ssr-list span {
+  color: var(--color-text-secondary);
+}
+.hub-ssr-list,
+.hub-ssr-links,
+.hub-ssr .apps {
+  list-style: none;
+  padding: 0;
+  display: grid;
+  gap: 0.6rem;
+}
+.hub-ssr-list a,
+.hub-ssr .apps a {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--color-surface-border-subtle);
+  border-radius: 12px;
+  background: var(--color-surface-surface);
+  color: inherit;
+  text-decoration: none;
+}
+.hub-ssr .apps .icon {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: contain;
+}
+.hub-ssr .apps .text {
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---- アプリの骨組み ---- */
+.hub-app {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+.hub-topbar {
+  position: sticky;
+  top: 0;
+  z-index: 10;
+  display: flex;
+  align-items: center;
+  gap: 1rem;
+  padding: 0.6rem 1.25rem;
+  background: var(--color-surface-bg-subtle);
+  border-bottom: 1px solid var(--color-surface-border-subtle);
+}
+.hub-brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.4rem;
+  font-weight: 650;
+  letter-spacing: 0.02em;
+  color: var(--color-text-primary);
+  text-decoration: none;
+}
+.hub-brand-mark {
+  color: var(--color-brand-primary);
+}
+.hub-nav {
+  display: flex;
+  gap: 1rem;
+}
+.hub-nav a {
+  color: var(--color-text-secondary);
+  text-decoration: none;
+}
+.hub-nav a:hover,
+.hub-nav a:focus-visible {
+  color: var(--color-text-primary);
+}
+.hub-topbar-actions {
+  margin-left: auto;
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}
+.hub-theme {
+  width: auto;
+}
+.hub-conn {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+.hub-conn::before {
+  content: "";
+  display: inline-block;
+  width: 0.5rem;
+  height: 0.5rem;
+  margin-right: 0.35rem;
+  border-radius: 50%;
+  background: var(--color-text-disabled);
+  vertical-align: middle;
+}
+.hub-conn[data-state="online"]::before {
+  background: var(--color-semantic-success);
+}
+.hub-conn[data-state="connecting"]::before {
+  background: var(--color-semantic-warning);
+}
+.hub-main {
+  flex: 1;
+  width: 100%;
+  padding-top: 2rem;
+  padding-bottom: 3rem;
+}
+.hub-notice {
+  margin: 0.75rem auto 0;
+  max-width: 56rem;
+}
+.hub-footer {
+  padding: 1.5rem;
+  text-align: center;
+  font-size: 0.8rem;
+}
+
+/* ---- 共通 ---- */
+.hub-muted {
+  color: var(--color-text-secondary);
+}
+.hub-ellipsis {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+.hub-page {
+  display: flex;
+  flex-direction: column;
+  gap: 1.5rem;
+}
+.hub-page-title {
+  font-size: 1.6rem;
+  margin: 0;
+}
+.hub-section {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.hub-section-title {
+  font-size: 1.05rem;
+  margin: 0;
+}
+.hub-group-title {
+  font-size: 0.95rem;
+  font-weight: 500;
+  color: var(--color-text-secondary);
+  margin: 0.5rem 0 0;
+}
+.hub-subtitle {
+  font-size: 0.9rem;
+  margin: 0.5rem 0 0.25rem;
+}
+.hub-grid {
+  display: grid;
+  gap: 1rem;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+}
+.hub-grid-2 {
+  grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr));
+}
+.hub-grid-3 {
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+}
+.hub-plain-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+}
+.hub-nested {
+  margin: 0.35rem 0 0 1rem;
+}
+.hub-inline-form {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.hub-inline-form .creo-input {
+  flex: 1 1 12rem;
+}
+.hub-ok {
+  color: var(--color-semantic-success-text);
+}
+.hub-error {
+  color: var(--color-semantic-error-text);
+}
+
+/* ---- トップ ---- */
+.hub-hero {
+  padding: 2rem 0 0.5rem;
+}
+.hub-hero-title {
+  font-size: clamp(2rem, 5vw, 3rem);
+  margin: 0;
+  letter-spacing: 0.01em;
+}
+.hub-hero-lead {
+  color: var(--color-text-secondary);
+  margin: 0.5rem 0 0;
+}
+.hub-sign {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+  color: inherit;
+  text-decoration: none;
+}
+.hub-sign-name {
+  font-size: 1.3rem;
+  font-weight: 650;
+}
+.hub-sign-go {
+  margin-top: 0.75rem;
+  color: var(--color-brand-primary);
+}
+
+/* ---- アプリ一覧 ---- */
+.hub-apps {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 0.75rem;
+  grid-template-columns: repeat(auto-fill, minmax(17rem, 1fr));
+}
+.hub-app-card {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  color: inherit;
+  text-decoration: none;
+}
+.hub-app-icon {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  object-fit: contain;
+}
+.hub-app-icon-placeholder {
+  display: grid;
+  place-items: center;
+  background: var(--color-surface-bg-subtle);
+  color: var(--color-text-secondary);
+  font-weight: 650;
+}
+.hub-app-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+/* ---- 玄関 ---- */
+.hub-door-head {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  gap: 1.25rem;
+  align-items: start;
+}
+.hub-door-name {
+  font-size: 1.7rem;
+  margin: 0;
+  line-height: 1.25;
+}
+.hub-door-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.35rem 0 0;
+}
+.hub-door-bio {
+  margin: 0.75rem 0 0;
+  white-space: pre-wrap;
+}
+.hub-pinned {
+  list-style: none;
+  padding: 0;
+  margin: 0.75rem 0 0;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.hub-door-actions {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.hub-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.hub-room-cta {
+  margin-top: 0.6rem;
+}
+.hub-presence {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+}
+.hub-presence > div {
+  display: flex;
+  flex-direction: column;
+  gap: 0.15rem;
+}
+.hub-presence-title {
+  font-size: 1rem;
+}
+.hub-dot {
+  flex: none;
+  width: 0.6rem;
+  height: 0.6rem;
+  margin-top: 0.45rem;
+  border-radius: 50%;
+  background: var(--color-semantic-success);
+  box-shadow: 0 0 0 4px var(--color-semantic-success-subtle);
+  animation: hub-pulse 2.4s ease-in-out infinite;
+}
+.hub-dot[data-liveness="grace"] {
+  background: var(--color-semantic-warning);
+  box-shadow: 0 0 0 4px var(--color-semantic-warning-subtle);
+  animation: none;
+}
+@keyframes hub-pulse {
+  50% {
+    box-shadow: 0 0 0 7px var(--color-semantic-success-subtle);
+  }
+}
+
+/* ---- 会話 stream ---- */
+.hub-stream {
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  margin-top: 0.75rem;
+}
+.hub-stream-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+.hub-stream-title {
+  font-weight: 600;
+}
+.hub-live {
+  font-size: 0.8rem;
+  color: var(--color-text-tertiary);
+}
+.hub-live[data-state="live"] {
+  color: var(--color-semantic-success-text);
+}
+.hub-live[data-state="revoked"],
+.hub-live[data-state="error"] {
+  color: var(--color-semantic-error-text);
+}
+.hub-messages {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 24rem;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+}
+.hub-message {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: 0.6rem;
+  align-items: baseline;
+  padding: 0.35rem 0;
+  border-bottom: 1px solid var(--color-surface-border-subtle);
+}
+.hub-message-who {
+  font-size: 0.8rem;
+  color: var(--color-text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+.hub-message-body {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.hub-message[data-tombstone="true"] .hub-message-body {
+  color: var(--color-text-disabled);
+  font-style: italic;
+}
+.hub-message-when {
+  font-size: 0.75rem;
+  color: var(--color-text-tertiary);
+}
+.hub-empty {
+  padding: 0.5rem 0;
+}
+.hub-composer {
+  display: flex;
+  gap: 0.5rem;
+  align-items: flex-end;
+}
+.hub-composer textarea {
+  flex: 1;
+  resize: vertical;
+}
+
+/* ---- 玄関を整える ---- */
+.hub-editor {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+.hub-editor-grid {
+  display: grid;
+  gap: 0.6rem;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+}
+.hub-toggle {
+  display: flex;
+  gap: 0.65rem;
+  align-items: flex-start;
+  cursor: pointer;
+}
+.hub-toggle > span {
+  display: flex;
+  flex-direction: column;
+}
+.hub-toggle-compact {
+  align-items: center;
+}
+.hub-switch {
+  flex: none;
+  position: relative;
+  width: 2.4rem;
+  height: 1.4rem;
+  padding: 0;
+  border: 1px solid var(--color-surface-border);
+  border-radius: 999px;
+  background: var(--color-surface-bg-emphasis);
+  cursor: pointer;
+  transition: background 0.15s ease;
+}
+.hub-switch-thumb {
+  position: absolute;
+  top: 0.15rem;
+  left: 0.15rem;
+  width: 1rem;
+  height: 1rem;
+  border-radius: 50%;
+  background: var(--color-surface-surface);
+  box-shadow: 0 1px 2px var(--color-shadow-base);
+  transition: transform 0.15s ease;
+}
+.hub-switch[aria-checked="true"] {
+  background: var(--color-brand-primary);
+  border-color: var(--color-brand-primary);
+}
+.hub-switch[aria-checked="true"] .hub-switch-thumb {
+  transform: translateX(1rem);
+}
+.hub-switch:focus-visible {
+  outline: 2px solid var(--color-focus-ring-color);
+  outline-offset: 2px;
+}
+.hub-link-row,
+.hub-room-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  justify-content: space-between;
+}
+.hub-editor-actions {
+  display: flex;
+  justify-content: flex-end;
+}
+
+@media (max-width: 40rem) {
+  .hub-topbar {
+    flex-wrap: wrap;
+  }
+  .hub-door-head {
+    grid-template-columns: 1fr;
+  }
+  .hub-message {
+    grid-template-columns: 1fr;
+    gap: 0.1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hub-dot {
+    animation: none;
+  }
+  .hub-switch,
+  .hub-switch-thumb {
+    transition: none;
+  }
+}

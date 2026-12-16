@@ -1,0 +1,394 @@
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
+import { formatDay } from "../format";
+import { HubError } from "../hub";
+import type { Session } from "../session";
+import type { Me, Publisher } from "../types";
+
+const HANDLE = /^[a-z0-9][a-z0-9-]{0,30}$/;
+const DAY = 24 * 60 * 60 * 1000;
+const ROLE: Record<string, string> = {
+	owner: "持ち主",
+	admin: "管理者",
+	member: "メンバー",
+};
+
+/**
+ * `/settings`: 並びは「Creo ID が持つもの（見るだけ）」→「ここで変えられるもの（handle・呼び名）」→「名義と公開 URL」。
+ * handle は初回 claim も改名も `account.ChangeHandle`（改名後 30 日は固定、旧 handle は 100 日取り置き）。
+ */
+export function SettingsPage(props: { session: Session }) {
+	const s = props.session;
+	const [handle, setHandle] = createSignal("");
+	const [name, setName] = createSignal("");
+	const [busy, setBusy] = createSignal(false);
+	const [message, setMessage] = createSignal<{
+		tone: "ok" | "error";
+		text: string;
+	} | null>(null);
+	const [publishers, setPublishers] = createSignal<Publisher[] | null>(null);
+
+	createEffect(
+		() => s.me(),
+		(me) => {
+      setName(me?.displayName ?? "");
+    },
+	);
+
+	createEffect(
+		() => ({ hub: s.hub(), me: s.me() }),
+		({ hub, me }) => {
+			if (!hub || !me) {
+        setPublishers(null);
+        return;
+      }
+			hub
+				.call<{ publishers: Publisher[] }>("account", "ListPublishers")
+				.then((r) => setPublishers(r.publishers))
+				.catch(() => setPublishers(null));
+		},
+	);
+
+	/** 改名後 30 日は固定。まだ固定中なら解除の日時。 */
+	const coolingUntil = createMemo(() => {
+		const at = s.me()?.handleChangedAt;
+		if (!at) return null;
+		const until = new Date(new Date(at).getTime() + 30 * DAY);
+		return until > new Date() ? until.toISOString() : null;
+	});
+
+	async function changeHandle(ev: Event) {
+		ev.preventDefault();
+		const hub = s.hub();
+		const me = s.me();
+		const h = handle().trim().toLowerCase();
+		if (!hub || !me || busy()) return;
+		if (!HANDLE.test(h)) {
+			setMessage({
+				tone: "error",
+				text: "handle は小文字英数とハイフン、31 文字まで（先頭は英数）です。",
+			});
+			return;
+		}
+		setBusy(true);
+		try {
+			const next = await hub.call<Me>("account", "ChangeHandle", { handle: h });
+			s.setMe(next);
+			setHandle("");
+			setMessage({
+				tone: "ok",
+				text:
+					me.handle && me.handle !== h
+						? `@${h} に変えました。@${me.handle} は 100 日間あなたのために取り置きます。`
+						: `@${h} にしました。`,
+			});
+			const pubs = await hub
+				.call<{ publishers: Publisher[] }>("account", "ListPublishers")
+				.catch(() => null);
+			if (pubs) setPublishers(pubs.publishers);
+		} catch (e) {
+			const err = e as HubError;
+			setMessage({
+				tone: "error",
+				text:
+					err.reason === "cooldown" && err.until
+						? `次に変えられるのは ${formatDay(err.until)} からです。`
+						: err.message,
+			});
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function saveName(ev: Event) {
+		ev.preventDefault();
+		const hub = s.hub();
+		if (!hub || busy()) return;
+		setBusy(true);
+		try {
+			const n = name();
+			s.setMe(
+				await hub.call<Me>("account", "UpdateDisplayName", {
+					display_name: n.trim() === "" ? null : n,
+				}),
+			);
+			setMessage({ tone: "ok", text: "呼び名を保存しました。" });
+		} catch (e) {
+			setMessage({ tone: "error", text: (e as Error).message });
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	return (
+		<div class="hub-page hub-settings">
+			<h1 class="hub-page-title">設定</h1>
+			<Show
+				when={s.me()}
+				keyed
+				fallback={
+					<section
+						class="creo-card"
+						data-variant="outlined"
+						data-testid="settings-guest"
+					>
+						<p>
+							Creo Apps で共通の handle
+							と呼び名を設定します。ログインとアカウントは Creo ID
+							が持っています。
+						</p>
+						<Show
+							when={s.canLogin()}
+							fallback={
+								<p class="hub-muted">この環境ではまだログインできません。</p>
+							}
+						>
+							<button
+								type="button"
+								class="creo-btn"
+								data-variant="primary"
+								data-testid="settings-login"
+								onClick={() => s.login("/settings")}
+							>
+								Creo ID でログイン
+							</button>
+						</Show>
+					</section>
+				}
+			>
+				{(me) => {
+					const id = s.claims();
+					return (
+						<>
+							<Show when={message()} keyed>
+								{(m) => (
+									<p
+										class={m.tone === "ok" ? "hub-ok" : "hub-error"}
+										role={m.tone === "ok" ? "status" : "alert"}
+										data-testid="settings-message"
+									>
+										{m.text}
+									</p>
+								)}
+							</Show>
+
+							<section
+								class="creo-card hub-section"
+								data-variant="outlined"
+								data-testid="settings-creo-id"
+							>
+								<h2 class="hub-section-title">Creo ID</h2>
+								<Show
+									when={
+										typeof id.name === "string" ||
+										typeof id.nickname === "string"
+									}
+								>
+									<p>{String(id.name ?? id.nickname)}</p>
+								</Show>
+								<Show when={typeof id.email === "string"}>
+									<p>
+										{String(id.email)}
+										<Show when={id.email_verified === false}>
+											<span class="hub-muted">（未確認）</span>
+										</Show>
+									</p>
+								</Show>
+								<p class="hub-muted">
+									利用者 ID: <code>{me.usrId}</code>
+								</p>
+								<p class="hub-muted">
+									メール、パスワード、ログイン方法は Creo ID
+									で管理します。ここでは見るだけです。
+								</p>
+								<button
+									type="button"
+									class="creo-btn"
+									data-variant="outline"
+									data-testid="logout"
+									onClick={() => void s.logout()}
+								>
+									ログアウト
+								</button>
+							</section>
+
+							<h2 class="hub-group-title">ここで変えられるもの</h2>
+							<section
+								class="creo-card hub-section"
+								data-variant="outlined"
+								data-testid="settings-handle"
+							>
+								<h3 class="hub-subtitle">handle</h3>
+								<Show when={me.handle}>
+									<p>
+										<a href={`/@${me.handle}`}>
+											<strong>@{me.handle}</strong>
+										</a>{" "}
+										<span class="hub-muted">
+											{location.origin}/@{me.handle}
+										</span>
+									</p>
+								</Show>
+								<Show when={me.reservedHandle} keyed>
+									{(r) => (
+										<p class="hub-muted">
+											@{r.handle} は {formatDay(r.expiresAt)}{" "}
+											まであなたのために取り置かれ、新しい住所へ案内します。
+										</p>
+									)}
+								</Show>
+								<form
+									class="hub-inline-form"
+									data-testid="handle-form"
+									onSubmit={changeHandle}
+								>
+									<input
+										class="creo-input"
+										data-testid="handle-input"
+										autocomplete="off"
+										maxlength={31}
+										placeholder={me.handle ?? "mito"}
+										aria-label={me.handle ? "新しい handle" : "handle"}
+										disabled={coolingUntil() !== null}
+										value={handle()}
+										onInput={(e) => setHandle(e.currentTarget.value)}
+									/>
+									<button
+										type="submit"
+										class="creo-btn"
+										data-variant="primary"
+										disabled={
+											busy() || coolingUntil() !== null || !handle().trim()
+										}
+									>
+										{me.handle ? "この handle に変える" : "この handle にする"}
+									</button>
+								</form>
+								<p class="hub-muted" data-testid="handle-note">
+									<Show
+										when={coolingUntil()}
+										keyed
+										fallback={
+											me.handle
+												? "変えると、今の handle は 100 日間あなたのために取り置かれ、その間は新しい住所へ案内します。変えたあと 30 日は再変更できません。"
+												: "小文字英数とハイフン、31 文字まで。Creo Apps で共通の住所になります。必要になるまで決めなくても使えます。"
+										}
+									>
+										{(until) =>
+											`次に変えられるのは ${formatDay(until)} からです（変えたあと 30 日は固定）。`
+										}
+									</Show>
+								</p>
+							</section>
+
+							<section
+								class="creo-card hub-section"
+								data-variant="outlined"
+								data-testid="settings-name"
+							>
+								<h3 class="hub-subtitle">呼び名</h3>
+								<form
+									class="hub-inline-form"
+									data-testid="name-form"
+									onSubmit={saveName}
+								>
+									<input
+										class="creo-input"
+										data-testid="name-input"
+										maxlength={80}
+										placeholder="みと"
+										aria-label="表示される名前"
+										value={name()}
+										onInput={(e) => setName(e.currentTarget.value)}
+									/>
+									<button
+										type="submit"
+										class="creo-btn"
+										data-variant="primary"
+										disabled={busy()}
+									>
+										保存
+									</button>
+								</form>
+								<p class="hub-muted">
+									自由に付けられて、同じ名前の人がいても構いません。
+								</p>
+							</section>
+
+							<Show when={publishers()} keyed>
+								{(list) => (
+									<>
+										<h2 class="hub-group-title">名義と読める公開 URL</h2>
+										<section
+											class="creo-card hub-section"
+											data-variant="outlined"
+											data-testid="settings-publishers"
+										>
+											<Show
+												when={list.length > 0}
+												fallback={
+													<p class="hub-muted">
+														handle を決めると、自分の名義で公開できます。
+													</p>
+												}
+											>
+												<ul class="hub-plain-list">
+													<For each={list}>
+														{(p) => (
+															<li class="hub-publisher">
+																<a href={p.canonicalPath}>@{p.handle}</a>{" "}
+																<span class="hub-muted">
+																	{p.accountType === "organization"
+																		? `団体・${ROLE[p.role ?? ""] ?? p.role}`
+																		: "あなた"}
+																</span>{" "}
+																<Show
+																	when={
+																		p.role === null ||
+																		p.role === "owner" ||
+																		p.role === "admin"
+																	}
+																>
+																	<a
+																		class="hub-muted"
+																		href={`${p.canonicalPath}`}
+																		data-testid={`arrange-${p.handle}`}
+																	>
+																		玄関を整える →
+																	</a>
+																</Show>
+																<Show when={p.publications.length > 0}>
+																	<ul class="hub-plain-list hub-nested">
+																		<For each={p.publications}>
+																			{(x) => (
+																				<li>
+																					<a href={x.canonicalPath}>
+																						{x.title ?? x.slug}
+																					</a>{" "}
+																					<span class="hub-muted">
+																						@{p.handle}/{x.slug}
+																					</span>
+																				</li>
+																			)}
+																		</For>
+																	</ul>
+																</Show>
+															</li>
+														)}
+													</For>
+												</ul>
+											</Show>
+											<p class="hub-muted">
+												読める公開 URL は Creo Memories の lab
+												以上のプランで、アプリから作れます。ここでは一覧だけ見られます。
+											</p>
+										</section>
+									</>
+								)}
+							</Show>
+						</>
+					);
+				}}
+			</Show>
+		</div>
+	);
+}

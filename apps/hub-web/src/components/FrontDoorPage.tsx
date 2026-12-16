@@ -1,0 +1,571 @@
+import {
+	createEffect,
+	createMemo,
+	createSignal,
+	For,
+	onCleanup,
+	Show,
+} from "solid-js";
+import { formatDay, formatWhen } from "../format";
+import type { HubApi } from "../hub";
+import { roomSlugFromHash } from "../route";
+import type { Session } from "../session";
+import type {
+	ActivityItem,
+	FrontDoor,
+	PresenceCard,
+	Publisher,
+	Room,
+} from "../types";
+import { DoorEditor } from "./DoorEditor";
+import { RoomStream } from "./RoomStream";
+
+const isHttps = (u: string) => /^https:\/\//i.test(u);
+
+function initials(name: string): string {
+	return [...name.replace(/^@/, "")].slice(0, 2).join("").toUpperCase();
+}
+
+function presenceLine(c: PresenceCard): { title: string; detail: string } {
+	const s = c.summary as Record<string, unknown>;
+	switch (c.kind) {
+		case "vp-world":
+			return {
+				title: String(s.name ?? "VP World"),
+				detail:
+					s.activeLanes != null
+						? `${s.activeLanes} lane が動いています`
+						: "VP World",
+			};
+		case "club-field":
+			return {
+				title: String(s.title ?? "Club Field"),
+				detail:
+					s.occupancy != null ? `${s.occupancy} 人が参加中` : "Club Field",
+			};
+		default:
+			return {
+				title: String(s.statusText ?? "いまここに"),
+				detail: s.app ? `${s.app} から` : "人",
+			};
+	}
+}
+
+const KIND_LABEL: Record<string, string> = {
+	"vp-world": "VP World",
+	"club-field": "Club Field",
+	human: "人",
+};
+
+/** 一つの Room（`@handle#slug`）を引いて stream を出す。Guest でも読める。書くには参加が要る。 */
+function PublicRoom(props: { session: Session; handle: string; slug: string }) {
+	const s = props.session;
+	const [room, setRoom] = createSignal<Room | null>(null);
+	const [missing, setMissing] = createSignal(false);
+	const [joined, setJoined] = createSignal(false);
+	const [error, setError] = createSignal<string | null>(null);
+
+	createEffect(
+		() => ({ hub: s.hub(), slug: props.slug }),
+		({ hub, slug }) => {
+			if (!hub) return;
+			let cancelled = false;
+			setRoom(null);
+			setMissing(false);
+			setJoined(false);
+			hub
+				.call<Room>("rooms", "ResolveRoom", { handle: props.handle, slug })
+				.then((r) => !cancelled && setRoom(r))
+				.catch(() => !cancelled && setMissing(true));
+			return () => {
+				cancelled = true;
+			};
+		},
+	);
+
+	async function join() {
+		const hub = s.hub();
+		const r = room();
+		if (!r) return;
+		if (!s.loggedIn())
+			return s.login(undefined, {
+				action: "join",
+				handle: props.handle,
+				slug: props.slug,
+			});
+		try {
+			await hub?.call("rooms", "JoinPublicRoom", { room_id: r.roomId });
+			setJoined(true);
+		} catch (e) {
+			setError((e as Error).message);
+		}
+	}
+
+	return (
+		<div class="hub-room">
+			<Show when={missing()}>
+				<p class="hub-muted">
+					#{props.slug} は見つかりません（非公開か、まだありません）。
+				</p>
+			</Show>
+			<Show when={room()} keyed>
+				{(r) => (
+					<>
+						<RoomStream
+							session={s}
+							roomId={r.roomId}
+							postable={joined()}
+							label={`@${props.handle}#${r.slug ?? r.name}`}
+						/>
+						<Show when={!joined()}>
+							<div class="hub-room-cta">
+								<Show
+									when={s.loggedIn()}
+									fallback={
+										<Show when={s.canLogin()}>
+											<button
+												type="button"
+												class="creo-btn"
+												data-variant="outline"
+												data-testid="join-login"
+												onClick={() => void join()}
+											>
+												ログインして会話に参加する
+											</button>
+										</Show>
+									}
+								>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="primary"
+										data-testid="join-room"
+										onClick={() => void join()}
+									>
+										参加して発言する
+									</button>
+								</Show>
+							</div>
+						</Show>
+					</>
+				)}
+			</Show>
+			<Show when={error()}>
+				<p class="hub-error" role="alert">
+					{error()}
+				</p>
+			</Show>
+		</div>
+	);
+}
+
+/** `/@{handle}` と `/@{handle}#{room}`: 名義の正面玄関。表示は全部 `frontdoor.GetFrontDoor` の reply に従う。 */
+export function FrontDoorPage(props: { session: Session; handle: string }) {
+	const s = props.session;
+	const [door, setDoor] = createSignal<FrontDoor | null>(null);
+	const [missing, setMissing] = createSignal(false);
+	const [activity, setActivity] = createSignal<ActivityItem[]>([]);
+	const [cursor, setCursor] = createSignal<string | null>(null);
+	const [selected, setSelected] = createSignal<string | null>(
+		roomSlugFromHash(location.hash),
+	);
+	const [publishers, setPublishers] = createSignal<Publisher[]>([]);
+	const [editing, setEditing] = createSignal(false);
+	const [contact, setContact] = createSignal<Room | null>(null);
+	const [busy, setBusy] = createSignal(false);
+
+	const onHash = () => setSelected(roomSlugFromHash(location.hash));
+	window.addEventListener("hashchange", onHash);
+	onCleanup(() => window.removeEventListener("hashchange", onHash));
+
+	const canEdit = createMemo(() => {
+		const me = s.me();
+		if (!me) return false;
+		if (me.handle === props.handle) return true;
+		return publishers().some(
+			(p) =>
+				p.handle === props.handle && (p.role === "owner" || p.role === "admin"),
+		);
+	});
+
+	async function load(hub: HubApi) {
+		try {
+			const d = await hub.call<FrontDoor>("frontdoor", "GetFrontDoor", {
+				handle: props.handle,
+			});
+			setDoor(d);
+			setActivity(d.activity?.items ?? []);
+			setCursor(d.activity?.nextCursor ?? null);
+			document.title = `${d.displayName ?? `@${d.handle}`} — Chronista Hub`;
+			if (hub.authenticated) {
+				const pubs = await hub
+					.call<{ publishers: Publisher[] }>("account", "ListPublishers")
+					.catch(() => null);
+				setPublishers(pubs?.publishers ?? []);
+				await resume();
+			}
+		} catch {
+			setMissing(true);
+		}
+	}
+
+	/** ログイン前に押したボタンを、戻ってきたあと 1 回だけ実行する。 */
+	async function resume() {
+		const p = s.takePending(props.handle);
+		if (!p) return;
+		if (p.action === "follow" && !door()?.isFollowing) await toggleFollow();
+		else if (p.action === "contact") await openContact();
+		else if (p.action === "join" && p.slug) setSelected(p.slug);
+	}
+
+	createEffect(
+		() => s.hub(),
+		(hub) => {
+			if (hub) void load(hub);
+		},
+	);
+
+	async function toggleFollow() {
+		const d = door();
+		const hub = s.hub();
+		if (!d || !hub) return;
+		if (!s.loggedIn())
+			return s.login(undefined, { action: "follow", handle: props.handle });
+		setBusy(true);
+		try {
+			const r = await hub.call<{ following: boolean; followerCount: number }>(
+				"frontdoor",
+				d.isFollowing ? "Unfollow" : "Follow",
+				{ handle: props.handle },
+			);
+			setDoor({
+				...d,
+				isFollowing: r.following,
+				followerCount: r.followerCount,
+			});
+		} catch (e) {
+			s.setNotice({ tone: "error", text: (e as Error).message });
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function openContact() {
+		const hub = s.hub();
+		if (!hub) return;
+		if (!s.loggedIn())
+			return s.login(undefined, { action: "contact", handle: props.handle });
+		try {
+			setContact(
+				await hub.call<Room>("frontdoor", "OpenDirectContact", {
+					handle: props.handle,
+				}),
+			);
+		} catch (e) {
+			s.setNotice({ tone: "error", text: (e as Error).message });
+		}
+	}
+
+	async function more() {
+		const hub = s.hub();
+		const c = cursor();
+		if (!hub || !c) return;
+		try {
+			const d = await hub.call<FrontDoor>("frontdoor", "GetFrontDoor", {
+				handle: props.handle,
+				activity_cursor: c,
+			});
+			setActivity((xs) => [...xs, ...(d.activity?.items ?? [])]);
+			setCursor(d.activity?.nextCursor ?? null);
+		} catch (e) {
+			s.setNotice({ tone: "error", text: (e as Error).message });
+		}
+	}
+
+	function pick(slug: string) {
+		history.replaceState(null, "", `${location.pathname}#${slug}`);
+		setSelected(slug);
+	}
+
+	return (
+		<div class="hub-page hub-door">
+			<Show when={missing()}>
+				<div class="creo-empty-state">
+					<p class="creo-empty-state-title">
+						@{props.handle} の玄関を開けられませんでした
+					</p>
+					<p class="creo-empty-state-description">
+						名前が変わったか、いまは公開されていません。
+					</p>
+				</div>
+			</Show>
+			<Show when={door()} keyed>
+				{(d) => (
+					<>
+						<header class="hub-door-head creo-card" data-variant="elevated">
+							<div
+								class="creo-avatar"
+								data-size="xl"
+								data-shape={
+									d.accountType === "organization" ? "square" : undefined
+								}
+							>
+								<span class="creo-avatar-initials">
+									{initials(d.displayName ?? d.handle)}
+								</span>
+							</div>
+							<div class="hub-door-id">
+								<h1 class="hub-door-name" data-testid="door-name">
+									{d.displayName ?? `@${d.handle}`}
+								</h1>
+								<p class="hub-door-meta">
+									<span data-testid="door-handle">@{d.handle}</span>
+									<span
+										class="creo-badge"
+										data-variant={
+											d.accountType === "organization" ? "brand" : "info"
+										}
+										data-testid="door-kind"
+									>
+										{d.accountType === "organization" ? "団体" : "個人"}
+									</span>
+									<span class="hub-muted" data-testid="door-followers">
+										フォロワー {d.followerCount}
+									</span>
+								</p>
+								<Show when={d.bio}>
+									<p class="hub-door-bio" data-testid="door-bio">
+										{d.bio}
+									</p>
+								</Show>
+								<Show when={d.pinnedLinks.some((l) => isHttps(l.url))}>
+									<ul class="hub-pinned">
+										<For each={d.pinnedLinks.filter((l) => isHttps(l.url))}>
+											{(l) => (
+												<li>
+													<a
+														class="creo-btn"
+														data-variant="outline"
+														data-size="s"
+														href={l.url}
+														rel="noopener noreferrer"
+														target="_blank"
+														data-testid="pinned-link"
+													>
+														{l.label} ↗
+													</a>
+												</li>
+											)}
+										</For>
+									</ul>
+								</Show>
+							</div>
+							<div class="hub-door-actions">
+								<Show when={d.toggles.allowFollow || d.isFollowing}>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant={d.isFollowing ? "secondary" : "primary"}
+										aria-pressed={d.isFollowing ? "true" : "false"}
+										data-testid="follow"
+										disabled={busy()}
+										onClick={() => void toggleFollow()}
+									>
+										{d.isFollowing ? "フォロー中" : "フォローする"}
+									</button>
+								</Show>
+								<Show when={d.toggles.allowDirectContact}>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="outline"
+										data-testid="contact"
+										onClick={() => void openContact()}
+									>
+										声をかける
+									</button>
+								</Show>
+								<Show when={canEdit()}>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="ghost"
+										aria-expanded={editing() ? "true" : "false"}
+										data-testid="door-editor-toggle"
+										onClick={() => setEditing((x) => !x)}
+									>
+										玄関を整える
+									</button>
+								</Show>
+							</div>
+						</header>
+
+						<Show when={editing() && canEdit()}>
+							<DoorEditor
+								session={s}
+								door={d}
+								onSaved={(n) => {
+									setDoor({
+										...n,
+										isFollowing: n.isFollowing ?? d.isFollowing,
+									});
+									setActivity(n.activity?.items ?? []);
+									setCursor(n.activity?.nextCursor ?? null);
+								}}
+							/>
+						</Show>
+
+						<Show when={contact()} keyed>
+							{(r) => (
+								<section class="hub-section" data-testid="contact-panel">
+									<h2 class="hub-section-title">@{d.handle} との 1 対 1</h2>
+									<RoomStream
+										session={s}
+										roomId={r.roomId}
+										postable={true}
+										label="1 対 1 の窓口"
+									/>
+								</section>
+							)}
+						</Show>
+
+						<Show when={d.publicRooms}>
+							<section class="hub-section" data-testid="rooms-section">
+								<h2 class="hub-section-title">公開 Room</h2>
+								<div class="hub-chips" role="list">
+									<For
+										each={(d.publicRooms ?? []).filter((r) => r.slug)}
+										fallback={
+											<span class="hub-muted">
+												公開 Room はまだありません。
+											</span>
+										}
+									>
+										{(r) => (
+											<button
+												type="button"
+												role="listitem"
+												class="creo-btn"
+												data-variant={
+													selected() === r.slug ? "primary" : "outline"
+												}
+												data-size="s"
+												aria-pressed={selected() === r.slug ? "true" : "false"}
+												data-testid={`room-chip-${r.slug}`}
+												onClick={() => pick(r.slug!)}
+											>
+												#{r.slug}
+											</button>
+										)}
+									</For>
+								</div>
+								<Show when={selected()} keyed>
+									{(slug) => (
+										<PublicRoom session={s} handle={d.handle} slug={slug} />
+									)}
+								</Show>
+							</section>
+						</Show>
+
+						<Show when={d.presence}>
+							<section class="hub-section" data-testid="presence-section">
+								<h2 class="hub-section-title">いまの気配</h2>
+								<div class="hub-grid">
+									<For
+										each={d.presence ?? []}
+										fallback={<p class="hub-muted">いまは静かです。</p>}
+									>
+										{(c) => {
+											const line = presenceLine(c);
+											return (
+												<article
+													class="creo-card hub-presence"
+													data-variant="outlined"
+													data-testid="presence-card"
+												>
+													<span
+														class="hub-dot"
+														data-liveness={c.liveness}
+														aria-hidden="true"
+													/>
+													<div>
+														<span class="creo-badge" data-size="s">
+															{KIND_LABEL[c.kind] ?? c.kind}
+														</span>
+														<strong class="hub-presence-title">
+															{line.title}
+														</strong>
+														<span class="hub-muted">{line.detail}</span>
+													</div>
+												</article>
+											);
+										}}
+									</For>
+								</div>
+							</section>
+						</Show>
+
+						<Show when={d.activity}>
+							<section class="hub-section" data-testid="activity-section">
+								<h2 class="hub-section-title">Activity</h2>
+								<ol class="creo-timeline">
+									<For
+										each={activity()}
+										fallback={<li class="hub-muted">まだ何もありません。</li>}
+									>
+										{(a) => (
+											<li
+												class="creo-timeline-item"
+												data-testid="activity-item"
+											>
+												<span class="creo-timeline-marker" aria-hidden="true" />
+												<div class="creo-timeline-content">
+													<p class="creo-timeline-meta">
+														<span class="creo-badge" data-size="s">
+															{a.kind}
+														</span>{" "}
+														<time
+															datetime={a.publishedAt}
+															title={formatWhen(a.publishedAt)}
+														>
+															{formatDay(a.publishedAt)}
+														</time>
+													</p>
+													<p class="creo-timeline-title">{a.title}</p>
+													<Show when={a.summary}>
+														<p class="creo-timeline-description">{a.summary}</p>
+													</Show>
+													<Show when={a.url && isHttps(a.url)}>
+														<a
+															href={a.url!}
+															rel="noopener noreferrer"
+															target="_blank"
+															data-testid="activity-link"
+														>
+															全文を読む →
+														</a>
+													</Show>
+												</div>
+											</li>
+										)}
+									</For>
+								</ol>
+								<Show when={cursor()}>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="ghost"
+										data-testid="activity-more"
+										onClick={() => void more()}
+									>
+										もっと見る
+									</button>
+								</Show>
+							</section>
+						</Show>
+					</>
+				)}
+			</Show>
+		</div>
+	);
+}

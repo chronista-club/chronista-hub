@@ -1,0 +1,390 @@
+import { render } from "@solidjs/web";
+import { App } from "../../src/components/App";
+import {
+	$,
+	$$,
+	assert,
+	CENTER,
+	CFG,
+	click,
+	door,
+	harness,
+	ME,
+	msg,
+	submit,
+	tick,
+	type,
+} from "./fixtures";
+
+const token = "h.eyJzdWIiOiJtaXRvIn0.s";
+
+function mount(session: Parameters<typeof App>[0]["session"]) {
+	const root = document.getElementById("root")!;
+	root.innerHTML = "";
+	return render(() => <App session={session} />, root);
+}
+
+async function guestSeesTheFrontDoorAndTheCenterStream() {
+	history.replaceState(null, "", "/@anycreative#center");
+	const h = await harness(CFG, {
+		GetFrontDoor: (p) =>
+			p.activity_cursor
+				? door({
+						activity: {
+							items: [
+								{
+									...door().activity!.items[0],
+									itemKey: "older",
+									title: "Older",
+								},
+							],
+							nextCursor: null,
+						},
+					})
+				: door(),
+		ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
+		__messages: () => [msg(1, "おはよう")],
+	});
+	const dispose = mount(h.session);
+	await tick(6);
+
+	assert(
+		$('[data-testid="door-name"]')?.textContent === "ANYCREATIVE",
+		"display name",
+	);
+	assert(
+		$('[data-testid="door-handle"]')?.textContent === "@anycreative",
+		"@handle",
+	);
+	assert($('[data-testid="door-kind"]')?.textContent === "団体", "kind badge");
+	assert(
+		$('[data-testid="door-bio"]')?.textContent === "つくる人たちの集まり",
+		"bio",
+	);
+	assert(
+		$('[data-testid="door-followers"]')?.textContent?.includes("12"),
+		"follower count",
+	);
+	const discord = $<HTMLAnchorElement>('[data-testid="pinned-link"]');
+	assert(
+		discord?.getAttribute("href") === "https://discord.gg/anycreative",
+		"pinned link href",
+	);
+	assert(discord?.getAttribute("rel")?.includes("noopener"), "pinned link rel");
+
+	// #center は初期表示で選ばれ、Guest のまま stream を購読する。
+	assert(
+		$('[data-testid="room-chip-center"]')?.getAttribute("aria-pressed") ===
+			"true",
+		"center auto-selected",
+	);
+	assert(
+		h.hub.last("ResolveRoom")?.payload.slug === "center",
+		"resolve by handle + slug",
+	);
+	assert(
+		h.hub.subscriptions[0]?.roomId === "rm_anycreativecenter",
+		"subscribed",
+	);
+	assert(
+		$('[data-testid="room-messages"]')?.textContent?.includes("おはよう"),
+		"snapshot shown",
+	);
+	h.hub.subscriptions[0].push({ kind: "message", message: msg(2, "新着です") });
+	await tick();
+	assert(
+		$('[data-testid="room-messages"]')?.textContent?.includes("新着です"),
+		"pushed message shown",
+	);
+	assert(!$('[data-testid="composer"]'), "guests cannot post");
+	assert(
+		$('[data-testid="join-login"]'),
+		"guests are invited to log in to join",
+	);
+
+	// 気配と Activity は reply にキーがあるときだけ。
+	assert($$('[data-testid="presence-card"]').length === 2, "presence cards");
+	assert(
+		$('[data-testid="presence-section"]')?.textContent?.includes(
+			"Studio World",
+		),
+		"vp-world name",
+	);
+	assert(
+		$('[data-testid="presence-section"]')?.textContent?.includes("4"),
+		"club-field occupancy",
+	);
+	const read = $<HTMLAnchorElement>('[data-testid="activity-link"]');
+	assert(read?.textContent?.includes("全文を読む"), "activity read link");
+	assert(
+		read?.getAttribute("href") === "https://app.creo-memories.in/r/atl_ship",
+		"activity href",
+	);
+	await click('[data-testid="activity-more"]');
+	assert(
+		h.hub.last("GetFrontDoor")?.payload.activity_cursor === "c1",
+		"paged with nextCursor",
+	);
+	assert(
+		$$('[data-testid="activity-item"]').length === 2,
+		"older items appended",
+	);
+	assert(!$('[data-testid="activity-more"]'), "no more pages");
+
+	// Follow は Creo ID へ。戻ってから実行する控えを残す。
+	await click('[data-testid="follow"]');
+	assert(
+		h.assigned[0]?.startsWith("https://id.creo-memories.in/authorize?"),
+		"went to Creo ID",
+	);
+	assert(
+		JSON.parse(h.storage.getItem("hub.pending")!).action === "follow",
+		"pending follow saved",
+	);
+	assert(
+		h.storage.getItem("hub.auth.return_to") === "/@anycreative#center",
+		"returns to the same door",
+	);
+	assert(!$('[data-testid="door-editor-toggle"]'), "guests cannot edit");
+	dispose();
+}
+
+async function sectionsThatAreOffAreNotDrawn() {
+	history.replaceState(null, "", "/@anycreative");
+	const off = door({
+		presence: undefined,
+		activity: undefined,
+		publicRooms: undefined,
+	});
+	off.toggles = {
+		...off.toggles,
+		allowFollow: false,
+		allowDirectContact: false,
+		showPublicRooms: false,
+	};
+	const h = await harness(CFG, { GetFrontDoor: () => off });
+	const dispose = mount(h.session);
+	await tick(4);
+	assert(!$('[data-testid="presence-section"]'), "presence off");
+	assert(!$('[data-testid="activity-section"]'), "activity off");
+	assert(!$('[data-testid="rooms-section"]'), "rooms off");
+	assert(!$('[data-testid="follow"]'), "follow off");
+	assert(!$('[data-testid="contact"]'), "contact off");
+	dispose();
+}
+
+async function untrustedTextStaysText() {
+	history.replaceState(null, "", "/@evil");
+	const h = await harness(
+		{ ...CFG, route: { page: "frontdoor", handle: "evil" } },
+		{
+			GetFrontDoor: () =>
+				door({
+					handle: "evil",
+					displayName: "<img src=x onerror=alert(1)>",
+					bio: "<script>alert(1)</script>",
+					pinnedLinks: [{ label: "x", url: "javascript:alert(1)" }],
+				}),
+		},
+	);
+	const dispose = mount(h.session);
+	await tick(4);
+	assert(!document.querySelector("#root img[src=x]"), "no injected img");
+	assert(!document.querySelector("#root script"), "no injected script");
+	assert(
+		$('[data-testid="door-bio"]')?.textContent === "<script>alert(1)</script>",
+		"bio as text",
+	);
+	assert(!$('[data-testid="pinned-link"]'), "non-https links are dropped");
+	dispose();
+}
+
+async function afterLoginThePendingFollowRunsAndMembersCanTalk() {
+	history.replaceState(null, "", "/@anycreative#center");
+	const storageWithPending = (await import("../../src/auth")).memoryStorage();
+	storageWithPending.setItem(
+		"hub.pending",
+		JSON.stringify({ action: "follow", handle: "anycreative" }),
+	);
+	let following = false;
+	const h = await harness(
+		CFG,
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({ publishers: [] }),
+			GetFrontDoor: () => door({ isFollowing: following }),
+			Follow: () => (
+				(following = true), { following: true, followerCount: 13 }
+			),
+			Unfollow: () => (
+				(following = false), { following: false, followerCount: 12 }
+			),
+			ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
+			JoinPublicRoom: () => CENTER,
+			SendMessage: (p) => msg(3, String(p.body), "usr_mito"),
+			OpenDirectContact: () => ({
+				...CENTER,
+				roomId: "rm_direct",
+				slug: null,
+				isPublic: false,
+				kind: "direct",
+				name: "@anycreative",
+			}),
+			__messages: () => [],
+		},
+		{ token, storage: storageWithPending },
+	);
+	const dispose = mount(h.session);
+	await tick(8);
+	assert(h.hub.count("Follow") === 1, "pending follow executed once");
+	assert(h.storage.getItem("hub.pending") === null, "pending consumed");
+	assert(
+		$('[data-testid="follow"]')?.getAttribute("aria-pressed") === "true",
+		"now following",
+	);
+	assert(
+		$('[data-testid="door-followers"]')?.textContent?.includes("13"),
+		"count updated",
+	);
+
+	await click('[data-testid="join-room"]');
+	assert(
+		h.hub.last("JoinPublicRoom")?.payload.room_id === "rm_anycreativecenter",
+		"joined",
+	);
+	await type('[data-testid="composer-input"]', "参加しました");
+	await submit('[data-testid="composer"]');
+	assert(h.hub.last("SendMessage")?.payload.body === "参加しました", "sent");
+	assert(
+		$<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === "",
+		"composer cleared",
+	);
+
+	await click('[data-testid="follow"]');
+	assert(h.hub.count("Unfollow") === 1, "toggle to unfollow");
+
+	await click('[data-testid="contact"]');
+	assert(h.hub.count("OpenDirectContact") === 1, "direct contact opened");
+	assert(
+		h.hub.subscriptions.some((s) => s.roomId === "rm_direct"),
+		"subscribed to the 1:1 room",
+	);
+	assert($('[data-testid="contact-panel"]'), "1:1 panel shown");
+	assert(
+		$('[data-testid="contact-panel"] [data-testid="composer"]'),
+		"can write in the 1:1 room",
+	);
+	dispose();
+}
+
+async function ownersArrangeTheirFrontDoorInline() {
+	history.replaceState(null, "", "/@anycreative");
+	const h = await harness(
+		CFG,
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({
+				publishers: [
+					{
+						usrId: "usr_mito",
+						handle: "mito",
+						accountType: "user",
+						canonicalPath: "/@mito",
+						role: null,
+						publications: [],
+					},
+					{
+						usrId: "usr_anycreative",
+						handle: "anycreative",
+						accountType: "organization",
+						canonicalPath: "/@anycreative",
+						role: "admin",
+						publications: [],
+					},
+				],
+			}),
+			GetFrontDoor: () => door({ isFollowing: false }),
+			UpdateFrontDoor: (p) =>
+				door({
+					isFollowing: false,
+					bio: (p.bio as string) ?? "つくる人たちの集まり",
+				}),
+			ListRooms: () => ({
+				rooms: [
+					CENTER,
+					{
+						...CENTER,
+						roomId: "rm_priv",
+						name: "内輪",
+						slug: null,
+						isPublic: false,
+					},
+				],
+				invites: [],
+			}),
+			CreateRoom: (p) => ({
+				...CENTER,
+				roomId: "rm_new",
+				name: p.name,
+				slug: p.slug,
+				isPublic: p.is_public,
+			}),
+			UpdateRoom: (p) => ({ ...CENTER, isPublic: p.is_public }),
+			ResolveRoom: () => CENTER,
+		},
+		{ token },
+	);
+	const dispose = mount(h.session);
+	await tick(6);
+	await click('[data-testid="door-editor-toggle"]');
+	assert($('[data-testid="door-editor"]'), "editor open");
+	await click('[data-testid="toggle-showActivity"]');
+	await type('[data-testid="editor-bio"]', "新しい紹介");
+	await type('[data-testid="new-link-label"]', "Discord 2");
+	await type('[data-testid="new-link-url"]', "https://discord.gg/two");
+	await click('[data-testid="add-link"]');
+	await click('[data-testid="remove-link-0"]');
+	await click('[data-testid="save-door"]');
+	const upd = h.hub.last("UpdateFrontDoor")!.payload;
+	assert(upd.handle === "anycreative", "update for this handle");
+	assert(upd.show_activity === false, "toggle sent");
+	assert(upd.bio === "新しい紹介", "bio sent");
+	assert(
+		JSON.stringify(upd.pinned_links) ===
+			JSON.stringify([{ label: "Discord 2", url: "https://discord.gg/two" }]),
+		"links sent",
+	);
+
+	// 公開 Room: 自分の名義の Room を一覧し、公開を切り替え、新しく作る。
+	assert(
+		$('[data-testid="owned-room-rm_priv"]'),
+		"private room listed for owners",
+	);
+	await click('[data-testid="room-public-rm_anycreativecenter"]');
+	const ur = h.hub.last("UpdateRoom")!.payload;
+	assert(
+		ur.room_id === "rm_anycreativecenter" && ur.is_public === false,
+		"stream turned off",
+	);
+	await type('[data-testid="new-room-name"]', "広場");
+	await type('[data-testid="new-room-slug"]', "plaza");
+	await click('[data-testid="new-room-public"]');
+	await submit('[data-testid="new-room"]');
+	const cr = h.hub.last("CreateRoom")!.payload;
+	assert(
+		cr.name === "広場" &&
+			cr.slug === "plaza" &&
+			cr.is_public === true &&
+			cr.org === "anycreative",
+		"room created",
+	);
+	dispose();
+}
+
+export async function runSuite() {
+	await guestSeesTheFrontDoorAndTheCenterStream();
+	await sectionsThatAreOffAreNotDrawn();
+	await untrustedTextStaysText();
+	await afterLoginThePendingFollowRunsAndMembersCanTalk();
+	await ownersArrangeTheirFrontDoorInline();
+}

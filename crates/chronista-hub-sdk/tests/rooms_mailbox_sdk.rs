@@ -46,7 +46,7 @@ struct LiveHub {
 
 impl LiveHub {
     async fn spawn(cfg: PresenceConfig) -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let db = connect_mem("chronista", "mailbox-sdk-test").await?;
         let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
         run_pending_migrations(&db, &migrations).await?;

@@ -772,7 +772,7 @@ async fn unison_verified_world_updates_room_groups_and_removal_retracts_subscrip
 -> anyhow::Result<()> {
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::{ProtocolClient, network::channel::UnisonChannel};
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let h = hub().await;
     h.org("team").await;
     h.member("/v1/orgs/team", "bob").await;

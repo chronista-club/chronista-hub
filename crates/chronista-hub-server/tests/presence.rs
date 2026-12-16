@@ -827,7 +827,7 @@ mod unison_surface {
     const WAIT: Duration = Duration::from_secs(5);
 
     async fn spawn(cfg: PresenceConfig) -> Result<(ServerHandle, String, Storage)> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let st = storage().await;
         let handle = spawn_unison_with_presence(
             "[::1]:0",
