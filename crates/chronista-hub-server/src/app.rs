@@ -170,6 +170,7 @@ pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Rou
         .route("/{at}/{slug}/", get(crate::profile::publication_slash))
         .merge(presence_routes)
         .merge(crate::rooms::router(state.clone(), presence))
+        .merge(crate::front_door::router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             guard_db,
@@ -848,7 +849,7 @@ async fn publications_of(
 
 const PUBLICATION_SCOPE: &str = "register_publication";
 
-async fn require_app(
+pub(crate) async fn require_app(
     st: &AppState,
     headers: &HeaderMap,
     scope: &str,
@@ -884,6 +885,31 @@ async fn require_app(
     }
 }
 
+/// どれか 1 つの scope を持つ app token を受ける（scope 不足は最後の 403 を返す）。
+pub(crate) async fn require_app_any(
+    st: &AppState,
+    headers: &HeaderMap,
+    scopes: &[&str],
+) -> Result<String, Box<Response>> {
+    let mut last = None;
+    for scope in scopes {
+        match require_app(st, headers, scope).await {
+            Ok(app) => return Ok(app),
+            Err(resp) if resp.status() == StatusCode::FORBIDDEN => last = Some(resp),
+            Err(resp) => return Err(resp),
+        }
+    }
+    Err(last.unwrap_or_else(|| {
+        Box::new(
+            (
+                StatusCode::FORBIDDEN,
+                Json(json!({ "error": "insufficient scope" })),
+            )
+                .into_response(),
+        )
+    }))
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PutPublicationRequest {
@@ -900,7 +926,7 @@ struct DeletePublicationQuery {
     actor_sub: String,
 }
 
-async fn check_publisher(
+pub(crate) async fn check_publisher(
     st: &AppState,
     handle: &str,
     actor_sub: &str,
@@ -963,7 +989,7 @@ async fn check_publisher(
 }
 
 // 読む側で host が変わる生 URL を残さないよう、保存と Location は正規化済みの値に限る。
-fn app_url(url: &str, app: &AppEntry) -> Option<String> {
+pub(crate) fn app_url(url: &str, app: &AppEntry) -> Option<String> {
     let u = reqwest::Url::parse(url).ok()?;
     if u.scheme() != "https"
         || !u.username().is_empty()

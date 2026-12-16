@@ -287,6 +287,21 @@ pub struct Caller {
 }
 
 impl Caller {
+    /// 未ログインの閲覧者。公開 Room の読取系（`storage/mailbox.rs` の `$public_read`）にだけ渡す。
+    /// usr_id / sub は空で、どの membership・owner とも一致しない。
+    pub fn guest() -> Self {
+        Self {
+            usr_id: String::new(),
+            sub: String::new(),
+            memberships: Vec::new(),
+            rooms: BTreeSet::new(),
+        }
+    }
+
+    pub fn is_guest(&self) -> bool {
+        self.usr_id.is_empty()
+    }
+
     pub fn viewer(&self, verified_worlds: BTreeSet<String>) -> ViewerContext {
         ViewerContext {
             usr_id: Some(self.usr_id.clone()),

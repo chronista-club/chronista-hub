@@ -384,6 +384,20 @@ pub async fn spawn_unison_with_presence(
 
     {
         let storage = storage.clone();
+        let hub = presence.clone();
+        let conns = conns.clone();
+        server
+            .register_channel("frontdoor", move |ctx, stream| {
+                let storage = storage.clone();
+                let hub = hub.clone();
+                let conn = conns.get(&ctx);
+                async move { serve_front_door(storage, hub, conn, ctx, stream).await }
+            })
+            .await;
+    }
+
+    {
+        let storage = storage.clone();
         server
             .register_channel("account", move |ctx, stream| {
                 let storage = storage.clone();
@@ -410,7 +424,7 @@ pub async fn spawn_unison_with_presence(
         .await?;
     tracing::info!(
         %addr,
-        "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, account, relay)"
+        "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, frontdoor, account, relay)"
     );
     Ok(handle)
 }
@@ -1119,7 +1133,14 @@ struct RoomsRequest {
     name: Option<String>,
     org: Option<String>,
     node_id: Option<String>,
+    // 未指定と明示 null（slug を外す）を区別する。
+    #[serde(default, deserialize_with = "present")]
+    slug: Option<Option<String>>,
+    is_public: Option<bool>,
 }
+
+/// 未ログイン（または user でない principal）でも呼べる rooms の読取 RPC。公開 Room にだけ効く。
+const GUEST_ROOM_METHODS: &[&str] = &["ResolveRoom", "ListMessages", "SubscribeRoom"];
 
 fn required(field: &Option<String>) -> Result<&str> {
     Ok(field
@@ -1193,10 +1214,20 @@ async fn serve_rooms(
             RoomStep::Message(Ok(msg)) if msg.msg_type == MessageType::Request => {
                 let reply = async {
                     let principal = ctx.principal().await;
-                    authorize_federation(principal.as_ref(), "federation.read", auth_required)?;
-                    let caller = principal_caller(&storage, principal.as_ref())
-                        .await?
-                        .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
+                    let caller = match principal_caller(&storage, principal.as_ref()).await? {
+                        Some(c) => c,
+                        None if GUEST_ROOM_METHODS.contains(&msg.method.as_str()) => {
+                            Caller::guest()
+                        }
+                        None => {
+                            authorize_federation(
+                                principal.as_ref(),
+                                "federation.read",
+                                auth_required,
+                            )?;
+                            anyhow::bail!("user authentication required")
+                        }
+                    };
                     // Serialize verified-identity changes with the DB transaction using it.
                     let _verification = conn.verification_gate.read().await;
                     let cx = RoomsCx {
@@ -1272,14 +1303,39 @@ async fn handle_rooms(
             return Ok(json!({ "removed": true }));
         }
         "CreateRoom" => {
-            let room =
-                ops::create_room(st, hub, me, required(&req.name)?, req.org.as_deref()).await?;
+            let options = crate::storage::RoomOptions {
+                slug: req.slug.clone().flatten(),
+                is_public: req.is_public.unwrap_or(false),
+            };
+            let room = ops::create_room(
+                st,
+                hub,
+                me,
+                required(&req.name)?,
+                req.org.as_deref(),
+                options,
+            )
+            .await?;
             return Ok(json!(room));
+        }
+        "ResolveRoom" | "JoinPublicRoom" => {
+            let room = ops::room_ref(
+                st,
+                req.room_id.as_deref(),
+                req.handle.as_deref(),
+                req.slug.clone().flatten().as_deref(),
+            )
+            .await?;
+            if method == "ResolveRoom" {
+                return ops::resolve_room(st, me, &room, &worlds).await;
+            }
+            return Ok(json!(ops::join_public_room(st, hub, me, &room).await?));
         }
         _ => {}
     }
     const ROOM_METHODS: &[&str] = &[
         "GetRoom",
+        "UpdateRoom",
         "InviteRoomMember",
         "AcceptRoomInvite",
         "CancelRoomInvite",
@@ -1298,6 +1354,14 @@ async fn handle_rooms(
     let scope = || MembershipScope::Room(room.to_string());
     match method {
         "GetRoom" => ops::room_detail(st, me, room, &worlds).await,
+        "UpdateRoom" => {
+            let patch = crate::storage::RoomPatch {
+                name: req.name.clone(),
+                slug: req.slug.clone(),
+                is_public: req.is_public,
+            };
+            Ok(json!(ops::update_room(st, hub, me, room, patch).await?))
+        }
         "InviteRoomMember" => {
             let invitee = ops::invite(st, me, &scope(), required(&req.user)?, "member").await?;
             Ok(json!({ "inviteeUser": invitee }))
@@ -1469,5 +1533,107 @@ async fn handle_account(
             }
         }
         other => anyhow::bail!("unknown method '{other}' on channel 'account'"),
+    }
+}
+
+// 公開玄関 `/@{handle}`（protocol 0.11.0）。GetFrontDoor だけは未ログインでも呼べる。
+// mem_1Ci1F6wRHYj5EbJ6iQ2Xev
+async fn serve_front_door(
+    storage: Storage,
+    hub: PresenceHub,
+    conn: Arc<ConnState>,
+    ctx: Arc<ConnectionContext>,
+    stream: UnisonStream,
+) -> std::result::Result<(), NetworkError> {
+    let channel = UnisonChannel::new(stream);
+    loop {
+        match channel.recv().await {
+            Ok(msg) if msg.msg_type == MessageType::Request => {
+                let reply = async {
+                    let principal = ctx.principal().await;
+                    let caller = principal_caller(&storage, principal.as_ref()).await?;
+                    let payload = msg.payload_as_value()?;
+                    handle_front_door(&storage, &hub, &conn, caller.as_ref(), &msg.method, payload)
+                        .await
+                }
+                .await
+                .unwrap_or_else(|e: anyhow::Error| error_reply(&storage, &e));
+                channel.send_response(msg.id, &msg.method, &reply).await?;
+            }
+            Ok(_) => {}
+            Err(e) if e.is_normal_close() => return Ok(()),
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+async fn handle_front_door(
+    storage: &Storage,
+    hub: &PresenceHub,
+    conn: &ConnState,
+    caller: Option<&Caller>,
+    method: &str,
+    payload: Value,
+) -> Result<Value> {
+    use crate::front_door as fd;
+    use crate::storage::RoomFault;
+    let obj = payload.as_object().cloned().unwrap_or_default();
+    let handle = || -> Result<String> {
+        Ok(obj
+            .get("handle")
+            .and_then(Value::as_str)
+            .ok_or(RoomFault::BadRequest)?
+            .to_string())
+    };
+    if method == "GetFrontDoor" {
+        for k in obj.keys() {
+            if !matches!(k.as_str(), "handle" | "activity_limit" | "activity_cursor") {
+                return Err(RoomFault::BadRequest.into());
+            }
+        }
+        let limit = match obj.get("activity_limit") {
+            None | Some(Value::Null) => None,
+            Some(v) => Some(
+                v.as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .ok_or(RoomFault::BadRequest)?,
+            ),
+        };
+        let handle = handle()?;
+        let _verification = conn.verification_gate.read().await;
+        return fd::get_front_door(
+            storage,
+            hub,
+            caller,
+            &conn.verified(),
+            fd::FrontDoorQuery {
+                handle: &handle,
+                activity_limit: limit,
+                activity_cursor: obj.get("activity_cursor").and_then(Value::as_str),
+            },
+        )
+        .await;
+    }
+    const KNOWN: &[&str] = &[
+        "UpdateFrontDoor",
+        "Follow",
+        "Unfollow",
+        "ListFollowing",
+        "OpenDirectContact",
+    ];
+    if !KNOWN.contains(&method) {
+        anyhow::bail!("unknown method '{method}' on channel 'frontdoor'");
+    }
+    let me = caller.ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
+    match method {
+        "UpdateFrontDoor" => {
+            let patch = fd::parse_patch(&obj)?;
+            fd::update_front_door(storage, hub, me, &handle()?, patch).await
+        }
+        "Follow" => fd::follow(storage, me, &handle()?, true).await,
+        "Unfollow" => fd::follow(storage, me, &handle()?, false).await,
+        "ListFollowing" => fd::list_following(storage, me).await,
+        "OpenDirectContact" => fd::open_direct_contact(storage, hub, me, &handle()?).await,
+        other => anyhow::bail!("unknown method '{other}' on channel 'frontdoor'"),
     }
 }

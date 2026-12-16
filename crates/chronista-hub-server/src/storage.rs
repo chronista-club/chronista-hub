@@ -1,7 +1,12 @@
 mod mailbox;
 pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, RoomMessage};
 mod rooms;
-pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault};
+pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault, RoomOptions, RoomPatch};
+mod front_door;
+pub use front_door::{
+    ActivityItem, ActivityPage, FrontSettings, FrontSettingsPatch, MAX_ACTIVITY_LIMIT, PinnedLink,
+    valid_activity_kind, valid_item_key,
+};
 
 // SurrealDB の id は予約名なので、product の resource id は rid に保持する。
 

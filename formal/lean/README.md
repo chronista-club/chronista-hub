@@ -11,8 +11,8 @@ bun formal/lean/check.ts
 - ツールチェーンは `lean-toolchain`（`leanprover/lean4:v4.36.0`）で固定。`check.ts` は `formal/lean/` を cwd にして `lean -DwarningAsError=true PresenceCore.lean` を走らせる（elan の toolchain 解決が cwd 基準のため）。
 - 合格条件:
   1. コメント除去後のソースに禁止トークン（`sorry` / `admit` / `axiom` / `native_decide` / `@[implemented_by` / `@[extern` / `@[csimp` / `run_cmd` / `by_elab` / `elab` / `macro` / `initialize` / `builtin_initialize` / `unsafe` / `Classical` / `propext` / `Quot.sound`）が無い。
-  2. 宣言された `theorem` と `check.ts` の `EXPECTED_THEOREMS`（Presence 19 本、Room 9 本、Mailbox 23 本）が完全一致し、各定理の直後に `#print axioms` がある。
-  3. `lean` が exit 0 で、出力が各 namespace の合計 51 行の `'<namespace>.<name>' does not depend on any axioms` だけである（空公理の完全ホワイトリスト。警告・他の出力は FAIL）。
+  2. 宣言された `theorem` と `check.ts` の `EXPECTED_THEOREMS`（Presence 19 本、Room 9 本、Mailbox 23 本、PublicHub 26 本）が完全一致し、各定理の直後に `#print axioms` がある。
+  3. `lean` が exit 0 で、出力が各 namespace の合計 77 行の `'<namespace>.<name>' does not depend on any axioms` だけである（空公理の完全ホワイトリスト。警告・他の出力は FAIL）。
 
 ## 定理一覧
 
@@ -133,3 +133,44 @@ HTTP では `asWorld=none`、Unison でも省略時は同じ経路である。�
 JSON の null と DB の空文字/NONE は `project` と `erase` の別の型で表す。
 DB のトランザクション分離・リトライ、JWT 検証、文字数制限、ネットワーク配送は証明対象外。
 全 51 定理に 0 axioms と禁止 17 トークンのプリフライトを要求する。Rust の抽出証明ではない。
+（下の PublicHubCore を加えた全 77 定理に同じ条件を課す。）
+
+## 公開玄関（PublicHubCore）
+
+`PublicHubCore.lean`（Related: `mem_1Ci1F6wRHYj5EbJ6iQ2Xev`）は MailboxCore の上に、公開 Room の二択可視性・
+招待なし参加・1 対 1 窓口・玄関セクションのトグルを足す。全 77 定理（既存 51 + 26）に 0 axioms を要求する。
+
+| 定理 | 主張 |
+|---|---|
+| `public_room_anonymous_can_read` / `public_room_non_member_can_read` | 公開 standard Room は匿名・非メンバーも読める |
+| `private_room_read_is_room_access` | 非公開 Room の読取は従来の `canAccessRoom` と完全に同じ（すりガラス無し） |
+| `direct_room_read_is_room_access` | `direct` Room は公開フラグに関係なく従来のアクセスだけ（公開化できない） |
+| `unpublish_revokes_anonymous` / `unpublish_revokes_non_member` | 非公開へ切り替えた直後、匿名と（World 経由も無い）非メンバーは読めない |
+| `anonymous_cannot_post_public_room` / `public_room_non_member_cannot_post` | 公開でも投稿は認証済み active メンバーだけ |
+| `join_public_then_can_post` | `JoinPublicRoom` 後の membership で投稿できる |
+| `join_requires_public_standard` / `anonymous_cannot_join` | 非公開・`direct` Room と匿名は招待なし参加できない |
+| `direct_contact_closed_rejects_new` / `direct_contact_open_allows_other_user` / `direct_contact_rejects_self` / `anonymous_cannot_open_direct_contact` | 窓口トグル OFF は新規開設を拒否、ON なら他人は開ける、自分宛てと匿名は不可 |
+| `direct_room_access_is_party` | 個人宛て窓口（2 人 membership・World 無し）の読取は当事者判定 `directParty` と一致 |
+| `direct_room_third_party_denied` / `direct_room_anonymous_denied` | 当事者以外の第三者・匿名は窓口を読めない |
+| `render_exact` / `toggle_off_section_absent` | 玄関の出力に含まれるセクション ⇔ トグル ON（OFF のセクションは出力に無い） |
+| `default_render_is_minimal` | 既定トグルの出力は公開 Room の入口だけ（気配・Activity は OFF） |
+| `naive_cached_public_leaks_after_unpublish` | 反例: 購読開始時の公開フラグをキャッシュすると非公開化後も匿名へ流れる |
+| `naive_public_post_lets_anonymous_post` | 反例: 「読めるなら書ける」では匿名が公開 Room に投稿できる |
+| `naive_direct_ignores_toggle` | 反例: 窓口トグルを見ないと扉を閉めた相手にも開く |
+| `naive_render_ignores_toggle` | 反例: トグルを見ずに全セクションを出すと OFF の気配が漏れる |
+| `naive_join_private_room` | 反例: 公開フラグを見ない参加は非公開 Room に入れてしまう |
+
+実装との対応:
+
+| モデル | 実装 |
+|---|---|
+| `canReadRoom` | `storage/mailbox.rs` の `ACCESS`（`$public_read AND $room.is_public = true AND kind != 'direct'` を読取系だけで足す）。`authorize_room` / `list_room_messages` / `mailbox_snapshot` / `mailbox_changes` / `room_message` が読取系 |
+| `canPostHuman`（公開でも不変） | `Storage::send_room_message` / `delete_room_message` は `$public_read = false` で従来の `$active` / World 検査のまま |
+| 非公開化の即時失効 | `rooms::ops::update_room` が Room 行を更新して `PresenceHub::bump_memberships`、`mailbox.rs::RoomSubscription::next_event` が再認可して `revoked` |
+| `canJoinPublic` / `joinMember` | `Storage::join_public_room`（`is_public = true AND kind = 'standard'` を同じトランザクションで確認し `room_member` を冪等作成） |
+| `canOpenDirect` | `Storage::open_direct_contact`（相手の `hub_profile.allow_direct_contact`（既定 true）と自分宛て拒否） |
+| `directParty` / `partyMembers` | `kind = 'direct'` Room の membership（個人宛ては 2 人、団体宛ては開いた人 + `org_user`）。`direct` Room への招待・World 追加は拒否 |
+| `render` / `sectionOn` | `front_door.rs::front_door_json`（OFF のセクションはキー自体を出さない） |
+
+保証範囲: ID は Nat に抽象化し、トグル値の永続化・handle 解決・DB トランザクションは捨象する。
+購読の即時失効の時間的性質は `formal/quint/publichub.qnt` が扱う。Rust の抽出証明ではない。

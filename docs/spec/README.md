@@ -15,6 +15,7 @@ Chronista Hub（`hub.chronista.club`）の **Node Tree** — identity + stateful
 | [`01-presence-and-audience.md`](./01-presence-and-audience.md) | Presence（揮発する在席カード）と `shared` の audience（What & Why）。How は [design 01](../design/01-presence-hub.md) |
 | [`02-rooms-and-mailbox.md`](./02-rooms-and-mailbox.md) | Organization / Room と永続郵便受けの段階的契約。How は [design 02](../design/02-rooms-and-orgs.md) / [design 03](../design/03-room-mailbox.md)、SDK は [guide 02](../guide/02-rooms-and-mailbox-sdk.md) |
 | [`03-unison-lobby.md`](./03-unison-lobby.md) | ロビーアプリの Hub 通信を Unison 1 本にする契約（protocol 0.10.0 の `account` / `rooms` 管理 RPC、`chronista-hub-lobby-core`、デスクトップ GUI `apps/lobby-desktop`、iOS / visionOS アプリ `apps/lobby-apple`）。How は [design 04](../design/04-unison-lobby-core.md) / [design 05](../design/05-lobby-desktop.md) / [design 06](../design/06-lobby-apple.md)、使い方は [guide 03](../guide/03-lobby-core.md) / [guide 04](../guide/04-lobby-desktop.md) / [guide 05](../guide/05-lobby-apple.md) |
+| [`04-public-front-door.md`](./04-public-front-door.md) | 公開玄関 `/@{handle}`（2 枚看板 `@anycreative` / `@chronista-club`）: 表示トグル、公開 Room の二択、Follow、1 対 1 窓口、導出 Activity Stream（protocol 0.11.0、migration 017）。How は [design 07](../design/07-public-front-door.md)、使い方は [guide 06](../guide/06-front-door-sdk.md) |
 
 ## 実装との関係
 

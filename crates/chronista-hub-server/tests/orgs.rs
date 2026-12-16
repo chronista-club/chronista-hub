@@ -147,8 +147,11 @@ async fn anycreative_is_a_public_organization_that_nobody_can_claim() {
     h.claim(MITO, "mito").await;
     let (_, mito) = h.json("/v1/users/@mito", None).await;
     assert_eq!(mito["accountType"], "user");
-    let (status, _) = h.json("/v1/users/@chronista-club", None).await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    // 017 で予約名から公式の団体へ（mem_1Ci1F6wRHYj5EbJ6iQ2Xev）
+    let (status, club) = h.json("/v1/users/@chronista-club", None).await;
+    assert_eq!(status, StatusCode::OK, "{club}");
+    assert_eq!(club["usrId"], "usr_chronistaclub0001");
+    assert_eq!(club["accountType"], "organization");
     let req = Request::builder()
         .method("PUT")
         .uri("/v1/me/handle")
@@ -207,11 +210,14 @@ async fn unknown_names_and_non_handle_paths_are_404_and_old_routes_still_work() 
         "/@anycreative/nope",
         "/favicon.ico",
         "/x/y",
-        "/@chronista-club",
+        "/@chronista",
     ] {
         let (status, _, _) = h.get(uri, None).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
     }
+    let (status, _, body) = h.get("/@chronista-club", None).await;
+    assert_eq!(status, StatusCode::OK, "the club front door is open");
+    assert!(body.contains("団体"), "{body}");
     assert_eq!(h.get("/start", None).await.0, StatusCode::OK);
     assert_eq!(h.get("/health", None).await.0, StatusCode::OK);
     assert_eq!(h.get("/v1/me", None).await.0, StatusCode::UNAUTHORIZED);
@@ -315,14 +321,27 @@ async fn people_publish_under_their_own_handle_only() {
         .publish(&t, "@nobody/log", json!({ "actorSub": MITO, "url": url }))
         .await;
     assert_eq!(status, StatusCode::NOT_FOUND, "{v}");
-    let (status, _) = h
+    let (status, v) = h
         .publish(
             &t,
             "@chronista-club/log",
             json!({ "actorSub": MITO, "url": url }),
         )
         .await;
-    assert_eq!(status, StatusCode::NOT_FOUND);
+    assert_eq!(
+        status,
+        StatusCode::FORBIDDEN,
+        "the club is an organization now: {v}"
+    );
+    assert_eq!(v["reason"], "not_member");
+    let (status, _) = h
+        .publish(
+            &t,
+            "@chronista/log",
+            json!({ "actorSub": MITO, "url": url }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "reserved names stay closed");
 }
 
 #[tokio::test]

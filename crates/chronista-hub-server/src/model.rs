@@ -162,6 +162,17 @@ pub fn canonical_slug(input: &str) -> Option<String> {
         .then_some(s)
 }
 
+/// Room の slug（`@handle#slug`）。publication と違い予約語は無い。小文字化だけ受ける。
+pub fn canonical_room_slug(input: &str) -> Option<String> {
+    let s = input.trim().to_ascii_lowercase();
+    let mut bytes = s.bytes();
+    let first_ok = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let rest_ok = bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    (first_ok && rest_ok && s.len() <= 63).then_some(s)
+}
+
 pub fn canonical_handle(input: &str) -> Option<String> {
     let h = input.trim().to_ascii_lowercase();
     let mut chars = h.bytes();

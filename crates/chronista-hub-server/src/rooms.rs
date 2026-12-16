@@ -101,7 +101,7 @@ pub mod ops {
     use crate::{
         model::UserEntry,
         presence::{Caller, PresenceHub, PresenceKind, is_presence_id},
-        storage::{MembershipScope, Room, RoomFault, Storage},
+        storage::{MembershipScope, Room, RoomFault, RoomOptions, RoomPatch, Storage},
     };
 
     pub const MAX_ORG_DISPLAY_NAME_CHARS: usize = 100;
@@ -239,16 +239,88 @@ pub mod ops {
         caller: &Caller,
         name: &str,
         org_ref: Option<&str>,
+        options: RoomOptions,
     ) -> anyhow::Result<Room> {
         let org_id = match org_ref {
             Some(reference) => Some(org(storage, reference).await?.usr_id),
             None => None,
         };
         let room = storage
-            .create_room(&caller.usr_id, name, org_id.as_deref())
+            .create_room(&caller.usr_id, name, org_id.as_deref(), options)
             .await?;
         hub.bump_memberships();
         Ok(room)
+    }
+
+    /// `is_public` の切替は membership と同じ世代更新で購読を再評価させる（非公開化で Guest・非メンバーは revoked）。
+    pub async fn update_room(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: &Caller,
+        room: &str,
+        patch: RoomPatch,
+    ) -> anyhow::Result<Room> {
+        let room = storage.update_room(&caller.usr_id, room, patch).await?;
+        hub.bump_memberships();
+        Ok(room)
+    }
+
+    pub async fn join_public_room(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: &Caller,
+        room: &str,
+    ) -> anyhow::Result<Room> {
+        let room = storage.join_public_room(&caller.usr_id, room).await?;
+        hub.bump_memberships();
+        Ok(room)
+    }
+
+    /// `room_id` か `@handle#slug` で Room を指す。
+    pub async fn room_ref(
+        storage: &Storage,
+        room_id: Option<&str>,
+        handle: Option<&str>,
+        slug: Option<&str>,
+    ) -> anyhow::Result<String> {
+        match (room_id, handle, slug) {
+            (Some(id), None, None) => Ok(id.to_string()),
+            (None, Some(h), Some(s)) => {
+                let owner = crate::front_door::publisher(storage, h).await?;
+                Ok(storage
+                    .room_by_slug(&owner.usr_id, s)
+                    .await?
+                    .ok_or(RoomFault::NotFound)?
+                    .room_id)
+            }
+            _ => Err(RoomFault::BadRequest.into()),
+        }
+    }
+
+    /// 公開 standard Room は誰にでも、それ以外は読める人（membership・検証済み World）にだけ解決する。
+    /// 見えない Room は存在を明かさず not found。
+    pub async fn resolve_room(
+        storage: &Storage,
+        caller: &Caller,
+        room: &str,
+        worlds: &BTreeSet<String>,
+    ) -> anyhow::Result<Value> {
+        let found = storage.get_room(room).await?.ok_or(RoomFault::NotFound)?;
+        let public = found.is_public && found.kind == "standard";
+        let visible = public
+            || (!caller.is_guest()
+                && storage
+                    .room_groups(&caller.usr_id, worlds)
+                    .await?
+                    .contains(room));
+        if !visible {
+            return Err(RoomFault::NotFound.into());
+        }
+        let owner = found.org_user.as_deref().unwrap_or(&found.created_by);
+        let owner_handle = storage.get_user_by_id(owner).await?.and_then(|u| u.handle);
+        let mut v = json!(found);
+        v["ownerHandle"] = json!(owner_handle);
+        Ok(v)
     }
 
     /// 直接/Org の active member、またはこの接続で検証済みの在籍 World が読める。
@@ -438,6 +510,9 @@ async fn room_remove(
 struct NewRoom {
     name: String,
     org: Option<String>,
+    slug: Option<String>,
+    #[serde(default, rename = "isPublic")]
+    is_public: bool,
 }
 async fn create_room(
     State(st): State<RoomsState>,
@@ -445,8 +520,18 @@ async fn create_room(
     Json(req): Json<NewRoom>,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let room =
-        ops::create_room(&st.app.storage, &st.hub, &c, &req.name, req.org.as_deref()).await?;
+    let room = ops::create_room(
+        &st.app.storage,
+        &st.hub,
+        &c,
+        &req.name,
+        req.org.as_deref(),
+        crate::storage::RoomOptions {
+            slug: req.slug,
+            is_public: req.is_public,
+        },
+    )
+    .await?;
     Ok((StatusCode::CREATED, Json(room)).into_response())
 }
 async fn list_rooms(State(st): State<RoomsState>, headers: HeaderMap) -> ApiResult {

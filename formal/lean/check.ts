@@ -66,6 +66,35 @@ const MAILBOX_THEOREMS = [
   "naive_deleted_flag_leaks_payload",
 ];
 
+const PUBLIC_HUB_THEOREMS = [
+  "public_room_anonymous_can_read",
+  "public_room_non_member_can_read",
+  "private_room_read_is_room_access",
+  "direct_room_read_is_room_access",
+  "unpublish_revokes_anonymous",
+  "unpublish_revokes_non_member",
+  "anonymous_cannot_post_public_room",
+  "public_room_non_member_cannot_post",
+  "join_public_then_can_post",
+  "join_requires_public_standard",
+  "anonymous_cannot_join",
+  "direct_contact_closed_rejects_new",
+  "direct_contact_open_allows_other_user",
+  "direct_contact_rejects_self",
+  "anonymous_cannot_open_direct_contact",
+  "direct_room_access_is_party",
+  "direct_room_third_party_denied",
+  "direct_room_anonymous_denied",
+  "render_exact",
+  "toggle_off_section_absent",
+  "default_render_is_minimal",
+  "naive_cached_public_leaks_after_unpublish",
+  "naive_public_post_lets_anonymous_post",
+  "naive_direct_ignores_toggle",
+  "naive_render_ignores_toggle",
+  "naive_join_private_room",
+];
+
 // #print axioms だけではすり抜ける kernel / elaborator の抜け道を、コメント除去後のソースで拒否する。
 const FORBIDDEN: ReadonlyArray<[string, RegExp]> = [
   ["sorry", /\bsorry\b/],
@@ -119,6 +148,7 @@ const fail = (msg: string) => failures.push(msg);
 
 for (const [NAMESPACE, theorems] of [
   ["PresenceCore", EXPECTED_THEOREMS], ["RoomAuthzCore", ROOM_THEOREMS], ["MailboxCore", MAILBOX_THEOREMS],
+  ["PublicHubCore", PUBLIC_HUB_THEOREMS],
 ] as const) {
   const LEAN_FILE = join(LEAN_DIR, `${NAMESPACE}.lean`);
   const stripped = stripComments(readFileSync(LEAN_FILE, "utf8"));
@@ -170,5 +200,5 @@ if (failures.length > 0) {
   process.exit(1);
 }
 console.log(
-  `PASS Lean 4: ${EXPECTED_THEOREMS.length + ROOM_THEOREMS.length + MAILBOX_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
+  `PASS Lean 4: ${EXPECTED_THEOREMS.length + ROOM_THEOREMS.length + MAILBOX_THEOREMS.length + PUBLIC_HUB_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
 );

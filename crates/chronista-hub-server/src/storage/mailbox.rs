@@ -3,7 +3,7 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::rooms::ROOM_CONTEXT;
+use super::rooms::{ROOM_CONTEXT, ROOM_CONTEXT_READ};
 use super::{RoomFault, Storage, new_usr_id, retry_on_conflict_with_limit};
 use crate::presence::Caller;
 
@@ -63,20 +63,38 @@ const FIELDS: &str = "msg_id AS msgId, room_id AS roomId, seq,
  IF deleted_at = NONE { target } ELSE { NULL } AS target,
  deleted_at != NONE AS deleted, <string> created_at AS createdAt,
  IF deleted_at = NONE { NULL } ELSE { <string> deleted_at } AS deletedAt";
+// 公開 standard Room は読取系（$public_read = true）だけ誰にでも開く。投稿・削除は従来の membership のまま。
 const ACCESS: &str = "
 LET $world_access = array::len((SELECT VALUE node_id FROM room_world WHERE room_id = $scope AND node_id IN $worlds)) > 0;
-IF NOT ($active OR $world_access) { THROW 'rooms:forbidden' };
+LET $public_access = $public_read = true AND ($room.is_public ?? false) = true AND ($room.kind ?? 'standard') = 'standard';
+IF NOT ($active OR $world_access OR $public_access) { THROW 'rooms:forbidden' };
 ";
+
+/// 読取系か書込系か。公開 Room の匿名・非メンバー読取は `Read` だけで許す。
+#[derive(Clone, Copy)]
+enum Mode {
+    Read,
+    Write,
+}
 
 impl Storage {
     // All mailbox operations share the membership writers' Org -> Room conflict boundary.
     async fn mailbox_transaction<T: DeserializeOwned>(
         &self,
+        mode: Mode,
         operation: &str,
-        binds: Value,
+        mut binds: Value,
     ) -> anyhow::Result<T> {
-        let sql =
-            format!("BEGIN TRANSACTION; {ROOM_CONTEXT} {ACCESS} {operation} COMMIT TRANSACTION;");
+        binds["public_read"] = json!(matches!(mode, Mode::Read));
+        // 未ログイン（Caller::guest、actor が空）の読取は行に書き込まない文脈を使う。
+        // メンバーの読取は従来どおり membership 書き込みと同じ競合境界で直列化する。
+        let guest = binds["actor"].as_str() == Some("");
+        let context = if guest && matches!(mode, Mode::Read) {
+            ROOM_CONTEXT_READ
+        } else {
+            ROOM_CONTEXT
+        };
+        let sql = format!("BEGIN TRANSACTION; {context} {ACCESS} {operation} COMMIT TRANSACTION;");
         retry_on_conflict_with_limit("mailbox_transaction", 32, || async {
             let mut response = self.db().conn().query(&sql).bind(binds.clone()).await?;
             let errors = response.take_errors();
@@ -120,6 +138,7 @@ impl Storage {
         worlds: &BTreeSet<String>,
     ) -> anyhow::Result<u64> {
         self.mailbox_transaction(
+            Mode::Read,
             "RETURN $room.last_seq ?? 0;",
             json!({"scope":room,"actor":caller.usr_id,"worlds":worlds}),
         )
@@ -148,7 +167,7 @@ impl Storage {
             None => ("human", caller.usr_id.as_str()),
         };
         let msg = new_usr_id().replacen("usr_", "msg_", 1);
-        self.mailbox_transaction(&format!("
+        self.mailbox_transaction(Mode::Write, &format!("
             IF $kind = 'human' {{ IF NOT ($active) {{ THROW 'rooms:forbidden' }}; }} ELSE {{
                 IF array::len((SELECT VALUE node_id FROM room_world WHERE room_id = $scope AND node_id = $sender AND node_id IN $worlds)) = 0 {{ THROW 'rooms:forbidden' }};
             }};
@@ -170,7 +189,7 @@ impl Storage {
         if !(1..=200).contains(&limit) || after_seq > i64::MAX as u64 {
             return Err(RoomFault::BadRequest.into());
         }
-        let mut page: MessagePage = self.mailbox_transaction(&format!("
+        let mut page: MessagePage = self.mailbox_transaction(Mode::Read, &format!("
             LET $messages = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after ORDER BY seq LIMIT $cap);
             RETURN {{ messages: $messages, hasMore: false, lastSeq: $room.last_seq ?? 0 }};
         "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"after":after_seq,"cap":limit+1})).await?;
@@ -186,7 +205,7 @@ impl Storage {
         worlds: &BTreeSet<String>,
         msg: &str,
     ) -> anyhow::Result<RoomMessage> {
-        self.mailbox_transaction(&format!("
+        self.mailbox_transaction(Mode::Read, &format!("
             LET $message = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
             IF $message = NONE {{ THROW 'rooms:not_found' }};
             RETURN $message;
@@ -203,7 +222,7 @@ impl Storage {
         if deletion.as_world.is_some_and(|w| !worlds.contains(w)) {
             return Err(RoomFault::Forbidden.into());
         }
-        self.mailbox_transaction(&format!("
+        self.mailbox_transaction(Mode::Write, &format!("
             LET $message = (SELECT * FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
             IF $message = NONE {{ THROW 'rooms:not_found' }};
             LET $persisted = (SELECT VALUE owner FROM hub_resource WHERE rid = 'vp-node:' + $message.sender_id)[0];
@@ -236,7 +255,7 @@ impl Storage {
             snapshot: MailboxSnapshot,
             deleted: BTreeSet<String>,
         }
-        let raw: Raw = self.mailbox_transaction(&format!("
+        let raw: Raw = self.mailbox_transaction(Mode::Read, &format!("
             LET $messages = IF $after = NULL {{ [] }} ELSE {{ (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after ORDER BY seq LIMIT 200) }};
             LET $cursor = IF $after = NULL {{ $room.last_seq ?? 0 }} ELSE {{ array::last($messages).seq ?? $after }};
             RETURN {{ snapshot: {{ roomId: $scope, lastSeq: $room.last_seq ?? 0, messages: $messages }}, deleted: (SELECT VALUE msg_id FROM room_message WHERE room_id = $scope AND deleted_at != NONE AND seq <= $cursor) }};
@@ -255,7 +274,7 @@ impl Storage {
         cursor: u64,
         deleted: &BTreeSet<String>,
     ) -> anyhow::Result<Vec<RoomMessage>> {
-        self.mailbox_transaction(&format!("
+        self.mailbox_transaction(Mode::Read, &format!("
             RETURN (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND (seq > $cursor OR (deleted_at != NONE AND msg_id NOT IN $deleted)) ORDER BY seq LIMIT 200);
         "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"cursor":cursor,"deleted":deleted})).await
     }

@@ -83,10 +83,20 @@ async fn migrations_seed_reserved_handles() {
         .unwrap()
         .take(0)
         .unwrap();
-    assert!(
-        count.first().copied().unwrap_or(0) >= 12,
+    // 004 は 12 件を予約し、017 が chronista-club を公式の団体へ解放する（固定 usr_id）。
+    assert_eq!(
+        count.first().copied().unwrap_or(0),
+        11,
         "reserved handles seeded"
     );
+    let club: Vec<String> = db
+        .conn()
+        .query("SELECT VALUE account_type FROM user WHERE handle = 'chronista-club'")
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    assert_eq!(club, vec!["organization".to_string()]);
 }
 
 #[tokio::test]

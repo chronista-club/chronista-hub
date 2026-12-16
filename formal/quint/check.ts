@@ -92,6 +92,16 @@ const models = [
   skipGapOnReconnect: ["inv_exact_catchup_after_reconnect", "allInvariants"],
   retainRevokedRoomCache: ["inv_revoked_room_purged", "allInvariants"],
  }},
+ { file: "publichub.qnt", scenarios: 7, invariants: [
+  "inv_unpublished_no_outsider_subscription", "inv_joined_can_post",
+  "inv_no_direct_open_when_closed", "inv_only_members_post", "allInvariants"
+ ], modes: {
+  publicHubCurrent: [],
+  keepSubscriptionOnUnpublish: ["inv_unpublished_no_outsider_subscription", "allInvariants"],
+  joinWithoutMembership: ["inv_joined_can_post", "allInvariants"],
+  ignoreDirectToggle: ["inv_no_direct_open_when_closed", "allInvariants"],
+  postWithoutMembership: ["inv_only_members_post", "allInvariants"],
+ }},
 ];
 for (const model of models) {
   const MODEL = fileURLToPath(new URL(model.file, import.meta.url));
