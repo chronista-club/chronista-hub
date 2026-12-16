@@ -408,6 +408,29 @@ async function aPendingJoinIsCompletedAfterLogin() {
 	dispose();
 }
 
+
+async function aPendingActionWaitsWhileTheProfileCannotBeRead() {
+	history.replaceState(null, "", "/@anycreative");
+	const { memoryStorage } = await import("../../src/auth");
+	const storage = memoryStorage();
+	storage.setItem("hub.pending", JSON.stringify({ action: "follow", handle: "anycreative" }));
+	const h = await harness(
+		CFG,
+		{
+			GetMe: () => ({ error: "database unavailable" }),
+			ListPublishers: () => ({ publishers: [] }),
+			GetFrontDoor: () => door({ isFollowing: false }),
+		},
+		{ token, storage },
+	);
+	const dispose = mount(h.session);
+	await tick(8);
+	assert(h.assigned.length === 0, "no redirect loop back to Creo ID");
+	assert(h.hub.count("Follow") === 0, "nothing runs without a readable profile");
+	assert(storage.getItem("hub.pending") !== null, "pending kept for when the profile is readable");
+	dispose();
+}
+
 export async function runSuite() {
 	await guestSeesTheFrontDoorAndTheCenterStream();
 	await sectionsThatAreOffAreNotDrawn();
@@ -415,4 +438,5 @@ export async function runSuite() {
 	await afterLoginThePendingFollowRunsAndMembersCanTalk();
 	await ownersArrangeTheirFrontDoorInline();
 	await aPendingJoinIsCompletedAfterLogin();
+	await aPendingActionWaitsWhileTheProfileCannotBeRead();
 }

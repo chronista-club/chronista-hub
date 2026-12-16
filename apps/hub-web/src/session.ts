@@ -47,8 +47,19 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 	const [notice, setNotice] = createSignal<Notice | null>(null);
 	let attempt = 0;
 	let generation = 0;
+	let retry: ReturnType<typeof setTimeout> | undefined;
+
+	/** 接続を差し替える。前の接続は必ず閉じる（Ping に応え続けて残らないように）。 */
+	function replaceHub(next: HubApi | null) {
+		const prev = hub();
+		setHub(next);
+		if (prev && prev !== next) void prev.close().catch(() => {});
+	}
 
 	async function connectNow(): Promise<void> {
+		// 予定していた再接続は、いま繋ぎ直すので取り消す。
+		clearTimeout(retry);
+		retry = undefined;
 		const mine = ++generation;
 		setStatus("connecting");
 		try {
@@ -70,7 +81,7 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 			h.onDisconnect(() => {
 				if (mine !== generation) return;
 				setStatus("offline");
-				setHub(null);
+				replaceHub(null);
 				schedule();
 			});
 			setMe(
@@ -78,7 +89,11 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 					? await h.call<Me>("account", "GetMe").catch(() => null)
 					: null,
 			);
-			setHub(h);
+			if (mine !== generation) {
+				void h.close();
+				return;
+			}
+			replaceHub(h);
 			setStatus("online");
 		} catch {
 			if (mine !== generation) return;
@@ -92,7 +107,8 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		const wait = deps.retryMs
 			? deps.retryMs(attempt)
 			: Math.min(30_000, 1000 * 2 ** Math.min(attempt, 5));
-		setTimeout(() => void connectNow(), wait);
+		clearTimeout(retry);
+		retry = setTimeout(() => void connectNow(), wait);
 	}
 
 	function login(returnTo = deps.here(), pending?: Pending) {
@@ -103,7 +119,9 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 			});
 			return;
 		}
+		// 控えは「このログインで押したボタン」だけ。前の（失敗・キャンセルした）ログインの控えは捨てる。
 		if (pending) deps.storage.setItem(PENDING, JSON.stringify(pending));
+		else deps.storage.removeItem(PENDING);
 		void beginLogin(cfg.auth, returnTo, {
 			storage: deps.storage,
 			assign: deps.assign,
@@ -114,14 +132,17 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		forgetToken(deps.storage);
 		deps.storage.removeItem(PENDING);
 		setMe(null);
-		const old = hub();
-		setHub(null);
-		await old?.close().catch(() => {});
+		replaceHub(null);
 		setNotice({
 			tone: "info",
 			text: "ログアウトしました（Creo ID の他のアプリはそのままです）。",
 		});
 		await connectNow();
+	}
+
+	/** ログインが失敗・キャンセルで戻ってきたとき、押していたボタンを実行しないように捨てる。 */
+	function discardPending() {
+		deps.storage.removeItem(PENDING);
 	}
 
 	/** この handle 宛ての控えがあれば取り出して消す。 */
@@ -155,6 +176,7 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		login,
 		logout,
 		takePending,
+		discardPending,
 	};
 }
 

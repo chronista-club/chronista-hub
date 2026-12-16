@@ -11,6 +11,15 @@ pub const HANDLE_RULE: &str = "handle must match ^[a-z0-9][a-z0-9-]{0,30}$";
 pub const HANDLE_TAKEN: &str = "handle is taken or reserved";
 pub const HANDLE_ALREADY_SET: &str = "handle already set; use /settings to rename";
 
+/// 改名後 30 日の固定中。再変更できる時刻を画面に出せるよう `reason` / `until` を添える（HTTP・Unison 共通）。
+pub fn cooldown_json(until: &str) -> Value {
+    json!({
+        "error": "handle was changed less than 30 days ago",
+        "reason": "cooldown",
+        "until": until,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayNameTooLong;
 

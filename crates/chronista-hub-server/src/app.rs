@@ -13,9 +13,7 @@ use serde_json::json;
 use crate::auth::{AuthError, PrincipalKind, Verifier, authenticate};
 use crate::config::SettingsConfig;
 use crate::event_log::EventLog;
-use crate::model::{
-    AppEntry, AppStatus, RenameOutcome, Visibility, canonical_handle, validate_envelope,
-};
+use crate::model::{AppEntry, AppStatus, Visibility, canonical_handle, validate_envelope};
 use crate::presence::{
     PresenceError, PresenceHub, PresenceKind, PresenceRequest, Session, ViewerContext,
     check_vp_world_owner, resolve_caller, resolve_upsert,
@@ -680,43 +678,35 @@ async fn claim_handle(
         )
             .into_response());
     };
-    let conflict =
-        |msg: &str| Ok((StatusCode::CONFLICT, Json(json!({ "error": msg }))).into_response());
+    // 規則（初回 claim・改名・30 日固定・取り置き）は account::change_handle 一箇所。ここは HTTP の status に写すだけ。
+    use crate::account::HandleChange;
     let mine = st.storage.ensure_user(&sub).await?;
-    if let Some(current) = mine.handle.clone() {
-        if current == handle {
-            return Ok(Json(me_json(&st, &mine).await?).into_response());
+    let first_claim = mine.handle.is_none();
+    match crate::account::change_handle(&st.storage, mine, Some(&handle)).await? {
+        HandleChange::Changed(u) => {
+            let status = if first_claim {
+                tracing::info!(handle, usr_id = %u.usr_id, "handle claimed");
+                StatusCode::CREATED
+            } else {
+                StatusCode::OK
+            };
+            Ok((status, Json(me_json(&st, &u).await?)).into_response())
         }
-        return match st
-            .storage
-            .rename_handle(&mine.usr_id, &current, &handle)
-            .await?
-        {
-            RenameOutcome::Renamed(u) => Ok(Json(me_json(&st, &u).await?).into_response()),
-            RenameOutcome::Taken => conflict(crate::account::HANDLE_TAKEN),
-            RenameOutcome::Cooldown { until } => Ok((
-                StatusCode::CONFLICT,
-                Json(json!({
-                    "error": "handle was changed less than 30 days ago",
-                    "reason": "cooldown",
-                    "until": until,
-                })),
-            )
-                .into_response()),
-        };
-    }
-    use crate::account::InitialClaim;
-    match crate::account::claim_initial_handle(&st.storage, mine, Some(&handle)).await? {
-        InitialClaim::Claimed(u) => {
-            tracing::info!(handle, usr_id = %u.usr_id, "handle claimed");
-            Ok((StatusCode::CREATED, Json(me_json(&st, &u).await?)).into_response())
-        }
-        InitialClaim::Taken => conflict(crate::account::HANDLE_TAKEN),
-        // rename 分岐が先に処理するため、ここに来るのは handle 無しの本人だけ。
-        InitialClaim::Unchanged(u) => Ok(Json(me_json(&st, &u).await?).into_response()),
-        InitialClaim::AlreadySet | InitialClaim::Invalid => {
-            Err(anyhow::anyhow!("unexpected initial claim outcome").into())
-        }
+        HandleChange::Taken => Ok((
+            StatusCode::CONFLICT,
+            Json(json!({ "error": crate::account::HANDLE_TAKEN })),
+        )
+            .into_response()),
+        HandleChange::Cooldown { until } => Ok((
+            StatusCode::CONFLICT,
+            Json(crate::account::cooldown_json(&until)),
+        )
+            .into_response()),
+        HandleChange::Invalid => Ok((
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": crate::account::HANDLE_RULE })),
+        )
+            .into_response()),
     }
 }
 

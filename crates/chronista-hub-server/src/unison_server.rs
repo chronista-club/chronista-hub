@@ -1577,12 +1577,7 @@ async fn handle_account(
             HandleChange::Changed(u) => account::me_json(storage, &u).await,
             HandleChange::Taken => anyhow::bail!(account::HANDLE_TAKEN),
             HandleChange::Invalid => anyhow::bail!(account::HANDLE_RULE),
-            // 再変更できる時刻を画面に出せるよう、error に reason / until を添える。
-            HandleChange::Cooldown { until } => Ok(json!({
-                "error": "handle was changed less than 30 days ago",
-                "reason": "cooldown",
-                "until": until,
-            })),
+            HandleChange::Cooldown { until } => Ok(account::cooldown_json(&until)),
         },
         "ListPublishers" => Ok(json!({
             "publishers": account::publishers_json(storage, &me, true).await?,

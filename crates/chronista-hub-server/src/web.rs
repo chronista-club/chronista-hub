@@ -226,7 +226,15 @@ fn wants_html(headers: &HeaderMap) -> bool {
 
 /// `/`: ブラウザには Hub トップ、それ以外（監視・SDK）には従来の `{ service, version }`。
 pub async fn top(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    if !wants_html(&headers) {
+    let mut resp = top_by_accept(&st, &headers).await;
+    // 同じ URL が Accept で HTML と JSON を出し分けるので、共有キャッシュに混ぜさせない。
+    resp.headers_mut()
+        .insert(header::VARY, HeaderValue::from_static("Accept"));
+    resp
+}
+
+async fn top_by_accept(st: &AppState, headers: &HeaderMap) -> Response {
+    if !wants_html(headers) {
         return axum::Json(json!({ "service": st.service, "version": st.version })).into_response();
     }
     let mut shell = Shell::new(StatusCode::OK, json!({ "page": "top" }), "Chronista Hub");
@@ -251,7 +259,7 @@ pub async fn top(State(st): State<AppState>, headers: HeaderMap) -> Response {
         "<h1>Chronista Hub</h1><p>Creo Apps の名義と玄関。</p><ul class=\"hub-ssr-list\">{cards}</ul>\
          <p><a href=\"/start\">Creo ID でアプリを選ぶ</a> · <a href=\"/settings\">設定</a></p>"
     );
-    render(&st, shell)
+    render(st, shell)
 }
 
 /// `/assets/{name}`: ビルド時に埋め込んだファイルだけを返す（ファイル名に hash が入るので immutable）。

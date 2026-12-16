@@ -223,6 +223,8 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 
 	/** ログイン前に押したボタンを、戻ってきたあと 1 回だけ実行する。 */
 	async function resume() {
+		// 接続に token が通っていても、自分（GetMe）が読めないうちは実行しない（ログインし直しの往復を防ぐ）。
+		if (!s.loggedIn()) return;
 		const p = s.takePending(props.handle);
 		if (!p) return;
 		if (p.action === "follow" && !door()?.isFollowing) await toggleFollow();

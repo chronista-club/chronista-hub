@@ -282,8 +282,11 @@ async fn the_top_page_is_html_for_browsers_and_json_for_everyone_else() {
         "Creo Apps on the top page"
     );
     assert_strict_csp(&headers);
-    let (status, _, json) = w.get("/", None).await;
+    // 同じ URL が Accept で HTML と JSON を出し分けるので、共有キャッシュに混ぜさせない。
+    assert_eq!(headers["vary"], "Accept");
+    let (status, jheaders, json) = w.get("/", None).await;
     assert_eq!(status, StatusCode::OK);
+    assert_eq!(jheaders["vary"], "Accept");
     let v: Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(v["service"], "chronista-hub");
 }

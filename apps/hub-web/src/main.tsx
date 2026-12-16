@@ -52,7 +52,11 @@ async function boot() {
 		assign: (u) => location.assign(u),
 		here: () => location.pathname + location.hash,
 	});
-	if (loginError) session.setNotice({ tone: "error", text: loginError });
+	if (loginError) {
+		// キャンセル・失敗したログインの前に押していたボタンは実行しない。
+		session.discardPending();
+		session.setNotice({ tone: "error", text: loginError });
+	}
 
 	root.textContent = "";
 	render(() => <App session={session} />, root);

@@ -120,6 +120,13 @@ jobs:
         with:
           workspaces: chronista-hub
 
+      # lobby-ffi の dev-dependency（chronista-hub-server）の build.rs が apps/hub-web/dist を埋め込む。
+      - uses: oven-sh/setup-bun@v2
+
+      - name: hub-web (build)
+        working-directory: chronista-hub/apps/hub-web
+        run: bun install --frozen-lockfile && bun run build
+
       - name: clippy & unit tests (chronista-hub-lobby-ffi)
         working-directory: chronista-hub
         run: |
