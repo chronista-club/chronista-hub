@@ -109,11 +109,13 @@ pub async fn change_handle(
         return Ok(HandleChange::Invalid);
     };
     let Some(current) = me.handle.clone() else {
-        return Ok(match claim_initial_handle(storage, me, Some(&handle)).await? {
-            InitialClaim::Claimed(u) | InitialClaim::Unchanged(u) => HandleChange::Changed(u),
-            InitialClaim::Taken => HandleChange::Taken,
-            InitialClaim::AlreadySet | InitialClaim::Invalid => HandleChange::Invalid,
-        });
+        return Ok(
+            match claim_initial_handle(storage, me, Some(&handle)).await? {
+                InitialClaim::Claimed(u) | InitialClaim::Unchanged(u) => HandleChange::Changed(u),
+                InitialClaim::Taken => HandleChange::Taken,
+                InitialClaim::AlreadySet | InitialClaim::Invalid => HandleChange::Invalid,
+            },
+        );
     };
     if current == handle {
         return Ok(HandleChange::Changed(me));

@@ -87,8 +87,14 @@ async fn settings_page_carries_what_the_browser_needs_to_log_in() {
         "{csp}"
     );
     assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
-    assert!(body.contains("<script type=\"module\" src=\"/assets/app."), "{body}");
-    assert!(!body.contains("<script>"), "no executable inline script: {body}");
+    assert!(
+        body.contains("<script type=\"module\" src=\"/assets/app."),
+        "{body}"
+    );
+    assert!(
+        !body.contains("<script>"),
+        "no executable inline script: {body}"
+    );
     // 画面のデータは Unison で取る（REST の /v1/me を叩かない）。
     assert!(!body.contains("/v1/me"));
     assert!(!body.contains("v2/logout"));

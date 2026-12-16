@@ -25,7 +25,7 @@ bash scripts/test-db-compat.sh   # SurrealDB 3.3.4 / 4.0.0 の使い捨て DB �
 bash scripts/smoke-image.sh      # 配布 image を新規 DB で起動し再起動後の永続化まで確認
 ```
 
-build には `protoc` と `clang` が要る（`README.md` 参照）。
+build には `protoc`・`clang`・`bun` が要る（`README.md` 参照）。Web 面は `cd apps/hub-web && bun run typecheck && bun test && bun run build`。
 
 ## 壊してはいけない境界
 

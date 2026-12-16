@@ -182,6 +182,6 @@ pub async fn publication(
             ],
         )
             .into_response()),
-        None => Ok(not_found()),
+        None => Ok(crate::web::not_found(&st)),
     }
 }

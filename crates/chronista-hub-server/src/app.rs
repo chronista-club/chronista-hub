@@ -1065,7 +1065,11 @@ async fn put_publication(
     } else {
         StatusCode::OK
     };
-    Ok((status, Json(crate::account::publication_view(&handle, &saved))).into_response())
+    Ok((
+        status,
+        Json(crate::account::publication_view(&handle, &saved)),
+    )
+        .into_response())
 }
 
 async fn delete_publication(

@@ -44,7 +44,8 @@ DB は別プロセス不要の in-process embedded。 起動時 `AUTO_MIGRATE_EN
 listen 前に適用する。
 
 **build 要件 (system tools)**: `protoc` (club-unison の protobuf build に必須) / `clang`
-(SurrealKV の旧 RocksDB 互換ライブラリの bindgen に必須)。 未導入だと build script が失敗する。
+(SurrealKV の旧 RocksDB 互換ライブラリの bindgen に必須) / `bun` (`chronista-hub-server` の build script が
+Web 面 `apps/hub-web` を作って埋め込む。 bun が無い環境では先に作った `apps/hub-web/dist` を使う)。 未導入だと build script が失敗する。
 
 ```bash
 # macOS (Homebrew)

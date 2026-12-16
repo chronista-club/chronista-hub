@@ -120,12 +120,24 @@ async fn the_front_door_shell_carries_title_og_and_route_for_the_app() {
     let w = web("shell_fd", Some(configured())).await;
     let (status, headers, body) = w.page("/@anycreative").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
     assert_eq!(headers["cache-control"], "no-store");
     assert!(body.contains("<title>ANYCREATIVE"), "{body}");
-    assert!(body.contains("<meta property=\"og:title\" content=\"ANYCREATIVE"), "{body}");
+    assert!(
+        body.contains("<meta property=\"og:title\" content=\"ANYCREATIVE"),
+        "{body}"
+    );
     assert!(body.contains("<meta property=\"og:description\""), "{body}");
-    assert!(body.contains("<meta property=\"og:url\" content=\"https://hub.chronista.club/@anycreative\""));
+    assert!(
+        body.contains(
+            "<meta property=\"og:url\" content=\"https://hub.chronista.club/@anycreative\""
+        )
+    );
     // JS が無くても読める（SSR）中身。
     assert!(body.contains("団体"));
     assert!(body.contains("href=\"/@anycreative/ship-log\""));
@@ -154,8 +166,7 @@ async fn shell_values_are_escaped_in_html_and_in_the_json_island() {
     let w = web("shell_escape", Some(configured())).await;
     let id = w.st.ensure_user("evil-sub").await.unwrap().usr_id;
     w.st.claim_handle(&id, "evil").await.unwrap();
-    w.st
-        .set_display_name(&id, Some("</script><script>alert(1)</script>\"&"))
+    w.st.set_display_name(&id, Some("</script><script>alert(1)</script>\"&"))
         .await
         .unwrap();
     let (status, _, body) = w.page("/@evil").await;
@@ -175,7 +186,12 @@ async fn unknown_and_reserved_handles_are_404_pages_from_the_same_shell() {
     for uri in ["/@nobody", "/@chronista"] {
         let (status, headers, body) = w.page(uri).await;
         assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
-        assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+        assert!(
+            headers["content-type"]
+                .to_str()
+                .unwrap()
+                .starts_with("text/html")
+        );
         assert_eq!(cfg_of(&body)["route"]["page"], "notFound", "{uri}");
         assert!(body.contains("見つかりません"));
     }
@@ -203,19 +219,44 @@ async fn assets_are_same_origin_hashed_and_immutable() {
     let w = web("shell_assets", None).await;
     let (_, _, body) = w.page("/@anycreative").await;
     let (js, css) = asset_paths(&body);
-    assert!(js.starts_with("/assets/app.") && js.ends_with(".js"), "{js}");
-    assert!(css.starts_with("/assets/app.") && css.ends_with(".css"), "{css}");
+    assert!(
+        js.starts_with("/assets/app.") && js.ends_with(".js"),
+        "{js}"
+    );
+    assert!(
+        css.starts_with("/assets/app.") && css.ends_with(".css"),
+        "{css}"
+    );
     let (status, headers, bytes) = w.get(&js, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(headers["content-type"].to_str().unwrap().starts_with("text/javascript"));
-    assert!(headers["cache-control"].to_str().unwrap().contains("immutable"));
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/javascript")
+    );
+    assert!(
+        headers["cache-control"]
+            .to_str()
+            .unwrap()
+            .contains("immutable")
+    );
     assert_eq!(headers["x-content-type-options"], "nosniff");
     assert!(!bytes.is_empty());
     let (status, headers, _) = w.get(&css, None).await;
     assert_eq!(status, StatusCode::OK);
-    assert!(headers["content-type"].to_str().unwrap().starts_with("text/css"));
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/css")
+    );
     for missing in ["/assets/app.nope.js", "/assets/../Cargo.toml", "/assets/"] {
-        assert_eq!(w.get(missing, None).await.0, StatusCode::NOT_FOUND, "{missing}");
+        assert_eq!(
+            w.get(missing, None).await.0,
+            StatusCode::NOT_FOUND,
+            "{missing}"
+        );
     }
 }
 
@@ -224,13 +265,20 @@ async fn the_top_page_is_html_for_browsers_and_json_for_everyone_else() {
     let w = web("shell_top", None).await;
     let (status, headers, body) = w.page("/").await;
     assert_eq!(status, StatusCode::OK);
-    assert!(headers["content-type"].to_str().unwrap().starts_with("text/html"));
+    assert!(
+        headers["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
     assert_eq!(cfg_of(&body)["route"]["page"], "top");
     assert!(body.contains("href=\"/@anycreative\""));
     assert!(body.contains("href=\"/@chronista-club\""));
     assert!(cfg_of(&body)["auth"].is_null(), "no login without a client");
     assert!(
-        cfg_of(&body)["apps"].as_array().is_some_and(|a| !a.is_empty()),
+        cfg_of(&body)["apps"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()),
         "Creo Apps on the top page"
     );
     assert_strict_csp(&headers);

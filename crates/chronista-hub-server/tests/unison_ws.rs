@@ -234,7 +234,13 @@ async fn guests_cannot_post_and_the_websocket_principal_is_per_connection() {
         json!({ "handle": "anycreative", "slug": "center" }),
     )
     .await;
-    assert_eq!(r["error"], "user authentication required", "{r}");
+    // Guest は書き込み系に入れない（認可の文言は auth_required の設定で federation 側になる）。
+    assert!(
+        r["error"]
+            .as_str()
+            .is_some_and(|e| e.contains("authentication required")),
+        "{r}"
+    );
     let account = open(&guest, "account").await;
     let me = call(&account, "GetMe", json!({})).await;
     assert_eq!(me["error"], "user authentication required", "{me}");

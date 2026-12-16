@@ -1,5 +1,18 @@
 # syntax=docker/dockerfile:1
 
+# Web 面（apps/hub-web: SolidJS 2 + Creo UI）を先に作り、rust stage の build.rs が dist を埋め込む。
+FROM oven/bun:1-slim AS web-builder
+WORKDIR /build
+COPY apps/hub-web/package.json apps/hub-web/bun.lock apps/hub-web/
+COPY apps/hub-web/vendor apps/hub-web/vendor
+RUN cd apps/hub-web && bun install --frozen-lockfile
+COPY apps/hub-web/scripts apps/hub-web/scripts
+COPY apps/hub-web/src apps/hub-web/src
+COPY apps/hub-web/tsconfig.json apps/hub-web/tsconfig.json
+# テーマの一覧はロビーと共有している。
+COPY apps/lobby-desktop/ui/src/theme.ts apps/lobby-desktop/ui/src/theme.ts
+RUN cd apps/hub-web && bun run build
+
 # builder/runtime の glibc 不一致による起動失敗を防ぐため、両方を trixie に固定する。
 FROM rust:1.95-trixie AS builder
 RUN apt-get update \
@@ -7,6 +20,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /build
 COPY . .
+COPY --from=web-builder /build/apps/hub-web/dist apps/hub-web/dist
 # 低 RAM での並列ビルド OOM は --build-arg CARGO_BUILD_JOBS=1 で避ける。
 ARG CARGO_BUILD_JOBS
 RUN CARGO_PROFILE_RELEASE_OPT_LEVEL=2 \

@@ -98,7 +98,10 @@ pub(crate) fn csp(st: &AppState) -> String {
     if let Some(s) = st.settings.as_ref() {
         // 古い Safari は 'self' を ws(s) に広げないので、公開 URL の wss を明示する。
         if let Some(o) = origin(&s.public_url) {
-            connect.push(o.replacen("https://", "wss://", 1).replacen("http://", "ws://", 1));
+            connect.push(
+                o.replacen("https://", "wss://", 1)
+                    .replacen("http://", "ws://", 1),
+            );
         }
     }
     if let Some(o) = origin(&st.issuer) {
@@ -399,6 +402,9 @@ mod tests {
 
     #[test]
     fn escape_covers_attribute_quotes() {
-        assert_eq!(escape("<a href=\"x\">'&"), "&lt;a href=&quot;x&quot;&gt;&#39;&amp;");
+        assert_eq!(
+            escape("<a href=\"x\">'&"),
+            "&lt;a href=&quot;x&quot;&gt;&#39;&amp;"
+        );
     }
 }

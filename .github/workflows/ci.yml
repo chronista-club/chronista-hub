@@ -32,6 +32,10 @@ jobs:
       - name: lobby-desktop UI (typecheck / test / build)
         run: cd apps/lobby-desktop/ui && bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
 
+      # chronista-hub-server の build.rs が dist を埋め込む（/, /start, /settings, /@handle）。
+      - name: hub-web (typecheck / test / build)
+        run: cd apps/hub-web && bun install --frozen-lockfile && bun run typecheck && bun test && bun run build
+
       - name: fmt
         run: cargo fmt --all -- --check
 

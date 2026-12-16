@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+Hub の Web 面を Creo UI へ（[spec 05](./05-hub-web.md)、`mem_1Ci23Fpwx2Mv5W1ZM6PRsH`）。
+
+### Added
+
+- Unison protocol `0.12.0`: `account.ChangeHandle`（初回 claim と改名、旧 handle 100 日取り置き・改名後 30 日固定。固定中は
+  `{ error, reason: "cooldown", until }`）、`account.ListPublishers`（名義と各名義の公開 URL）。
+- ブラウザの Unison 入口 `GET /unison`（WebSocket Mux `unison-mux.v1`、Ping 20 秒・無通信 60 秒で切断）と任意の WebTransport
+  （`HUB_WEBTRANSPORT_ADDR` / `HUB_WEBTRANSPORT_URL`）。どちらも raw QUIC と同じ `ProtocolServer`。
+- `apps/hub-web`（SolidJS 2 + Creo UI）: `/`・`/start`・`/settings`・`/@{handle}#{room}` を 1 つのアプリで。`/assets/app.<hash>.*` を埋め込み配信。
+
+### Changed
+
+- `/`・`/start`・`/settings`・`/@{handle}` の HTML は Creo UI シェル（SSR の中身 + `hub-cfg` + 同一オリジンの JS/CSS）。
+  CSP は `script-src 'self'`（`/settings` の inline script と sha256 をやめる）。`/` は `Accept: text/html` のときだけ HTML。
+- `node-tree.kdl` の `account` チャネルを `0.12.0` に。既存 RPC の形は変わらない。
+
 公開玄関（2 枚看板 `@anycreative` / `@chronista-club`）のサーバー核（[spec 04](./04-public-front-door.md)、`mem_1Ci1F6wRHYj5EbJ6iQ2Xev`）。
 
 ### Added

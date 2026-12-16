@@ -119,7 +119,10 @@ async fn list_publishers_names_self_and_orgs_with_roles_and_publications() {
 
     call(&me, "ClaimInitialHandle", json!({ "handle": "mito" })).await;
     let mito = hub.st.ensure_user("mito").await.unwrap().usr_id;
-    hub.st.add_member(ANYCREATIVE, &mito, "admin").await.unwrap();
+    hub.st
+        .add_member(ANYCREATIVE, &mito, "admin")
+        .await
+        .unwrap();
 
     let v = call(&me, "ListPublishers", json!({})).await;
     let list = v["publishers"].as_array().unwrap();
