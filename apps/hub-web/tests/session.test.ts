@@ -14,7 +14,6 @@ const CFG: HubConfig = {
 		redirectUri: "https://hub.chronista.club/settings",
 	},
 	unison: { websocketPath: "/unison", webTransportUrl: null },
-	officials: [],
 };
 
 class Hub implements HubApi {

@@ -133,6 +133,7 @@ pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Rou
         });
     Router::new()
         .route("/", get(crate::web::top))
+        .route("/remote", get(crate::web::remote))
         .route("/assets/{name}", get(crate::web::asset))
         .route("/health", get(health))
         .route("/health/deep", get(health_deep))

@@ -34,14 +34,20 @@ fn canonical_path(at: &str, slug: Option<&str>) -> Option<String> {
 }
 
 pub async fn profile_slash(State(st): State<AppState>, Path(at): Path<String>) -> Response {
-    canonical_path(&at, None).map_or_else(|| crate::web::not_found(&st), moved)
+    match canonical_path(&at, None) {
+        Some(p) => moved(p),
+        None => crate::web::not_found(&st).await,
+    }
 }
 
 pub async fn publication_slash(
     State(st): State<AppState>,
     Path((at, slug)): Path<(String, String)>,
 ) -> Response {
-    canonical_path(&at, Some(&slug)).map_or_else(|| crate::web::not_found(&st), moved)
+    match canonical_path(&at, Some(&slug)) {
+        Some(p) => moved(p),
+        None => crate::web::not_found(&st).await,
+    }
 }
 
 pub async fn profile(
@@ -49,13 +55,13 @@ pub async fn profile(
     Path(at): Path<String>,
 ) -> Result<Response, AppError> {
     let Some(path) = canonical_path(&at, None) else {
-        return Ok(crate::web::not_found(&st));
+        return Ok(crate::web::not_found(&st).await);
     };
     if path != format!("/{at}") {
         return Ok(moved(path));
     }
     let Some(h) = handle_of(&at) else {
-        return Ok(crate::web::not_found(&st));
+        return Ok(crate::web::not_found(&st).await);
     };
     let Some(u) = st.storage.get_user_by_handle(&h).await? else {
         return Ok(
@@ -66,12 +72,12 @@ pub async fn profile(
                 .and_then(|u| u.handle)
             {
                 Some(new) => moved(format!("/@{new}")),
-                None => crate::web::not_found(&st),
+                None => crate::web::not_found(&st).await,
             },
         );
     };
     let Some(p) = u.public() else {
-        return Ok(crate::web::not_found(&st));
+        return Ok(crate::web::not_found(&st).await);
     };
     let kind = if u.is_organization() {
         "団体"
@@ -119,7 +125,7 @@ pub async fn profile(
         title.clone(),
     );
     shell.description = if bio.is_empty() {
-        format!("@{} · {kind} — Chronista Hub の玄関", p.handle)
+        format!("@{} · {kind} — Chronista Hub", p.handle)
     } else {
         bio.clone()
     };
@@ -140,7 +146,7 @@ pub async fn profile(
             format!("<ul class=\"hub-ssr-links\">{links}</ul>")
         },
     );
-    Ok(render(&st, shell))
+    Ok(render(&st, shell).await)
 }
 
 // 公開 URL の案内先は登録で変わるため、302 を記憶させない。
@@ -149,13 +155,13 @@ pub async fn publication(
     Path((at, slug)): Path<(String, String)>,
 ) -> Result<Response, AppError> {
     let Some(path) = canonical_path(&at, Some(&slug)) else {
-        return Ok(crate::web::not_found(&st));
+        return Ok(crate::web::not_found(&st).await);
     };
     if path != format!("/{at}/{slug}") {
         return Ok(moved(path));
     }
     let (Some(h), Some(slug)) = (handle_of(&at), canonical_slug(&slug)) else {
-        return Ok(crate::web::not_found(&st));
+        return Ok(crate::web::not_found(&st).await);
     };
     let Some(u) = st.storage.get_user_by_handle(&h).await? else {
         return Ok(
@@ -166,12 +172,12 @@ pub async fn publication(
                 .and_then(|u| u.handle)
             {
                 Some(new) => moved(format!("/@{new}/{slug}")),
-                None => crate::web::not_found(&st),
+                None => crate::web::not_found(&st).await,
             },
         );
     };
     if u.public().is_none() {
-        return Ok(crate::web::not_found(&st));
+        return Ok(crate::web::not_found(&st).await);
     }
     match st.storage.get_publication(&u.usr_id, &slug).await? {
         Some(p) => Ok((
@@ -182,6 +188,6 @@ pub async fn publication(
             ],
         )
             .into_response()),
-        None => Ok(crate::web::not_found(&st)),
+        None => Ok(crate::web::not_found(&st).await),
     }
 }

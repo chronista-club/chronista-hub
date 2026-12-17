@@ -224,17 +224,14 @@ export const CFG: HubConfig = {
 		redirectUri: "https://hub.chronista.club/settings",
 	},
 	unison: { websocketPath: "/unison", webTransportUrl: null },
-	officials: [
-		{ handle: "anycreative", displayName: "ANYCREATIVE" },
-		{ handle: "chronista-club", displayName: "Chronista Club" },
-	],
 	apps: [
 		{
 			appId: "creo-memories",
 			name: "Creo Memories",
 			description: "記憶",
 			iconUrl: "https://creo-memories.in/creo-logo-v2.svg",
-			homeUrl: null,
+			homeUrl: "https://app.creo-memories.in",
+			remoteUrl: "https://app.creo-memories.in/remote",
 			loginUrl: "https://app.creo-memories.in/auth/login",
 		},
 	],

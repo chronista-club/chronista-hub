@@ -1,4 +1,7 @@
-import { createSignal, For, Match, Show, Switch } from "solid-js";
+import { CUButton } from "@chronista-club/creo-ui/controls";
+import { CUEdgeShell, CUPageShell } from "@chronista-club/creo-ui/shells";
+import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { appRemoteUrl } from "../config";
 import type { Session } from "../session";
 import { LOBBY_THEMES, loadTheme, saveTheme } from "../theme";
 import { FrontDoorPage } from "./FrontDoorPage";
@@ -6,88 +9,114 @@ import { SettingsPage } from "./SettingsPage";
 import { StartPage } from "./StartPage";
 import { TopPage } from "./TopPage";
 
-function TopBar(props: { session: Session }) {
-	const s = props.session;
-	const [theme, setTheme] = createSignal(loadTheme(s.prefs));
-	return (
-		<header class="creo-header hub-topbar" data-elevation="s">
-			<a class="creo-header-logo hub-brand" href="/">
-				<span class="hub-brand-mark" aria-hidden="true">
-					◐
-				</span>
-				Chronista Hub
-			</a>
-			<nav class="creo-header-nav hub-nav" aria-label="Hub">
-				<a href="/start">アプリ</a>
-				<a href="/settings">設定</a>
-			</nav>
-			<div class="creo-header-actions hub-topbar-actions">
-				<span
-					class="hub-conn"
-					data-state={s.status()}
-					data-testid="connection"
-					title="Unison"
-				>
-					{s.status() === "online"
-						? "接続中"
-						: s.status() === "connecting"
-							? "つないでいます…"
-							: "オフライン"}
-				</span>
-				<select
-					class="creo-input hub-theme"
-					data-size="s"
-					aria-label="テーマ"
-					data-testid="theme"
-					value={theme()}
-					onChange={(e) => setTheme(saveTheme(s.prefs, e.currentTarget.value))}
-				>
-					<For each={LOBBY_THEMES}>
-						{(t) => <option value={t.id}>{t.label}</option>}
-					</For>
-				</select>
-				<Show
-					when={s.me()}
-					keyed
-					fallback={
-						<Show when={s.canLogin()}>
-							<button
-								type="button"
-								class="creo-btn"
-								data-variant="primary"
-								data-size="s"
-								data-testid="login"
-								onClick={() => s.login()}
-							>
-								Creo ID でログイン
-							</button>
-						</Show>
-					}
-				>
-					{(me) => (
-						<a
-							class="creo-btn"
-							data-variant="ghost"
-							data-size="s"
-							href={me.canonicalPath ?? "/settings"}
-							data-testid="me"
-						>
-							{me.handle ? `@${me.handle}` : (me.displayName ?? "あなた")}
-						</a>
-					)}
-				</Show>
-			</div>
-		</header>
-	);
+function connectionLabel(status: ReturnType<Session["status"]>): string {
+	switch (status) {
+		case "online":
+			return "接続中";
+		case "connecting":
+			return "接続しています…";
+		case "offline":
+			return "未接続";
+	}
 }
 
-/** 4 つの Web 面（`/`・`/start`・`/settings`・`/@{handle}`）を 1 つのアプリで。どのページかはサーバーが `hub-cfg.route` で決める。 */
-export function App(props: { session: Session }) {
+function UpEdgeBar(props: { session: Session }) {
 	const s = props.session;
-	const route = s.cfg.route;
+	const [theme, setTheme] = createSignal(loadTheme(s.prefs));
+	const remoteApps = createMemo(() =>
+		(s.cfg.apps ?? [])
+			.map((a) => ({ appId: a.appId, name: a.name, url: appRemoteUrl(a) }))
+			.filter((a): a is { appId: string; name: string; url: string } => a.url !== null),
+	);
+
 	return (
-		<div class="hub-app">
-			<TopBar session={s} />
+		<div class="hub-up-edge">
+			<header class="creo-header hub-topbar" data-elevation="s">
+				<div class="hub-topbar-left">
+					<a class="creo-header-logo hub-brand" href="/">
+						<span class="hub-brand-mark" aria-hidden="true">
+							◐
+						</span>
+						Chronista Hub
+					</a>
+					<span
+						class="hub-conn"
+						data-state={s.status()}
+						data-testid="connection"
+						title="Unison"
+					>
+						{connectionLabel(s.status())}
+					</span>
+				</div>
+
+				<div class="creo-header-actions hub-topbar-actions">
+					<Show when={remoteApps().length > 0}>
+						<select
+							class="creo-input hub-app-select"
+							data-size="s"
+							aria-label="Creo Apps"
+							data-testid="app-select"
+							value=""
+							onChange={(e) => {
+								const url = e.currentTarget.value;
+								e.currentTarget.value = "";
+								if (url) s.openExternal(url);
+							}}
+						>
+							<option value="">Creo Apps</option>
+							<For each={remoteApps()}>
+								{(a) => <option value={a.url}>{a.name}</option>}
+							</For>
+						</select>
+					</Show>
+
+					<select
+						class="creo-input hub-theme"
+						data-size="s"
+						aria-label="テーマ"
+						data-testid="theme"
+						value={theme()}
+						onChange={(e) => setTheme(saveTheme(s.prefs, e.currentTarget.value))}
+					>
+						<For each={LOBBY_THEMES}>
+							{(t) => <option value={t.id}>{t.label}</option>}
+						</For>
+					</select>
+
+					<CUButton variant="ghost" size="s" href="/settings">
+						設定
+					</CUButton>
+
+					<Show
+						when={s.me()}
+						keyed
+						fallback={
+							<Show when={s.canLogin()}>
+								<CUButton
+									variant="primary"
+									size="s"
+									data-testid="login"
+									onClick={() => s.login()}
+								>
+									Creo ID でログイン
+								</CUButton>
+							</Show>
+						}
+					>
+						{(me) => (
+							<CUButton
+								variant="secondary"
+								size="s"
+								href={me.canonicalPath ?? "/settings"}
+								data-testid="me"
+							>
+								{me.handle ? `@${me.handle}` : (me.displayName ?? "アカウント")}
+							</CUButton>
+						)}
+					</Show>
+				</div>
+			</header>
+
 			<Show when={s.notice()} keyed>
 				{(n) => (
 					<div
@@ -108,17 +137,27 @@ export function App(props: { session: Session }) {
 					</div>
 				)}
 			</Show>
-			<main class="creo-container hub-main" data-size="l">
+		</div>
+	);
+}
+
+/** Web 面（`/`・`/remote`・`/start`・`/settings`・`/@{handle}`）を `CUEdgeShell` 上の単一アプリで描画する。 */
+export function App(props: { session: Session }) {
+	const s = props.session;
+	const route = s.cfg.route;
+	return (
+		<CUEdgeShell class="hub-edge-shell" upEdge={<UpEdgeBar session={s} />}>
+			<CUPageShell noAnimation class="hub-main">
 				<Switch
 					fallback={
 						<div class="creo-empty-state" data-testid="not-found">
 							<p class="creo-empty-state-title">見つかりません</p>
 							<p class="creo-empty-state-description">
-								このページはありません。
+								指定された URL は存在しません。
 							</p>
-							<a class="creo-btn" data-variant="outline" href="/">
-								Chronista Hub のトップへ
-							</a>
+							<CUButton variant="outline" href="/">
+								トップへ戻る
+							</CUButton>
 						</div>
 					}
 				>
@@ -135,11 +174,7 @@ export function App(props: { session: Session }) {
 						<SettingsPage session={s} />
 					</Match>
 				</Switch>
-			</main>
-			<footer class="hub-footer hub-muted">
-				Chronista Hub{s.cfg.version ? ` ${s.cfg.version}` : ""} · Creo Apps
-				の名義と玄関
-			</footer>
-		</div>
+			</CUPageShell>
+		</CUEdgeShell>
 	);
 }

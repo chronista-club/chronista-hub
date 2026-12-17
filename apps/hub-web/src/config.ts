@@ -19,6 +19,7 @@ export interface AppEntry {
   description: string | null;
   iconUrl: string | null;
   homeUrl: string | null;
+  remoteUrl?: string | null;
   loginUrl: string;
 }
 
@@ -26,16 +27,25 @@ export interface HubConfig {
   route: { page: RoutePage; handle?: string };
   auth: AuthConfig | null;
   unison: UnisonConfig;
-  officials: { handle: string; displayName: string }[];
   apps?: AppEntry[];
   version?: string;
+}
+
+const isHttps = (u: string | null | undefined): u is string =>
+  typeof u === "string" && /^https:\/\//i.test(u);
+
+/** Creo Apps ダイレクトセレクトの遷移先（各 App の WebUI 用 `/remote` エンドポイントを優先）。 */
+export function appRemoteUrl(app: AppEntry): string | null {
+  if (isHttps(app.remoteUrl)) return app.remoteUrl;
+  if (isHttps(app.homeUrl)) return `${app.homeUrl.replace(/\/+$/, "")}/remote`;
+  if (isHttps(app.loginUrl)) return app.loginUrl;
+  return null;
 }
 
 const FALLBACK: HubConfig = {
   route: { page: "notFound" },
   auth: null,
   unison: { websocketPath: "/unison", webTransportUrl: null },
-  officials: [],
 };
 
 export function readConfig(doc: Document): HubConfig {
