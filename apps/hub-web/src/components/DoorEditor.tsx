@@ -15,13 +15,13 @@ const TOGGLES: { key: keyof Toggles; label: string; hint: string }[] = [
 	},
 	{
 		key: "allowDirectContact",
-		label: "1 対 1 の窓口を開く",
-		hint: "「声をかける」を出す",
+		label: "1 対 1 メッセージを受け付ける",
+		hint: "「メッセージを送る」ボタンを表示",
 	},
 	{
 		key: "showPresence",
-		label: "気配を見せる",
-		hint: "いま点いている World・Field・人",
+		label: "オンライン状況を表示",
+		hint: "稼働中の World・Field・ユーザー",
 	},
 	{
 		key: "showActivity",
@@ -121,7 +121,7 @@ export function DoorEditor(props: {
 				patch,
 			);
 			props.onSaved(d);
-			setMessage({ tone: "ok", text: "玄関を整えました。" });
+			setMessage({ tone: "ok", text: "保存しました。" });
 		} catch (e) {
 			fail(e);
 		} finally {
@@ -183,9 +183,9 @@ export function DoorEditor(props: {
 			class="hub-editor creo-card"
 			data-variant="elevated"
 			data-testid="door-editor"
-			aria-label="玄関を整える"
+			aria-label="プロフィール編集"
 		>
-			<h2 class="hub-section-title">玄関を整える</h2>
+			<h2 class="hub-section-title">プロフィール編集</h2>
 
 			<div class="hub-editor-grid">
 				<For each={TOGGLES}>

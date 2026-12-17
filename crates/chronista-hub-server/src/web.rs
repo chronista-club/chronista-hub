@@ -1,7 +1,7 @@
-//! hub.chronista.club の Web 面（`/`・`/start`・`/settings`・`/@{handle}`）と、ブラウザの Unison 入口 `GET /unison`。
+//! hub.chronista.club の Web 面（`/`・`/remote`・`/start`・`/settings`・`/@{handle}`）と、ブラウザの Unison 入口 `GET /unison`。
 //!
-//! どのページも同じ Creo UI シェル（`apps/hub-web`）を返す。シェルは
-//! - JS 無しでも読める SSR の中身（名義・公開物・アプリ一覧）を `#root` の初期内容に持ち、
+//! どのページも同じ Creo UI シェル（`apps/hub-web`、`CUEdgeShell` 基盤）を返す。シェルは
+//! - JS 無しでも読める SSR の中身を `#root` の初期内容に持ち、
 //! - ページの材料を `<script id="hub-cfg" type="application/json">` に置き（`<` は `\u003c`）、
 //! - 実行する JS / CSS は同一オリジンの `/assets/app.<hash>.{js,css}` だけ（CSP `script-src 'self'`）。
 //!
@@ -33,12 +33,6 @@ mod assets {
     include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 }
 
-/// 公式の 2 枚看板（トップの導線と `hub-cfg.officials`）。
-pub const OFFICIALS: [(&str, &str); 2] = [
-    ("anycreative", "ANYCREATIVE"),
-    ("chronista-club", "Chronista Club"),
-];
-
 /// ページの材料。`ssr` はエスケープ済みの HTML 断片。
 pub(crate) struct Shell {
     pub status: StatusCode,
@@ -57,7 +51,7 @@ impl Shell {
             status,
             route,
             title: title.into(),
-            description: "Chronista Hub — Creo Apps の名義と玄関".into(),
+            description: "Chronista Hub".into(),
             og_type: "website",
             path: None,
             ssr: String::new(),
@@ -140,10 +134,6 @@ fn cfg(st: &AppState, shell: &Shell) -> Value {
             "websocketPath": "/unison",
             "webTransportUrl": st.settings.as_ref().and_then(|s| s.web_transport_url.clone()),
         },
-        "officials": OFFICIALS
-            .iter()
-            .map(|(h, n)| json!({ "handle": h, "displayName": n }))
-            .collect::<Vec<_>>(),
         "version": st.version,
     });
     for (k, x) in &shell.extra {
@@ -152,7 +142,17 @@ fn cfg(st: &AppState, shell: &Shell) -> Value {
     v
 }
 
-pub(crate) fn render(st: &AppState, shell: Shell) -> Response {
+pub(crate) async fn render(st: &AppState, mut shell: Shell) -> Response {
+    // 正常系の画面（`page != "message"`）では upEdge（Creo Apps ダイレクトセレクト）から `/remote` へ飛べるよう名簿を注入する。
+    // `/start?iss=<unknown>` 等の拒否・案内メッセージページにはアプリのログイン口を出さない。
+    if shell.route["page"] != "message"
+        && !shell.extra.contains_key("apps")
+        && let Ok(apps) = st.storage.list_active_apps().await
+    {
+        shell
+            .extra
+            .insert("apps".into(), crate::start::apps_json(&apps));
+    }
     let title = escape(&shell.title);
     let description = escape(&shell.description);
     let og_url = match (st.settings.as_ref(), shell.path.as_deref()) {
@@ -205,16 +205,16 @@ pub(crate) fn render(st: &AppState, shell: Shell) -> Response {
     resp
 }
 
-pub(crate) fn not_found(st: &AppState) -> Response {
+pub(crate) async fn not_found(st: &AppState) -> Response {
     let mut shell = Shell::new(
         StatusCode::NOT_FOUND,
         json!({ "page": "notFound" }),
         "見つかりません",
     );
-    shell.ssr = "<h1>見つかりません</h1><p>このページはありません。</p>\
-                 <p><a href=\"/\">Chronista Hub のトップへ</a></p>"
+    shell.ssr = "<h1>見つかりません</h1><p>指定された URL は存在しません。</p>\
+                 <p><a href=\"/\">トップへ戻る</a></p>"
         .into();
-    render(st, shell)
+    render(st, shell).await
 }
 
 fn wants_html(headers: &HeaderMap) -> bool {
@@ -224,7 +224,18 @@ fn wants_html(headers: &HeaderMap) -> bool {
         .is_some_and(|a| a.contains("text/html"))
 }
 
-/// `/`: ブラウザには Hub トップ、それ以外（監視・SDK）には従来の `{ service, version }`。
+async fn top_shell(st: &AppState, path: &str) -> Response {
+    let mut shell = Shell::new(StatusCode::OK, json!({ "page": "top" }), "Chronista Hub");
+    shell.path = Some(path.into());
+    shell.ssr = format!(
+        "<h1>Chronista Hub</h1><p class=\"note\">status: ok · v{}</p>\
+         <p><a href=\"/settings\">設定 / ログイン</a></p>",
+        escape(&st.version)
+    );
+    render(st, shell).await
+}
+
+/// `/`: ブラウザには Hub トップ（未ログインは稼働ステータス＋ログイン、ログイン済みは自分の Hub）、それ以外（監視・SDK）には従来の `{ service, version }`。
 pub async fn top(State(st): State<AppState>, headers: HeaderMap) -> Response {
     let mut resp = top_by_accept(&st, &headers).await;
     // 同じ URL が Accept で HTML と JSON を出し分けるので、共有キャッシュに混ぜさせない。
@@ -237,29 +248,12 @@ async fn top_by_accept(st: &AppState, headers: &HeaderMap) -> Response {
     if !wants_html(headers) {
         return axum::Json(json!({ "service": st.service, "version": st.version })).into_response();
     }
-    let mut shell = Shell::new(StatusCode::OK, json!({ "page": "top" }), "Chronista Hub");
-    shell.path = Some("/".into());
-    let cards: String = OFFICIALS
-        .iter()
-        .map(|(h, n)| {
-            format!(
-                "<li><a href=\"/@{h}\"><strong>{n}</strong> <span>@{h}</span></a></li>",
-                h = escape(h),
-                n = escape(n)
-            )
-        })
-        .collect();
-    // アプリ一覧は飾り。読めなくてもトップは出す。
-    if let Ok(apps) = st.storage.list_active_apps().await {
-        shell
-            .extra
-            .insert("apps".into(), crate::start::apps_json(&apps));
-    }
-    shell.ssr = format!(
-        "<h1>Chronista Hub</h1><p>Creo Apps の名義と玄関。</p><ul class=\"hub-ssr-list\">{cards}</ul>\
-         <p><a href=\"/start\">Creo ID でアプリを選ぶ</a> · <a href=\"/settings\">設定</a></p>"
-    );
-    render(st, shell)
+    top_shell(st, "/").await
+}
+
+/// `/remote`: Creo Apps 共通の WebUI（Remote Screen）用エンドポイント。Accept に依らず常に Web シェルを返す。
+pub async fn remote(State(st): State<AppState>) -> Response {
+    top_shell(&st, "/remote").await
 }
 
 /// `/assets/{name}`: ビルド時に埋め込んだファイルだけを返す（ファイル名に hash が入るので immutable）。

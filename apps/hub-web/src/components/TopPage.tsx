@@ -1,16 +1,31 @@
+import { CUButton } from "@chronista-club/creo-ui/controls";
 import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Session } from "../session";
 import type { PublicProfile, Room } from "../types";
-import { AppList } from "./StartPage";
 
 type Door = "off" | "private" | "public";
 const DOORS: { id: Door; label: string; hint: string }[] = [
-	{ id: "off", label: "閉じる", hint: "気配を出さない" },
-	{ id: "private", label: "自分だけ", hint: "自分の端末どうしで見える" },
-	{ id: "public", label: "ひらく", hint: "玄関で誰にでも見える" },
+	{ id: "off", label: "オフ", hint: "在席情報を公開しない" },
+	{ id: "private", label: "自分のみ", hint: "自分の端末間のみ同期" },
+	{ id: "public", label: "公開", hint: "公開プロフィールに表示" },
 ];
 
-/** `/`: 2 枚看板への導線、Creo Apps、ログイン中は自分の玄関・ロビー Room・気配の扉・フォロー。 */
+function serviceStatusLabel(status: ReturnType<Session["status"]>): string {
+	switch (status) {
+		case "online":
+			return "稼働中（Unison 接続済み）";
+		case "connecting":
+			return "Unison 接続中…";
+		case "offline":
+			return "未接続";
+	}
+}
+
+/**
+ * `/`・`/remote`:
+ * - 未ログイン: Hub 自体の稼働・Unison 接続ステータス + ログインのみ（Public Hub の団体・Room・Activity は出さない）。
+ * - ログイン済み: 自分の Hub の状態（ハンドル・在席ステータス・参加中 Room・フォロー中）を center に表示。
+ */
 export function TopPage(props: { session: Session }) {
 	const s = props.session;
 	const [rooms, setRooms] = createSignal<Room[]>([]);
@@ -37,7 +52,6 @@ export function TopPage(props: { session: Session }) {
 		},
 	);
 
-	/** この画面を開いている間だけの「人」の気配（閉じれば猶予ののち消える）。 */
 	async function applyDoor(next: Door) {
 		const hub = s.hub();
 		if (!hub) return;
@@ -59,61 +73,107 @@ export function TopPage(props: { session: Session }) {
 		}
 	}
 
+	const transportEndpoint = () =>
+		s.cfg.unison.webTransportUrl ?? s.cfg.unison.websocketPath;
+
 	return (
 		<div class="hub-page hub-top">
-			<section class="hub-hero creo-kinetic-hero">
-				<h1 class="hub-hero-title">Chronista Hub</h1>
-				<p class="hub-hero-lead">
-					Creo Apps の名義と玄関。誰かの「いま」に、ここから会いに行けます。
-				</p>
-			</section>
+			<Show
+				when={s.me()}
+				keyed
+				fallback={
+					<section
+						class="creo-card hub-status-card"
+						data-variant="elevated"
+						data-testid="public-hub-status"
+						aria-label="Hub ステータス"
+					>
+						<div class="hub-status-header">
+							<h1 class="hub-page-title">Chronista Hub</h1>
+							<Show when={s.cfg.version}>
+								<span class="creo-badge" data-size="s">
+									v{s.cfg.version}
+								</span>
+							</Show>
+						</div>
 
-			<section class="hub-section" aria-label="公式の看板">
-				<div class="hub-grid hub-grid-2">
-					<For each={s.cfg.officials}>
-						{(o) => (
-							<a
-								class="creo-card hub-sign"
-								data-interactive="true"
-								data-variant="elevated"
-								href={`/@${o.handle}`}
-								data-testid={`official-${o.handle}`}
+						<dl class="hub-status-rows">
+							<div class="hub-status-row">
+								<dt>ステータス</dt>
+								<dd>
+									<span class="hub-conn" data-state={s.status()}>
+										{serviceStatusLabel(s.status())}
+									</span>
+								</dd>
+							</div>
+							<div class="hub-status-row">
+								<dt>Unison</dt>
+								<dd>
+									<code>{transportEndpoint()}</code>
+								</dd>
+							</div>
+						</dl>
+
+						<div class="hub-status-actions">
+							<Show
+								when={s.canLogin()}
+								fallback={
+									<p class="hub-muted">ログイン設定が構成されていません。</p>
+								}
 							>
-								<span class="hub-sign-name">{o.displayName}</span>
-								<span class="hub-muted">@{o.handle}</span>
-								<span class="hub-sign-go">玄関へ →</span>
-							</a>
-						)}
-					</For>
-				</div>
-			</section>
-
-			<Show when={s.me()} keyed>
+								<CUButton
+									variant="primary"
+									data-testid="top-login"
+									onClick={() => s.login()}
+								>
+									Creo ID でログイン
+								</CUButton>
+							</Show>
+						</div>
+					</section>
+				}
+			>
 				{(me) => (
 					<section class="hub-section" data-testid="mine">
-						<h2 class="hub-section-title">あなた</h2>
-						<div class="hub-grid hub-grid-2">
-							<article class="creo-card" data-variant="outlined">
-								<h3 class="hub-subtitle">玄関</h3>
+						<div class="hub-mine-header">
+							<div>
+								<h1 class="hub-page-title">
+									{me.displayName ?? (me.handle ? `@${me.handle}` : "マイ Hub")}
+								</h1>
+								<Show when={me.handle}>
+									<span class="hub-muted">@{me.handle}</span>
+								</Show>
+							</div>
+							<div class="hub-mine-actions">
 								<Show
 									when={me.handle}
 									fallback={
-										<p>
-											<a href="/settings">handle を決める</a>と、自分の玄関{" "}
-											<code>/@handle</code> ができます。
-										</p>
+										<CUButton variant="outline" size="s" href="/settings">
+											handle を設定
+										</CUButton>
 									}
 								>
-									<a href={`/@${me.handle}`} data-testid="my-door">
-										hub.chronista.club/@{me.handle}
+									<a
+										class="creo-btn"
+										data-variant="outline"
+										data-size="s"
+										href={`/@${me.handle}`}
+										data-testid="my-door"
+									>
+										公開プロフィール (/@{me.handle})
 									</a>
 								</Show>
-								<h3 class="hub-subtitle">気配の扉</h3>
+							</div>
+						</div>
+
+						<div class="hub-grid hub-grid-2">
+							<article class="creo-card hub-card-stack" data-variant="outlined">
+								<h2 class="hub-section-title">ステータス</h2>
 								<div
 									class="creo-segmented"
 									data-size="s"
 									role="group"
-									aria-label="気配の扉"
+									aria-label="在席公開範囲"
 								>
 									<For each={DOORS}>
 										{(d) => (
@@ -133,7 +193,8 @@ export function TopPage(props: { session: Session }) {
 								<input
 									class="creo-input"
 									data-size="s"
-									placeholder="ひとこと（任意）"
+									placeholder="ステータスメッセージ"
+									aria-label="ステータスメッセージ"
 									maxlength={140}
 									data-testid="door-status"
 									value={status()}
@@ -141,17 +202,18 @@ export function TopPage(props: { session: Session }) {
 									onChange={() => door() !== "off" && void applyDoor(door())}
 								/>
 							</article>
-							<article class="creo-card" data-variant="outlined">
-								<h3 class="hub-subtitle">ロビーの Room</h3>
+
+							<article class="creo-card hub-card-stack" data-variant="outlined">
+								<h2 class="hub-section-title">Rooms</h2>
 								<ul class="hub-plain-list" data-testid="my-rooms">
 									<For
 										each={rooms()}
 										fallback={
-											<li class="hub-muted">まだ Room はありません。</li>
+											<li class="hub-muted">参加中の Room はありません。</li>
 										}
 									>
 										{(r) => (
-											<li>
+											<li class="hub-room-item">
 												<strong>{r.name}</strong>
 												<Show when={r.isPublic}>
 													<span
@@ -164,19 +226,22 @@ export function TopPage(props: { session: Session }) {
 												</Show>
 												<Show when={r.kind === "direct"}>
 													<span class="creo-badge" data-size="s">
-														1 対 1
+														1:1
 													</span>
 												</Show>
 											</li>
 										)}
 									</For>
 								</ul>
-								<h3 class="hub-subtitle">フォロー</h3>
+
+								<h2 class="hub-section-title">フォロー中</h2>
 								<ul class="hub-plain-list" data-testid="following">
 									<For
 										each={following()}
 										fallback={
-											<li class="hub-muted">まだ誰もフォローしていません。</li>
+											<li class="hub-muted">
+												フォロー中のアカウントはありません。
+											</li>
 										}
 									>
 										{(p) => (
@@ -194,33 +259,6 @@ export function TopPage(props: { session: Session }) {
 					</section>
 				)}
 			</Show>
-
-			<Show when={(s.cfg.apps ?? []).length > 0}>
-				<section class="hub-section">
-					<h2 class="hub-section-title">Creo Apps</h2>
-					<AppList apps={s.cfg.apps ?? []} />
-				</section>
-			</Show>
-
-			<section class="hub-section">
-				<h2 class="hub-section-title">アプリで使う</h2>
-				<div class="hub-grid hub-grid-3">
-					<article class="creo-card" data-variant="outlined">
-						<strong>デスクトップ</strong>
-						<p class="hub-muted">
-							macOS / Windows のロビー。いつもの Room と気配が手元に。
-						</p>
-					</article>
-					<article class="creo-card" data-variant="outlined">
-						<strong>iPhone / iPad</strong>
-						<p class="hub-muted">Chronista Hub の iOS アプリ。</p>
-					</article>
-					<article class="creo-card" data-variant="outlined">
-						<strong>Apple Vision Pro</strong>
-						<p class="hub-muted">visionOS で、空間に Room を置く。</p>
-					</article>
-				</div>
-			</section>
 		</div>
 	);
 }

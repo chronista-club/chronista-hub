@@ -74,7 +74,7 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 				forgetToken(deps.storage);
 				setNotice({
 					tone: "info",
-					text: "ログインの期限が切れました。もう一度ログインしてください。",
+					text: "ログインの有効期限が切れました。再度ログインしてください。",
 				});
 			}
 			attempt = 0;
@@ -115,7 +115,7 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		if (!cfg.auth) {
 			setNotice({
 				tone: "error",
-				text: "この環境ではまだログインできません。",
+				text: "ログイン設定が構成されていません。",
 			});
 			return;
 		}
@@ -135,9 +135,13 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		replaceHub(null);
 		setNotice({
 			tone: "info",
-			text: "ログアウトしました（Creo ID の他のアプリはそのままです）。",
+			text: "ログアウトしました。",
 		});
 		await connectNow();
+	}
+
+	function openExternal(url: string) {
+		if (/^https:\/\//i.test(url)) deps.assign(url);
 	}
 
 	/** ログインが失敗・キャンセルで戻ってきたとき、押していたボタンを実行しないように捨てる。 */
@@ -175,6 +179,7 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		connect: connectNow,
 		login,
 		logout,
+		openExternal,
 		takePending,
 		discardPending,
 	};

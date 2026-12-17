@@ -45,8 +45,8 @@ function presenceLine(c: PresenceCard): { title: string; detail: string } {
 			};
 		default:
 			return {
-				title: String(s.statusText ?? "いまここに"),
-				detail: s.app ? `${s.app} から` : "人",
+				title: String(s.statusText ?? "オンライン"),
+				detail: s.app ? `${s.app}` : "ユーザー",
 			};
 	}
 }
@@ -54,7 +54,7 @@ function presenceLine(c: PresenceCard): { title: string; detail: string } {
 const KIND_LABEL: Record<string, string> = {
 	"vp-world": "VP World",
 	"club-field": "Club Field",
-	human: "人",
+	human: "ユーザー",
 };
 
 /** 一つの Room（`@handle#slug`）を引いて stream を出す。Guest でも読める。書くには参加が要る。 */
@@ -309,10 +309,10 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 			<Show when={missing()}>
 				<div class="creo-empty-state">
 					<p class="creo-empty-state-title">
-						@{props.handle} の玄関を開けられませんでした
+						@{props.handle} は見つかりません
 					</p>
 					<p class="creo-empty-state-description">
-						名前が変わったか、いまは公開されていません。
+						handle が変更されたか、公開されていません。
 					</p>
 				</div>
 			</Show>
@@ -399,7 +399,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 										data-testid="contact"
 										onClick={() => void openContact()}
 									>
-										声をかける
+										メッセージを送る
 									</button>
 								</Show>
 								<Show when={canEdit()}>
@@ -411,7 +411,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 										data-testid="door-editor-toggle"
 										onClick={() => setEditing((x) => !x)}
 									>
-										玄関を整える
+										プロフィール編集
 									</button>
 								</Show>
 							</div>
@@ -440,7 +440,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 										session={s}
 										roomId={r.roomId}
 										postable={true}
-										label="1 対 1 の窓口"
+										label="1 対 1 メッセージ"
 									/>
 								</section>
 							)}
@@ -486,11 +486,11 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 
 						<Show when={d.presence}>
 							<section class="hub-section" data-testid="presence-section">
-								<h2 class="hub-section-title">いまの気配</h2>
+								<h2 class="hub-section-title">オンライン状況</h2>
 								<div class="hub-grid">
 									<For
 										each={d.presence ?? []}
-										fallback={<p class="hub-muted">いまは静かです。</p>}
+										fallback={<p class="hub-muted">オンラインの接続はありません。</p>}
 									>
 										{(c) => {
 											const line = presenceLine(c);
