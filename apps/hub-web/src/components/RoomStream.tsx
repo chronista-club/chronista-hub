@@ -114,7 +114,7 @@ export function RoomStream(props: {
 			>
 				<For
 					each={messages()}
-					fallback={<li class="hub-muted hub-empty">まだ会話はありません。</li>}
+					fallback={<li class="hub-muted hub-empty">メッセージはまだありません。</li>}
 				>
 					{(m) => (
 						<li
@@ -140,7 +140,7 @@ export function RoomStream(props: {
 						data-testid="composer-input"
 						rows={2}
 						maxlength={4000}
-						placeholder="ひとこと"
+						placeholder="メッセージを入力"
 						aria-label="メッセージ"
 						value={draft()}
 						onInput={(e) => setDraft(e.currentTarget.value)}
@@ -154,7 +154,7 @@ export function RoomStream(props: {
 						type="submit"
 						disabled={sending() || !draft().trim()}
 					>
-						送る
+						送信
 					</button>
 				</form>
 			</Show>

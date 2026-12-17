@@ -13,10 +13,10 @@ pub struct StartQuery {
     iss: Option<String>,
 }
 
-fn message(st: &AppState, status: StatusCode, title: &str, body: &str) -> Response {
+fn message(status: StatusCode, title: &str, body: &str) -> Shell {
     let mut shell = Shell::new(status, json!({ "page": "message" }), title);
     shell.ssr = format!("<h1>{}</h1>{body}", escape(title));
-    render(st, shell)
+    shell
 }
 
 pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> Response {
@@ -25,12 +25,15 @@ pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> R
     {
         // 知らない発行元から来た人をアプリのログインに誘導しない。
         tracing::debug!(iss, "start: unknown issuer");
-        return message(
+        return render(
             &st,
-            StatusCode::BAD_REQUEST,
-            "ログインの発行元が違います",
-            "<p>このページは Creo ID からだけ使えます。お使いのアプリからログインし直してください。</p>",
-        );
+            message(
+                StatusCode::BAD_REQUEST,
+                "ログインの発行元が違います",
+                "<p>このページは Creo ID からだけ使えます。お使いのアプリからログインし直してください。</p>",
+            ),
+        )
+        .await;
     }
     match st.storage.list_active_apps().await {
         Ok(apps) => {
@@ -43,33 +46,40 @@ pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> R
             shell.description = "Creo ID で使うアプリを選ぶ".into();
             shell.ssr = format!("<h1>Creo ID でログイン</h1>{}", app_list(&apps));
             shell.extra.insert("apps".into(), apps_json(&apps));
-            render(&st, shell)
+            render(&st, shell).await
         }
         Err(e) => {
             tracing::error!(error = %e, "start: app roster unavailable");
             if crate::db::is_unavailable(&e) {
                 st.storage.db().kick();
             }
-            message(
-                &st,
+            let mut shell = message(
                 StatusCode::SERVICE_UNAVAILABLE,
                 "アプリの一覧を読めませんでした",
                 "<p>お使いのアプリからログインし直してください。</p>",
-            )
+            );
+            shell.extra.insert("apps".into(), json!([]));
+            render(&st, shell).await
         }
     }
 }
 
-/// ランチャーの材料（ログイン口を持つアプリだけ）。
+/// ランチャーおよび upEdge ダイレクトセレクトの材料（ログイン口を持つアプリだけ）。
 pub(crate) fn apps_json(apps: &[AppEntry]) -> Value {
     apps.iter()
         .filter_map(|a| {
+            let remote_url = a
+                .home_url
+                .as_deref()
+                .filter(|u| u.starts_with("https://"))
+                .map(|u| format!("{}/remote", u.trim_end_matches('/')));
             Some(json!({
                 "appId": a.app_id,
                 "name": a.name,
                 "description": a.description,
                 "iconUrl": a.icon_url,
                 "homeUrl": a.home_url,
+                "remoteUrl": remote_url,
                 "loginUrl": a.login_url.as_deref()?,
             }))
         })

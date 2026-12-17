@@ -20,14 +20,14 @@ pub async fn settings(State(st): State<AppState>) -> Response {
         shell.ssr = "<h1>設定は準備中です</h1>\
                      <p>この画面はまだ使えません。お使いのアプリから設定してください。</p>"
             .into();
-        return render(&st, shell);
+        return render(&st, shell).await;
     }
     let mut shell = Shell::new(StatusCode::OK, json!({ "page": "settings" }), "設定");
     shell.path = Some("/settings".into());
-    shell.description = "Creo Apps で共通の handle と呼び名".into();
+    shell.description = "Creo ID と handle・表示名の設定".into();
     shell.ssr = "<h1>設定</h1>\
-                 <p>Creo Apps で共通の handle と呼び名を設定します。ログインとアカウントは Creo ID が持っています。</p>\
+                 <p>Creo ID アカウントで handle と表示名を設定します。</p>\
                  <noscript><p>この画面には JavaScript が要ります。</p></noscript>"
         .into();
-    render(&st, shell)
+    render(&st, shell).await
 }

@@ -31,21 +31,30 @@ async function topForGuestsAndMembers() {
 	const guest = await harness(at("top"), {});
 	let dispose = mount(guest.session);
 	await tick();
-	assert(
-		$<HTMLAnchorElement>('[data-testid="official-anycreative"]')?.getAttribute(
-			"href",
-		) === "/@anycreative",
-		"official 1",
-	);
-	assert(
-		$<HTMLAnchorElement>(
-			'[data-testid="official-chronista-club"]',
-		)?.getAttribute("href") === "/@chronista-club",
-		"official 2",
-	);
-	assert($('[data-testid="app-creo-memories"]'), "Creo Apps listed");
+	assert($('[data-region="upEdge"]'), "CUEdgeShell upEdge mounted");
+	assert($('[data-region="center"]'), "CUEdgeShell center mounted");
+	assert($('[data-testid="public-hub-status"]'), "guest sees Hub service status");
+	assert($('[data-testid="top-login"]'), "guest sees primary login CTA in center");
+	assert($('[data-testid="login"]'), "upEdge login button");
+	assert(!$('[data-testid^="official-"]'), "no public org cards on guest 1st view");
+	assert(!$('[data-testid="apps"]'), "no marketing app card list on top");
 	assert(!$('[data-testid="mine"]'), "no personal section for guests");
-	assert($('[data-testid="login"]'), "login button");
+	assert(
+		!document.body.textContent?.includes("名義と玄関") &&
+			!document.body.textContent?.includes("誰かの「いま」に"),
+		"no poetic copy",
+	);
+
+	// upEdge direct Creo Apps select jumps straight to the app's /remote endpoint
+	const appSelect = $<HTMLSelectElement>('[data-testid="app-select"]')!;
+	assert(appSelect, "upEdge Creo Apps direct select");
+	appSelect.value = "https://app.creo-memories.in/remote";
+	appSelect.dispatchEvent(new Event("change", { bubbles: true }));
+	await tick();
+	assert(
+		guest.assigned.at(-1) === "https://app.creo-memories.in/remote",
+		"direct select navigates to /remote endpoint",
+	);
 	dispose();
 
 	const h = await harness(
@@ -92,6 +101,8 @@ async function topForGuestsAndMembers() {
 	);
 	dispose = mount(h.session);
 	await tick(5);
+	assert(!$('[data-testid="public-hub-status"]'), "guest status card hidden once logged in");
+	assert($('[data-testid="mine"]'), "logged-in user sees own Hub state in center");
 	assert(
 		$<HTMLAnchorElement>('[data-testid="my-door"]')?.getAttribute("href") ===
 			"/@mito",

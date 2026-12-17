@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { readConfig } from "../src/config";
+import { appRemoteUrl, readConfig } from "../src/config";
 import { unisonEndpoints } from "../src/endpoints";
 import { roomSlugFromHash, safeReturnTo } from "../src/route";
 import { classifyRoomEvent, mergeMessages } from "../src/room-events";
@@ -30,7 +30,7 @@ describe("config", () => {
     const doc = {
       getElementById: (id: string) =>
         id === "hub-cfg"
-          ? { textContent: '{"route":{"page":"frontdoor","handle":"anycreative"},"auth":null,"unison":{"websocketPath":"/unison","webTransportUrl":null},"officials":[],"version":"0.14.0"}' }
+          ? { textContent: '{"route":{"page":"frontdoor","handle":"anycreative"},"auth":null,"unison":{"websocketPath":"/unison","webTransportUrl":null},"version":"0.15.0"}' }
           : null,
     } as unknown as Document;
     const cfg = readConfig(doc);
@@ -39,6 +39,50 @@ describe("config", () => {
     const empty = readConfig({ getElementById: () => null } as unknown as Document);
     expect(empty.route.page).toBe("notFound");
     expect(empty.unison.websocketPath).toBe("/unison");
+  });
+
+  test("derives WebUI /remote endpoint for Creo Apps", () => {
+    expect(
+      appRemoteUrl({
+        appId: "creo-memories",
+        name: "Creo Memories",
+        description: null,
+        iconUrl: null,
+        homeUrl: "https://app.creo-memories.in/",
+        loginUrl: "https://app.creo-memories.in/auth/login",
+      }),
+    ).toBe("https://app.creo-memories.in/remote");
+    expect(
+      appRemoteUrl({
+        appId: "custom",
+        name: "Custom",
+        description: null,
+        iconUrl: null,
+        homeUrl: "https://custom.example",
+        remoteUrl: "https://custom.example/remote",
+        loginUrl: "https://custom.example/login",
+      }),
+    ).toBe("https://custom.example/remote");
+    expect(
+      appRemoteUrl({
+        appId: "login-only",
+        name: "Login Only",
+        description: null,
+        iconUrl: null,
+        homeUrl: null,
+        loginUrl: "https://only.example/auth/login",
+      }),
+    ).toBe("https://only.example/auth/login");
+    expect(
+      appRemoteUrl({
+        appId: "evil",
+        name: "Evil",
+        description: null,
+        iconUrl: null,
+        homeUrl: "javascript:alert(1)",
+        loginUrl: "javascript:alert(1)",
+      }),
+    ).toBeNull();
   });
 });
 

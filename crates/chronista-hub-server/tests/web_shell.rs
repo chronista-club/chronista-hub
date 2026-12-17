@@ -271,15 +271,29 @@ async fn the_top_page_is_html_for_browsers_and_json_for_everyone_else() {
             .unwrap()
             .starts_with("text/html")
     );
-    assert_eq!(cfg_of(&body)["route"]["page"], "top");
-    assert!(body.contains("href=\"/@anycreative\""));
-    assert!(body.contains("href=\"/@chronista-club\""));
-    assert!(cfg_of(&body)["auth"].is_null(), "no login without a client");
+    let cfg = cfg_of(&body);
+    assert_eq!(cfg["route"]["page"], "top");
     assert!(
-        cfg_of(&body)["apps"]
+        !body.contains("href=\"/@anycreative\""),
+        "no public org links on guest top SSR"
+    );
+    assert!(
+        !body.contains("href=\"/@chronista-club\""),
+        "no public org links on guest top SSR"
+    );
+    assert!(!body.contains("名義と玄関"), "no poetic copy in SSR");
+    assert!(
+        cfg.get("officials").is_none(),
+        "no public org list in hub-cfg"
+    );
+    assert!(cfg["auth"].is_null(), "no login without a client");
+    assert!(
+        cfg["apps"]
             .as_array()
-            .is_some_and(|a| !a.is_empty()),
-        "Creo Apps on the top page"
+            .unwrap()
+            .iter()
+            .any(|a| a["remoteUrl"] == "https://app.creo-memories.in/remote"),
+        "Creo Apps with /remote endpoint in hub-cfg: {cfg}"
     );
     assert_strict_csp(&headers);
     // 同じ URL が Accept で HTML と JSON を出し分けるので、共有キャッシュに混ぜさせない。
@@ -289,6 +303,35 @@ async fn the_top_page_is_html_for_browsers_and_json_for_everyone_else() {
     assert_eq!(jheaders["vary"], "Accept");
     let v: Value = serde_json::from_slice(&json).unwrap();
     assert_eq!(v["service"], "chronista-hub");
+
+    // `/remote` は Accept ヘッダに関わらず常に WebUI シェルを返す WebUI 専用エンドポイント。
+    let (rstatus, rheaders, rbytes) = w.get("/remote", None).await;
+    assert_eq!(rstatus, StatusCode::OK);
+    assert!(
+        rheaders["content-type"]
+            .to_str()
+            .unwrap()
+            .starts_with("text/html")
+    );
+    let rbody = String::from_utf8(rbytes).unwrap();
+    assert_eq!(cfg_of(&rbody)["route"]["page"], "top");
+    assert_strict_csp(&rheaders);
+}
+
+#[tokio::test]
+async fn all_web_shells_carry_creo_apps_for_up_edge_direct_select() {
+    let w = web("shell_apps_everywhere", Some(configured())).await;
+    for uri in ["/@anycreative", "/settings", "/start", "/remote"] {
+        let (status, _, body) = w.page(uri).await;
+        assert_eq!(status, StatusCode::OK, "{uri}");
+        let cfg = cfg_of(&body);
+        assert!(
+            cfg["apps"].as_array().is_some_and(|a| a
+                .iter()
+                .any(|x| x["remoteUrl"] == "https://app.creo-memories.in/remote")),
+            "apps injected on {uri}: {cfg}"
+        );
+    }
 }
 
 #[tokio::test]

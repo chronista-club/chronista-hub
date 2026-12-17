@@ -111,7 +111,7 @@ export function SettingsPage(props: { session: Session }) {
 					display_name: n.trim() === "" ? null : n,
 				}),
 			);
-			setMessage({ tone: "ok", text: "呼び名を保存しました。" });
+			setMessage({ tone: "ok", text: "表示名を保存しました。" });
 		} catch (e) {
 			setMessage({ tone: "error", text: (e as Error).message });
 		} finally {
@@ -132,14 +132,12 @@ export function SettingsPage(props: { session: Session }) {
 						data-testid="settings-guest"
 					>
 						<p>
-							Creo Apps で共通の handle
-							と呼び名を設定します。ログインとアカウントは Creo ID
-							が持っています。
+							Creo ID アカウントで handle と表示名を設定します。
 						</p>
 						<Show
 							when={s.canLogin()}
 							fallback={
-								<p class="hub-muted">この環境ではまだログインできません。</p>
+								<p class="hub-muted">ログイン設定が構成されていません。</p>
 							}
 						>
 							<button
@@ -285,7 +283,7 @@ export function SettingsPage(props: { session: Session }) {
 								data-variant="outlined"
 								data-testid="settings-name"
 							>
-								<h3 class="hub-subtitle">呼び名</h3>
+								<h3 class="hub-subtitle">表示名</h3>
 								<form
 									class="hub-inline-form"
 									data-testid="name-form"
@@ -295,8 +293,8 @@ export function SettingsPage(props: { session: Session }) {
 										class="creo-input"
 										data-testid="name-input"
 										maxlength={80}
-										placeholder="みと"
-										aria-label="表示される名前"
+										placeholder="表示名"
+										aria-label="表示名"
 										value={name()}
 										onInput={(e) => setName(e.currentTarget.value)}
 									/>
@@ -310,7 +308,7 @@ export function SettingsPage(props: { session: Session }) {
 									</button>
 								</form>
 								<p class="hub-muted">
-									自由に付けられて、同じ名前の人がいても構いません。
+									空欄で保存すると解除されます。
 								</p>
 							</section>
 
@@ -353,7 +351,7 @@ export function SettingsPage(props: { session: Session }) {
 																		href={`${p.canonicalPath}`}
 																		data-testid={`arrange-${p.handle}`}
 																	>
-																		玄関を整える →
+																		プロフィール編集 →
 																	</a>
 																</Show>
 																<Show when={p.publications.length > 0}>

@@ -21,7 +21,12 @@ const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 
 
 function readCss() {
   const creo = (f) => readFileSync(resolve(ROOT, "node_modules/@chronista-club/creo-ui/dist", f), "utf8");
-  return [creo("tokens.css"), creo("components.css"), readFileSync(resolve(ROOT, "src/index.css"), "utf8")].join("\n");
+  return [
+    creo("tokens.css"),
+    creo("components.css"),
+    creo("shells/index.css"),
+    readFileSync(resolve(ROOT, "src/index.css"), "utf8"),
+  ].join("\n");
 }
 
 function emit(js) {

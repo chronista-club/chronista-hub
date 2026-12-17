@@ -4,11 +4,14 @@
 
 ## What
 
-`hub.chronista.club` の 4 つの Web 面 — `/`・`/start`・`/settings`・`/@{handle}`（`#{room_slug}` 付き）— を
-1 つの SolidJS 2 + `@chronista-club/creo-ui` アプリ（`apps/hub-web`）で出し、`chronista-hub-server` 単一バイナリから配る。
+`hub.chronista.club` の Web 面 — `/`・`/remote`・`/start`・`/settings`・`/@{handle}`（`#{room_slug}` 付き）— を
+1 つの SolidJS 2 + `@chronista-club/creo-ui` アプリ（`apps/hub-web`、Principal Layout `CUEdgeShell` / `CUPageShell` / `CUButton` 基盤）で出し、`chronista-hub-server` 単一バイナリから配る。
 
 - **ブラウザ ⇄ Hub は Unison だけ。** 画面のデータは `frontdoor` / `rooms` / `account` / `presence` チャネルから取る。
   REST `/v1/*` と SSE は画面から呼ばない。HTTP で話すのは Creo ID の `/authorize`（遷移）と `/oauth/token`（PKCE の code 交換）だけ。
+- **Principal Layout (`CUEdgeShell`) と `/remote` エンドポイント規約。**
+  - `upEdge`: `Chronista Hub` + Unison 接続ステータス + **Creo Apps ダイレクトセレクト**（全ページ共通で `hub-cfg.apps` を注入し、選択で各アプリの WebUI 用 `/remote` エンドポイント `${homeUrl}/remote` へダイレクト遷移）+ テーマ切替 + 設定 + ログイン/`@handle`。
+  - `/` および `/remote`（`center` 1st View）: 未ログイン時は Public Hub の団体・Room・Activity 情報を出さず、**Hub 自体の稼働・Unison 接続ステータス + Creo ID ログイン**に徹する。ログイン済み時は**自分の Hub の状態**（`@handle`・在席ステータス・参加中 Room・フォロー中）を `center` に出す。`GET /remote` は `Accept` ヘッダに依らず常にこの Web シェルを返す Hub 自身の WebUI 用エンドポイント。
 - **入口は 2 つ、中身は 1 つ。** `GET /unison`（WebSocket Mux、subprotocol `unison-mux.v1`）と、設定時は WebTransport。
   どちらも raw QUIC と同じ `ProtocolServer` に合流する（チャネル・認可・接続単位の状態は入口に依らない）。
   ブラウザは WebTransport の URL があれば先に試し、無ければ / 失敗すれば `wss://<host>/unison` へ落ちる。
