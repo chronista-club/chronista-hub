@@ -56,6 +56,7 @@ public struct PresenceDotView: View {
             }
         }
         .frame(width: 20, height: 20)
+        .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
     }
 

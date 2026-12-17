@@ -7,19 +7,22 @@ import XCTest
 final class HubLayoutTests: XCTestCase {
     func testStatusDotDescribesVisibilitySeparatelyFromConnection() {
         XCTAssertEqual(PresenceDotView(state: .connected, visibility: nil).accessibilityText, "在席表示オフ")
+        XCTAssertEqual(PresenceDotView(state: .offline, visibility: nil).accessibilityText, "在席表示オフ")
         XCTAssertEqual(PresenceDotView(state: .connected, visibility: .private).accessibilityText, "自分のみ、接続中")
         XCTAssertEqual(PresenceDotView(state: .grace, visibility: .shared).accessibilityText, "指定公開、猶予中")
         XCTAssertEqual(PresenceDotView(state: .offline, visibility: .public).accessibilityText, "全体公開、未接続")
     }
 
-    func testStatusDotKeepsRoomForRingAcrossConnectionStates() {
-        for state: PresenceDotState in [.connected, .grace, .offline] {
-            let controller = UIHostingController(rootView:
-                PresenceDotView(state: state).creoTheme(.oldschoolDark)
-            )
-            let size = controller.sizeThatFits(in: CGSize(width: 100, height: 100))
-            XCTAssertEqual(size.width, 20, accuracy: 0.5)
-            XCTAssertEqual(size.height, 20, accuracy: 0.5)
+    func testStatusDotKeepsRoomForRingAcrossConnectionAndVisibilityStates() {
+        for visibility: AppleVisibility? in [nil, .private, .shared, .public] {
+            for state: PresenceDotState in [.connected, .grace, .offline] {
+                let controller = UIHostingController(rootView:
+                    PresenceDotView(state: state, visibility: visibility).creoTheme(.oldschoolDark)
+                )
+                let size = controller.sizeThatFits(in: CGSize(width: 100, height: 100))
+                XCTAssertEqual(size.width, 20, accuracy: 0.5)
+                XCTAssertEqual(size.height, 20, accuracy: 0.5)
+            }
         }
     }
 
