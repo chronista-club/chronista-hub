@@ -41,6 +41,11 @@ export declare const MAX_DATA_CHUNK: number;
 export declare const MAX_CONCURRENT_PEER_STREAMS = 1000;
 /** stream 1 本あたりの未読受信バッファの上限 (= 超えたらその stream を reset) */
 export declare const STREAM_RECV_BUFFER_LIMIT: number;
+/**
+ * 接続全体の未読受信バッファの上限 (= 超えたら接続を閉じる、 Rust と同値)。
+ * stream 上限だけだと、 1000 本 × 16 MiB まで溜められてしまう。
+ */
+export declare const CONNECTION_RECV_BUFFER_LIMIT: number;
 /** decode 済みの Mux frame */
 export type MuxFrame = {
     type: "open";

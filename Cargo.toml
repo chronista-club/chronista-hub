@@ -22,4 +22,4 @@ rand = "0.9"
 sha2 = "0.10"
 subtle = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-club-unison = { git = "https://github.com/chronista-club/club-unison.git", rev = "86adfbe18541d350ccad2dd4520449a008213486" }
+club-unison = { git = "https://github.com/chronista-club/club-unison.git", rev = "cd5cf869424eb1665a1939a3c18517eee607c3f0" }

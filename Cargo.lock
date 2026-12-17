@@ -1135,7 +1135,7 @@ dependencies = [
 [[package]]
 name = "club-unison"
 version = "2.5.0"
-source = "git+https://github.com/chronista-club/club-unison.git?rev=86adfbe18541d350ccad2dd4520449a008213486#86adfbe18541d350ccad2dd4520449a008213486"
+source = "git+https://github.com/chronista-club/club-unison.git?rev=cd5cf869424eb1665a1939a3c18517eee607c3f0#cd5cf869424eb1665a1939a3c18517eee607c3f0"
 dependencies = [
  "anyhow",
  "async-stream",

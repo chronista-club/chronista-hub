@@ -1,6 +1,6 @@
 {
   "name": "@chronista-club/unison-client",
-  "version": "1.2.0-ws-mux.86adfbe",
+  "version": "1.2.0-ws-mux.cd5cf86",
   "description": "TypeScript client SDK for the Unison protocol (= polyglot client base, server stays Rust)",
   "license": "MIT",
   "type": "module",
@@ -22,7 +22,7 @@
   },
   "unisonSource": {
     "repo": "https://github.com/chronista-club/club-unison.git",
-    "rev": "86adfbe18541d350ccad2dd4520449a008213486",
+    "rev": "cd5cf869424eb1665a1939a3c18517eee607c3f0",
     "dir": "clients/typescript"
   }
 }

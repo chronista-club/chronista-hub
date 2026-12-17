@@ -18,6 +18,12 @@ interface MuxHost {
     trySendFrame(frame: Uint8Array<ArrayBuffer>): void;
     waitForDrain(): Promise<void>;
     release(stream: MuxStream): void;
+    /**
+     * 接続全体の未読 byte 数を `delta` だけ増減する。 増やした結果が
+     * `CONNECTION_RECV_BUFFER_LIMIT` を超えたら `MuxProtocolError` を投げる
+     * (= 受信処理の catch で接続ごと閉じられる)。
+     */
+    accountReceived(delta: number): void;
 }
 /** Mux 上の 1 本の双方向 stream */
 declare class MuxStream {
@@ -55,6 +61,8 @@ export declare class WebSocketConnection implements Connection, MuxHost {
     trySendFrame(frame: Uint8Array<ArrayBuffer>): void;
     /** @internal */
     waitForDrain(): Promise<void>;
+    /** @internal */
+    accountReceived(delta: number): void;
     /** @internal */
     release(stream: MuxStream): void;
     openBidiStream(): Promise<BidiStream>;

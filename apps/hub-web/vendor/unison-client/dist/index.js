@@ -1,6 +1,6 @@
-import { A as L, J as re, k as R, c as nt, r as _t, h as Lt, d as se, M as rt, b as ie, C as st } from "./frame-B0ngP3cY.js";
-import { F as jn, a as Gn, P as Hn, e as Yn, f as zn, g as qn, i as Zn, j as Jn, l as Qn, m as tr, n as er, o as nr, p as rr } from "./frame-B0ngP3cY.js";
-const Pn = [
+import { A as L, J as se, k as D, c as nt, r as Lt, h as Ft, d as ie, M as rt, b as oe, C as st } from "./frame-B0ngP3cY.js";
+import { F as Gn, a as Hn, P as Yn, e as zn, f as qn, g as Zn, i as Jn, j as Qn, l as tr, m as er, n as nr, o as rr, p as sr } from "./frame-B0ngP3cY.js";
+const Vn = [
   "transport",
   "protocol",
   "application",
@@ -13,17 +13,17 @@ class w extends Error {
     super(t, r), this.name = new.target.name, this.category = n;
   }
 }
-class oe extends w {
+class ae extends w {
   constructor() {
     super("WebTransport is not available in this environment", "transport");
   }
 }
-class ae extends w {
+class ce extends w {
   constructor() {
     super("WebSocket is not available in this environment", "transport");
   }
 }
-class ce extends w {
+class ue extends w {
   webTransportError;
   webSocketError;
   constructor(t, n) {
@@ -38,7 +38,7 @@ function it(e) {
   return e instanceof Error ? e.message : String(e);
 }
 const ot = 64;
-function ue(e) {
+function he(e) {
   if (e.length !== ot)
     throw new Error(
       `certHash must be ${ot} hex chars (SHA-256); got ${e.length}`
@@ -50,18 +50,18 @@ function ue(e) {
     t[n] = Number.parseInt(e.slice(n * 2, n * 2 + 2), 16);
   return t;
 }
-function he(e) {
+function fe(e) {
   return e === void 0 || e === "system" ? {} : {
     serverCertificateHashes: [
-      { algorithm: "sha-256", value: ue(e.certHash) }
+      { algorithm: "sha-256", value: he(e.certHash) }
     ]
   };
 }
-const fe = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "::1"]);
-function Ft(e) {
-  return fe.has(e.replace(/^\[|\]$/g, ""));
+const de = /* @__PURE__ */ new Set(["localhost", "127.0.0.1", "::1"]);
+function Ot(e) {
+  return de.has(e.replace(/^\[|\]$/g, ""));
 }
-function de(e, t) {
+function le(e, t) {
   if (t === void 0 || t === "system") return;
   let n;
   try {
@@ -69,7 +69,7 @@ function de(e, t) {
   } catch {
     throw new Error(`invalid connection URL: ${e}`);
   }
-  if (!Ft(n))
+  if (!Ot(n))
     throw new Error(
       `cert pinning (skip-verify) is restricted to localhost; got host "${n}"`
     );
@@ -86,7 +86,7 @@ function at(e) {
     }
   };
 }
-class le {
+class me {
   #t;
   #n;
   /** events() の購読者へ流す sink 群 (= 終端 event 待ち) */
@@ -97,8 +97,8 @@ class le {
   #s;
   /** @internal `connect()` から呼ぶ。 caller は factory を使う。 */
   constructor(t, n) {
-    this.#t = t, this.#n = n, n.closed.then(() => this.#i({ type: "disconnected", reason: "closed" })).catch((r) => {
-      this.#i({
+    this.#t = t, this.#n = n, n.closed.then(() => this.#o({ type: "disconnected", reason: "closed" })).catch((r) => {
+      this.#o({
         type: "error",
         error: r instanceof Error ? r : new Error(String(r))
       });
@@ -108,7 +108,7 @@ class le {
   get url() {
     return this.#t;
   }
-  #i(t) {
+  #o(t) {
     if (this.#e === void 0) {
       this.#e = t;
       for (const n of this.#r) n(t);
@@ -164,27 +164,27 @@ class le {
     });
   }
   async close(t) {
-    this.#e === void 0 && (this.#n.close(t !== void 0 ? { reason: t } : void 0), this.#i({ type: "disconnected", reason: t ?? "closed by client" }));
+    this.#e === void 0 && (this.#n.close(t !== void 0 ? { reason: t } : void 0), this.#o({ type: "disconnected", reason: t ?? "closed by client" }));
   }
 }
-class me {
+class we {
   connect(t) {
-    return we(t.url, t);
+    return pe(t.url, t);
   }
 }
-async function we(e, t = { url: e }) {
+async function pe(e, t = { url: e }) {
   if (typeof WebTransport > "u")
-    throw new oe();
+    throw new ae();
   const { signal: n } = t;
-  n?.throwIfAborted(), de(e, t.trust);
-  const r = new WebTransport(e, he(t.trust)), s = () => r.close();
+  n?.throwIfAborted(), le(e, t.trust);
+  const r = new WebTransport(e, fe(t.trust)), s = () => r.close();
   n?.addEventListener("abort", s, { once: !0 });
   try {
     await r.ready;
   } catch (i) {
     throw n?.removeEventListener("abort", s), n?.aborted === !0 && n.throwIfAborted(), i instanceof Error ? i : new Error(`WebTransport connect failed: ${String(i)}`);
   }
-  return n?.aborted === !0 && (r.close(), n.throwIfAborted()), new le(e, r);
+  return n?.aborted === !0 && (r.close(), n.throwIfAborted()), new me(e, r);
 }
 const B = "unison-mux.v1", l = {
   OPEN: 1,
@@ -192,7 +192,7 @@ const B = "unison-mux.v1", l = {
   FIN: 3,
   STOP: 4,
   DATAGRAM: 5
-}, ct = 1024 * 1024, M = 64 * 1024, ut = 64 * 1024, pe = 1e3, be = 16 * 1024 * 1024, g = 5;
+}, ct = 1024 * 1024, M = 64 * 1024, ut = 64 * 1024, be = 1e3, ge = 16 * 1024 * 1024, ht = 64 * 1024 * 1024, g = 5;
 class m extends w {
   constructor(t) {
     super(`websocket mux protocol violation: ${t}`, "protocol");
@@ -202,11 +202,11 @@ function b(e, t, n) {
   const r = n?.byteLength ?? 0, s = new Uint8Array(g + r);
   return s[0] = e, new DataView(s.buffer).setUint32(1, t, !1), n !== void 0 && s.set(n, g), s;
 }
-function ge(e) {
+function ye(e) {
   const t = new Uint8Array(1 + e.byteLength);
   return t[0] = l.DATAGRAM, t.set(e, 1), t;
 }
-function ye(e) {
+function Ee(e) {
   if (e.byteLength === 0) throw new m("empty frame");
   if (e.byteLength > ct)
     throw new m(
@@ -240,18 +240,29 @@ function ye(e) {
       return { type: "stop", streamId: r };
   }
 }
-const Ee = 1, ke = 1e3, Ot = 4002, Ie = 123, ht = 1024 * 1024, Te = 4, Ne = 256;
-class ft {
+const ke = 1, Ie = 1e3, Ut = 4002, Te = 123, ft = 1024 * 1024, Ne = 4, Se = 256;
+class dt {
   id;
   peerOpened;
   bidi;
   #t;
   #n;
-  /** 受信側が終わった (= FIN 受信 / 自分で停止 / reset / 接続断) */
-  #r = !1;
-  /** 送信側が終わった (= FIN 送信 / peer の STOP / 接続断) */
-  #e = !1;
+  /**
+   * 未読の受信データ。 ReadableStream の内部キューには溜めず (= highWaterMark 0)、
+   * reader が読みに来た分だけ渡す。 こうすると未読 byte 数を正確に数えられ、
+   * stream / 接続の上限と、 読んだ分の予算の返却が byte 単位で合う。
+   */
+  #r = [];
+  #e = 0;
+  /** reader が読みに来ていて、 まだ渡せていない */
   #s = !1;
+  /** peer の FIN を受けた (= 未読を渡し切ったら EOF) */
+  #o = !1;
+  /** 受信側が終わった (= FIN 受信 / 自分で停止 / reset / 接続断) */
+  #a = !1;
+  /** 送信側が終わった (= FIN 送信 / peer の STOP / 接続断) */
+  #c = !1;
+  #u = !1;
   constructor(t, n, r) {
     this.id = t, this.peerOpened = n, this.#t = r;
     const s = new ReadableStream(
@@ -259,15 +270,16 @@ class ft {
         start: (a) => {
           this.#n = a;
         },
-        cancel: () => this.stopReceiving()
+        pull: () => {
+          this.#s = !0, this.#i();
+        },
+        cancel: () => {
+          this.#f(), this.stopReceiving();
+        }
       },
-      // 未読 byte 数で desiredSize を測る (= 上限超過の検出に使う)
-      {
-        highWaterMark: be,
-        size: (a) => a.byteLength
-      }
+      { highWaterMark: 0 }
     ), i = new WritableStream({
-      write: (a) => this.#i(a),
+      write: (a) => this.#l(a),
       close: () => this.finishSending(),
       abort: () => this.finishSending()
     });
@@ -279,9 +291,9 @@ class ft {
       }
     };
   }
-  async #i(t) {
+  async #l(t) {
     for (let n = 0; n < t.byteLength; n += ut)
-      await this.#t.waitForDrain(), this.#c(), this.#t.sendFrame(
+      await this.#t.waitForDrain(), this.#h(), this.#t.sendFrame(
         b(
           l.DATA,
           this.id,
@@ -289,17 +301,17 @@ class ft {
         )
       );
   }
-  #c() {
+  #h() {
     const t = this.#t.closedError;
     if (t !== void 0) throw t;
-    if (this.#s)
+    if (this.#u)
       throw new Error(`websocket mux stream ${this.id} was stopped by peer`);
-    if (this.#e)
+    if (this.#c)
       throw new Error(`websocket mux stream ${this.id} is already finished`);
   }
   /** 送信を終える (= 冪等、 peer へ FIN) */
   finishSending() {
-    this.#e || (this.#e = !0, !this.#s && this.#t.closedError === void 0 && this.#t.trySendFrame(b(l.FIN, this.id)), this.#a());
+    this.#c || (this.#c = !0, !this.#u && this.#t.closedError === void 0 && this.#t.trySendFrame(b(l.FIN, this.id)), this.#d());
   }
   /**
    * 受信をやめる (= 冪等、 FIN 前なら peer へ STOP)。
@@ -308,39 +320,59 @@ class ft {
    * Rust 側の `stop()` 後の read と同じ振る舞い)。
    */
   stopReceiving() {
-    if (!this.#r) {
-      this.#r = !0, this.#t.closedError === void 0 && this.#t.trySendFrame(b(l.STOP, this.id));
+    if (!this.#a) {
+      this.#a = !0, this.#f(), this.#t.closedError === void 0 && this.#t.trySendFrame(b(l.STOP, this.id));
       try {
         this.#n.error(
           new Error(`websocket mux stream ${this.id} was stopped locally`)
         );
       } catch {
       }
-      this.#a();
+      this.#d();
     }
   }
   // ── peer からの frame ──
   onData(t) {
-    this.#r || t.byteLength === 0 || (this.#n.enqueue(t), (this.#n.desiredSize ?? 0) < 0 && (this.#r = !0, this.#n.error(
-      new Error(
-        `websocket mux stream ${this.id} reset: receive buffer limit exceeded`
-      )
-    ), this.#t.trySendFrame(b(l.STOP, this.id)), this.#a()));
+    if (!(this.#a || t.byteLength === 0)) {
+      if (this.#e + t.byteLength > ge) {
+        this.#a = !0, this.#f(), this.#n.error(
+          new Error(
+            `websocket mux stream ${this.id} reset: receive buffer limit exceeded`
+          )
+        ), this.#t.trySendFrame(b(l.STOP, this.id)), this.#d();
+        return;
+      }
+      this.#r.push(t), this.#e += t.byteLength, this.#t.accountReceived(t.byteLength), this.#i();
+    }
   }
   onFin() {
-    this.#r || (this.#r = !0, this.#n.close(), this.#a());
+    this.#a || (this.#a = !0, this.#o = !0, this.#i(), this.#d());
+  }
+  /** reader が待っていれば、 未読の先頭 1 件 (無ければ FIN 後の EOF) を渡す */
+  #i() {
+    if (!this.#s) return;
+    const t = this.#r.shift();
+    if (t !== void 0) {
+      this.#s = !1, this.#e -= t.byteLength, this.#t.accountReceived(-t.byteLength), this.#n.enqueue(t);
+      return;
+    }
+    this.#o && (this.#s = !1, this.#n.close());
+  }
+  /** 未読を捨て、 接続全体の予算へ返す */
+  #f() {
+    this.#e > 0 && this.#t.accountReceived(-this.#e), this.#r.length = 0, this.#e = 0;
   }
   onStop() {
-    this.#s = !0, this.#e = !0, this.#a();
+    this.#u = !0, this.#c = !0, this.#d();
   }
   onConnectionClosed(t) {
-    this.#e = !0, !this.#r && (this.#r = !0, this.#n.error(t));
+    this.#c = !0, !this.#a && (this.#a = !0, this.#f(), this.#n.error(t));
   }
-  #a() {
-    this.#r && this.#e && this.#t.release(this);
+  #d() {
+    this.#a && this.#c && this.#t.release(this);
   }
 }
-class Se {
+class Ae {
   #t;
   #n;
   /** frame の振り分け先 (= 両方向とも終わった stream は消す) */
@@ -349,21 +381,23 @@ class Se {
   #e = 0;
   /** server が次に開いてよい最小の id (= 奇数、 単調増加の検査用) */
   #s = 1;
-  #i = 0;
+  #o = 0;
+  /** 全 stream の未読受信 byte 数 (= `CONNECTION_RECV_BUFFER_LIMIT` で打ち切る) */
+  #a = 0;
   #c = new L();
-  #a = new L();
-  #u = /* @__PURE__ */ new Set();
+  #u = new L();
+  #l = /* @__PURE__ */ new Set();
   #h;
-  #o;
+  #i;
   #f = !1;
   /** @internal `connect()` から呼ぶ。 caller は factory を使う。 */
   constructor(t, n) {
-    this.#t = t, this.#n = n, n.addEventListener("message", (r) => this.#l(r)), n.addEventListener("error", () => {
+    this.#t = t, this.#n = n, n.addEventListener("message", (r) => this.#d(r)), n.addEventListener("error", () => {
       this.#f = !0;
     }), n.addEventListener("close", (r) => {
       const s = r.reason !== "" ? r.reason : `code ${r.code}`;
       if (r.wasClean && !this.#f)
-        this.#d(
+        this.#m(
           { type: "disconnected", reason: s },
           new Error(`websocket closed by peer (${s})`)
         );
@@ -372,7 +406,7 @@ class Se {
           `websocket closed abnormally (${s})`,
           "transport"
         );
-        this.#d({ type: "error", error: i }, i);
+        this.#m({ type: "error", error: i }, i);
       }
     });
   }
@@ -383,12 +417,12 @@ class Se {
   // ── MuxHost ──
   /** @internal */
   get closedError() {
-    return this.#o;
+    return this.#i;
   }
   /** @internal */
   sendFrame(t) {
-    if (this.#o !== void 0) throw this.#o;
-    if (this.#n.readyState !== Ee)
+    if (this.#i !== void 0) throw this.#i;
+    if (this.#n.readyState !== ke)
       throw new w("websocket is not open", "transport");
     this.#n.send(t);
   }
@@ -401,38 +435,45 @@ class Se {
   }
   /** @internal */
   async waitForDrain() {
-    for (; this.#n.bufferedAmount > ht; ) {
-      if (this.#o !== void 0) throw this.#o;
-      await new Promise((t) => setTimeout(t, Te));
+    for (; this.#n.bufferedAmount > ft; ) {
+      if (this.#i !== void 0) throw this.#i;
+      await new Promise((t) => setTimeout(t, Ne));
     }
   }
   /** @internal */
+  accountReceived(t) {
+    if (this.#a += t, t > 0 && this.#a > ht)
+      throw new m(
+        `connection receive buffer exceeded ${ht} bytes`
+      );
+  }
+  /** @internal */
   release(t) {
-    this.#r.get(t.id) === t && (this.#r.delete(t.id), t.peerOpened && this.#i--);
+    this.#r.get(t.id) === t && (this.#r.delete(t.id), t.peerOpened && this.#o--);
   }
   // ── 受信 frame の処理 ──
-  #l(t) {
-    if (this.#o === void 0)
+  #d(t) {
+    if (this.#i === void 0)
       try {
         if (!(t.data instanceof ArrayBuffer))
           throw new m(
             "text messages are not part of the protocol"
           );
-        this.#m(new Uint8Array(t.data));
+        this.#w(new Uint8Array(t.data));
       } catch (n) {
-        this.#b(
+        this.#g(
           n instanceof m ? n : new m(String(n))
         );
       }
   }
-  #m(t) {
-    const n = ye(t);
+  #w(t) {
+    const n = Ee(t);
     switch (n.type) {
       case "datagram":
-        n.payload.byteLength <= M && this.#a.size < Ne && this.#a.push(n.payload);
+        n.payload.byteLength <= M && this.#u.size < Se && this.#u.push(n.payload);
         return;
       case "open":
-        this.#w(n.streamId);
+        this.#b(n.streamId);
         return;
       case "data":
         this.#p(n.streamId)?.onData(n.payload);
@@ -445,19 +486,19 @@ class Se {
         return;
     }
   }
-  #w(t) {
+  #b(t) {
     if (t % 2 !== 1)
       throw new m(
         `server opened stream ${t} with an even (client) id`
       );
     if (t < this.#s)
       throw new m(`server reused or reordered stream id ${t}`);
-    if (this.#s = t + 2, this.#i >= pe) {
+    if (this.#s = t + 2, this.#o >= be) {
       this.trySendFrame(b(l.STOP, t)), this.trySendFrame(b(l.FIN, t));
       return;
     }
-    const n = new ft(t, !0, this);
-    this.#r.set(t, n), this.#i++, this.#c.push(n.bidi);
+    const n = new dt(t, !0, this);
+    this.#r.set(t, n), this.#o++, this.#c.push(n.bidi);
   }
   /**
    * frame の宛先 stream。 終わった stream への遅着なら `undefined` (= 無視)、
@@ -469,28 +510,28 @@ class Se {
     if (!(t % 2 === 1 ? t < this.#s : t < this.#e))
       throw new m(`frame for never-opened stream ${t}`);
   }
-  #b(t) {
+  #g(t) {
     try {
-      this.#n.close(Ot, "unison mux protocol violation");
+      this.#n.close(Ut, "unison mux protocol violation");
     } catch {
     }
-    this.#d({ type: "error", error: t }, t);
+    this.#m({ type: "error", error: t }, t);
   }
   /** 接続の終端処理 (= 1 回だけ)。 全 stream と待機を解き、 終端 event を流す */
-  #d(t, n) {
-    if (this.#o === void 0) {
-      this.#o = n;
+  #m(t, n) {
+    if (this.#i === void 0) {
+      this.#i = n;
       for (const r of this.#r.values())
         r.onConnectionClosed(n);
       for (this.#r.clear(); this.#c.size > 0; ) this.#c.next();
-      this.#c.end(), this.#a.end(), this.#h = t;
-      for (const r of this.#u) r(t);
-      this.#u.clear();
+      this.#c.end(), this.#u.end(), this.#h = t;
+      for (const r of this.#l) r(t);
+      this.#l.clear();
     }
   }
   // ── Connection ──
   async openBidiStream() {
-    if (this.#o !== void 0) throw this.#o;
+    if (this.#i !== void 0) throw this.#i;
     const t = this.#e;
     if (t > 4294967295)
       throw new w(
@@ -498,7 +539,7 @@ class Se {
         "resource"
       );
     this.#e += 2;
-    const n = new ft(t, !1, this);
+    const n = new dt(t, !1, this);
     return this.#r.set(t, n), this.sendFrame(b(l.OPEN, t)), n.bidi;
   }
   async acceptBidiStream() {
@@ -510,12 +551,12 @@ class Se {
       throw new Error(
         `datagram of ${t.byteLength} bytes exceeds max size ${M}`
       );
-    if (this.#o !== void 0) throw this.#o;
-    this.#n.bufferedAmount > ht || this.sendFrame(ge(t));
+    if (this.#i !== void 0) throw this.#i;
+    this.#n.bufferedAmount > ft || this.sendFrame(ye(t));
   }
   async *datagrams() {
     for (; ; ) {
-      const { value: t, done: n } = await this.#a.next();
+      const { value: t, done: n } = await this.#u.next();
       if (n) return;
       yield t;
     }
@@ -530,26 +571,26 @@ class Se {
       return;
     }
     yield await new Promise((n) => {
-      this.#u.add(n);
+      this.#l.add(n);
     });
   }
   async close(t) {
-    if (this.#o === void 0) {
+    if (this.#i === void 0) {
       try {
-        this.#n.close(ke, Ae(t ?? ""));
+        this.#n.close(Ie, _e(t ?? ""));
       } catch {
       }
-      this.#d(
+      this.#m(
         { type: "disconnected", reason: t ?? "closed by client" },
         new w("connection closed by client", "transport")
       );
     }
   }
 }
-function Ae(e) {
-  return new TextEncoder().encode(e).byteLength <= Ie ? e : "";
-}
 function _e(e) {
+  return new TextEncoder().encode(e).byteLength <= Te ? e : "";
+}
+function Le(e) {
   let t;
   try {
     t = new URL(e);
@@ -560,20 +601,20 @@ function _e(e) {
     throw new Error(
       `WebSocket URL must be ws:// or wss://; got "${t.protocol}"`
     );
-  if (t.protocol === "ws:" && !Ft(t.hostname))
+  if (t.protocol === "ws:" && !Ot(t.hostname))
     throw new Error(
       `plaintext ws:// is restricted to localhost; use wss:// for host "${t.hostname}"`
     );
 }
-class Le {
+class Fe {
   connect(t) {
-    return Fe(t.url, t);
+    return Oe(t.url, t);
   }
 }
-async function Fe(e, t = { url: e }) {
+async function Oe(e, t = { url: e }) {
   if (typeof WebSocket > "u")
-    throw new ae();
-  _e(e);
+    throw new ce();
+  Le(e);
   const { signal: n } = t;
   n?.throwIfAborted();
   const r = new WebSocket(e, [B]);
@@ -584,7 +625,7 @@ async function Fe(e, t = { url: e }) {
         r.removeEventListener("open", u), r.removeEventListener("error", d), r.removeEventListener("close", d), n?.removeEventListener("abort", I);
       }, u = () => {
         if (c(), r.protocol !== B) {
-          r.close(Ot, "subprotocol mismatch"), a(
+          r.close(Ut, "subprotocol mismatch"), a(
             new w(
               `server did not agree on the "${B}" subprotocol (got "${r.protocol}")`,
               "transport"
@@ -592,7 +633,7 @@ async function Fe(e, t = { url: e }) {
           );
           return;
         }
-        i(new Se(e, r));
+        i(new Ae(e, r));
       }, d = () => {
         c(), a(
           new w(
@@ -610,8 +651,8 @@ async function Fe(e, t = { url: e }) {
     once: !0
   }), s;
 }
-const x = re.shared, Oe = 3e4, Ut = 5e3, Ue = "__channel:";
-class $e {
+const x = se.shared, Ue = 3e4, $t = 5e3, $e = "__channel:";
+class xe {
   name;
   #t;
   #n;
@@ -621,14 +662,14 @@ class $e {
   /** server push event の queue (= events() が配る) */
   #s = new L();
   /** recv loop の完了 promise */
-  #i;
+  #o;
   /** open frame 送信前に stream 終端したら set される */
-  #c = !1;
-  #a = 1;
+  #a = !1;
+  #c = 1;
   #u = !1;
   /** @internal `openChannel` から呼ぶ。 */
   constructor(t, n, r = x) {
-    this.name = t.name, this.#t = n, this.#n = r, this.#r = n.writable.getWriter(), this.#i = this.#h();
+    this.name = t.name, this.#t = n, this.#n = r, this.#r = n.writable.getWriter(), this.#o = this.#l();
   }
   /**
    * @internal `openChannel` から呼ぶ。 `__channel:{name}` open frame を送り、
@@ -641,24 +682,24 @@ class $e {
    * `timeoutMs` 内に ack が来なければ reject する。 send 自体が失敗 / accept
    * 前に stream が終端した場合も no-accept として reject する。
    */
-  async waitAccepted(t = Ut) {
-    const n = this.#a++, r = {
+  async waitAccepted(t = $t) {
+    const n = this.#c++, r = {
       id: n,
-      method: `${Ue}${this.name}`,
+      method: `${$e}${this.name}`,
       msgType: nt,
       payload: this.#n.encode({})
     }, s = new Promise((c, u) => {
       this.#e.set(n, { resolve: c, reject: u });
     });
     try {
-      await this.#r.write(R(r));
+      await this.#r.write(D(r));
     } catch (c) {
       throw this.#e.delete(n), new Error(
         `channel "${this.name}" could not be opened (= failed to write the __channel open frame)`,
         { cause: c }
       );
     }
-    if (this.#c)
+    if (this.#a)
       throw this.#e.delete(n), new Error(
         `channel "${this.name}" closed before it was accepted (= no server peer accepted the bidi stream)`
       );
@@ -679,46 +720,46 @@ class $e {
     }
   }
   /** 受信 frame を msgType で振り分ける background loop */
-  async #h() {
+  async #l() {
     try {
-      for await (const t of _t(this.#t.readable)) {
+      for await (const t of Lt(this.#t.readable)) {
         let n;
         try {
-          n = Lt(t);
+          n = Ft(t);
         } catch {
           continue;
         }
-        n.type !== "raw" && this.#o(n.message);
+        n.type !== "raw" && this.#h(n.message);
       }
     } catch {
     } finally {
-      this.#c = !0, this.#w("channel closed"), this.#s.end();
+      this.#a = !0, this.#w("channel closed"), this.#s.end();
     }
   }
   /** 1 個の `ProtocolMessage` を pending / events へ振り分ける */
-  #o(t) {
-    if (t.msgType === se || t.msgType === rt) {
+  #h(t) {
+    if (t.msgType === ie || t.msgType === rt) {
       const n = this.#e.get(t.id);
       if (n === void 0) return;
-      this.#e.delete(t.id), t.msgType === rt ? n.reject(new Error(this.#m(t.payload))) : this.#f(n, t.payload);
+      this.#e.delete(t.id), t.msgType === rt ? n.reject(new Error(this.#d(t.payload))) : this.#i(n, t.payload);
       return;
     }
-    this.#l(t.payload);
+    this.#f(t.payload);
   }
-  #f(t, n) {
+  #i(t, n) {
     try {
       t.resolve(this.#n.decode(n));
     } catch (r) {
       t.reject(r instanceof Error ? r : new Error(String(r)));
     }
   }
-  #l(t) {
+  #f(t) {
     try {
       this.#s.push(this.#n.decode(t));
     } catch {
     }
   }
-  #m(t) {
+  #d(t) {
     try {
       return `channel "${this.name}" request error: ${JSON.stringify(this.#n.decode(t))}`;
     } catch {
@@ -732,7 +773,7 @@ class $e {
   }
   async request(t, n) {
     if (this.#u) throw new Error(`channel "${this.name}" is closed`);
-    const r = this.#a++, s = R({
+    const r = this.#c++, s = D({
       id: r,
       method: t,
       msgType: nt,
@@ -744,7 +785,7 @@ class $e {
     const c = new Promise((u, d) => {
       a = setTimeout(() => {
         this.#e.delete(r), d(new Error(`request "${t}" timed out`));
-      }, Oe);
+      }, Ue);
     });
     try {
       return await this.#r.write(s), await Promise.race([i, c]);
@@ -758,10 +799,10 @@ class $e {
   async sendEvent(t, n) {
     if (this.#u) throw new Error(`channel "${this.name}" is closed`);
     await this.#r.write(
-      R({
+      D({
         id: 0,
         method: t,
-        msgType: ie,
+        msgType: oe,
         payload: this.#n.encode(n)
       })
     );
@@ -773,11 +814,11 @@ class $e {
         this.#r.releaseLock();
       } catch {
       }
-      await this.#t.close(), await this.#i;
+      await this.#t.close(), await this.#o;
     }
   }
 }
-const xe = 10;
+const Re = 10;
 function De(e) {
   if (!Number.isInteger(e) || e < 0)
     throw new RangeError(`varint requires a non-negative integer, got ${e}`);
@@ -787,16 +828,16 @@ function De(e) {
     t.push(n & 127 | 128), n = Math.floor(n / 128);
   return t.push(n), Uint8Array.from(t);
 }
-function Re(e) {
+function Be(e) {
   let t = 0, n = 1;
-  for (let r = 0; r < xe && r < e.length; r++) {
+  for (let r = 0; r < Re && r < e.length; r++) {
     const s = e[r];
     if (t += (s & 127) * n, (s & 128) === 0) return { value: t, consumed: r + 1 };
     n *= 128;
   }
   return null;
 }
-class Be {
+class Me {
   name;
   channelId;
   #t;
@@ -806,7 +847,7 @@ class Be {
   #e = new L();
   /** `channelId` prefix の事前計算 varint (= 送信 hot path 用) */
   #s;
-  #i = !1;
+  #o = !1;
   /** @internal `openDatagramChannel` から呼ぶ。 */
   constructor(t, n, r, s = x) {
     this.name = t.name, this.channelId = t.channelId, this.#t = n, this.#n = r, this.#r = s, this.#s = De(t.channelId);
@@ -825,15 +866,15 @@ class Be {
     return this.#e;
   }
   async sendEvent(t, n) {
-    if (this.#i) throw new Error(`datagram channel "${this.name}" is closed`);
+    if (this.#o) throw new Error(`datagram channel "${this.name}" is closed`);
     const r = this.#r.encode(n), s = new Uint8Array(this.#s.length + r.length);
     s.set(this.#s, 0), s.set(r, this.#s.length), await this.#t.sendDatagram(s);
   }
   close() {
-    return this.#i || (this.#i = !0, this.#n.unregister(this.channelId)), Promise.resolve();
+    return this.#o || (this.#o = !0, this.#n.unregister(this.channelId)), Promise.resolve();
   }
 }
-class Me {
+class ve {
   #t = /* @__PURE__ */ new Map();
   /** `channelId` に sink を登録 (= 既存は replace、 旧 sink は end) */
   register(t, n) {
@@ -853,7 +894,7 @@ class Me {
    * malformed / 未登録 は silently drop (= unreliable semantics)。
    */
   dispatch(t) {
-    const n = Re(t);
+    const n = Be(t);
     if (n === null) return;
     const r = this.#t.get(n.value);
     r !== void 0 && r.push(t.subarray(n.consumed));
@@ -864,8 +905,8 @@ class Me {
     this.#t.clear();
   }
 }
-class ve {
-  #t = new Me();
+class Pe {
+  #t = new ve();
   #n;
   #r;
   #e = !1;
@@ -904,37 +945,37 @@ class ve {
     this.#e = !0, this.#t.clear();
   }
 }
-const Pe = "unison.auth", $t = "Authenticate", Ve = {
-  name: Pe,
+const Ve = "unison.auth", xt = "Authenticate", Ke = {
+  name: Ve,
   backend: "stream",
   from: "client",
   lifetime: "persistent",
   events: [],
   requests: {
-    [$t]: {
+    [xt]: {
       request: "AuthenticateRequest",
       response: "AuthResult"
     }
   }
 };
-function Ke(e) {
+function Ce(e) {
   return { credential: Array.from(e) };
 }
-const dt = "__identity", xt = 5e3, Ce = new TextDecoder("utf-8", { fatal: !0 });
-async function Xe(e) {
-  for await (const t of _t(e.readable)) {
-    const n = Lt(t);
+const lt = "__identity", Rt = 5e3, Xe = new TextDecoder("utf-8", { fatal: !0 });
+async function We(e) {
+  for await (const t of Lt(e.readable)) {
+    const n = Ft(t);
     if (n.type !== "protocol")
       throw new Error(
         `identity: expected a protocol frame, got a ${n.type} frame`
       );
     const r = n.message;
-    if (r.method !== dt)
+    if (r.method !== lt)
       throw new Error(
-        `identity: expected method "${dt}", got "${r.method}"`
+        `identity: expected method "${lt}", got "${r.method}"`
       );
     try {
-      return JSON.parse(Ce.decode(r.payload));
+      return JSON.parse(Xe.decode(r.payload));
     } catch (s) {
       throw new Error("identity: payload is not valid ServerIdentity JSON", {
         cause: s
@@ -943,7 +984,7 @@ async function Xe(e) {
   }
   throw new Error("identity: stream closed before any frame arrived");
 }
-async function We(e, t = xt) {
+async function je(e, t = Rt) {
   let n;
   const r = new Promise((i, a) => {
     n = setTimeout(() => {
@@ -957,7 +998,7 @@ async function We(e, t = xt) {
       throw new Error(
         "identity handshake failed: connection closed before the server opened its identity stream"
       );
-    return Xe(i);
+    return We(i);
   })();
   try {
     return await Promise.race([s, r]);
@@ -972,7 +1013,7 @@ var o;
 (function(e) {
   e[e.DOUBLE = 1] = "DOUBLE", e[e.FLOAT = 2] = "FLOAT", e[e.INT64 = 3] = "INT64", e[e.UINT64 = 4] = "UINT64", e[e.INT32 = 5] = "INT32", e[e.FIXED64 = 6] = "FIXED64", e[e.FIXED32 = 7] = "FIXED32", e[e.BOOL = 8] = "BOOL", e[e.STRING = 9] = "STRING", e[e.BYTES = 12] = "BYTES", e[e.UINT32 = 13] = "UINT32", e[e.SFIXED32 = 15] = "SFIXED32", e[e.SFIXED64 = 16] = "SFIXED64", e[e.SINT32 = 17] = "SINT32", e[e.SINT64 = 18] = "SINT64";
 })(o || (o = {}));
-function je() {
+function Ge() {
   let e = 0, t = 0;
   for (let r = 0; r < 28; r += 7) {
     let s = this.buf[this.pos++];
@@ -1006,7 +1047,7 @@ function v(e, t, n) {
   }
 }
 const A = 4294967296;
-function lt(e) {
+function mt(e) {
   const t = e[0] === "-";
   t && (e = e.slice(1));
   const n = 1e6;
@@ -1015,33 +1056,33 @@ function lt(e) {
     const u = Number(e.slice(a, c));
     s *= n, r = r * n + u, r >= A && (s = s + (r / A | 0), r = r % A);
   }
-  return i(-24, -18), i(-18, -12), i(-12, -6), i(-6), t ? Bt(r, s) : j(r, s);
+  return i(-24, -18), i(-18, -12), i(-12, -6), i(-6), t ? Mt(r, s) : j(r, s);
 }
-function Ge(e, t) {
+function He(e, t) {
   let n = j(e, t);
   const r = n.hi & 2147483648;
-  r && (n = Bt(n.lo, n.hi));
-  const s = Rt(n.lo, n.hi);
+  r && (n = Mt(n.lo, n.hi));
+  const s = Bt(n.lo, n.hi);
   return r ? "-" + s : s;
 }
-function Rt(e, t) {
-  if ({ lo: e, hi: t } = He(e, t), t <= 2097151)
+function Bt(e, t) {
+  if ({ lo: e, hi: t } = Ye(e, t), t <= 2097151)
     return String(A * t + e);
   const n = e & 16777215, r = (e >>> 24 | t << 8) & 16777215, s = t >> 16 & 65535;
   let i = n + r * 6777216 + s * 6710656, a = r + s * 8147497, c = s * 2;
   const u = 1e7;
-  return i >= u && (a += Math.floor(i / u), i %= u), a >= u && (c += Math.floor(a / u), a %= u), c.toString() + mt(a) + mt(i);
+  return i >= u && (a += Math.floor(i / u), i %= u), a >= u && (c += Math.floor(a / u), a %= u), c.toString() + wt(a) + wt(i);
 }
-function He(e, t) {
+function Ye(e, t) {
   return { lo: e >>> 0, hi: t >>> 0 };
 }
 function j(e, t) {
   return { lo: e | 0, hi: t | 0 };
 }
-function Bt(e, t) {
+function Mt(e, t) {
   return t = ~t, e ? e = ~e + 1 : t += 1, j(e, t);
 }
-const mt = (e) => {
+const wt = (e) => {
   const t = String(e);
   return "0000000".slice(t.length) + t;
 };
@@ -1056,7 +1097,7 @@ function W(e, t) {
     t.push(1);
   }
 }
-function Ye() {
+function ze() {
   let e = this.buf[this.pos++], t = e & 127;
   if ((e & 128) == 0)
     return this.assertBounds(), t;
@@ -1073,8 +1114,8 @@ function Ye() {
     throw new Error("invalid varint");
   return this.assertBounds(), t >>> 0;
 }
-const f = /* @__PURE__ */ ze();
-function ze() {
+const f = /* @__PURE__ */ qe();
+function qe() {
   const e = new DataView(new ArrayBuffer(8));
   if (typeof BigInt == "function" && typeof e.getBigInt64 == "function" && typeof e.getBigUint64 == "function" && typeof e.setBigInt64 == "function" && typeof e.setBigUint64 == "function" && (!!globalThis.Deno || typeof process != "object" || typeof process.env != "object" || process.env.BUF_BIGINT_DISABLE !== "1")) {
     const n = BigInt("-9223372036854775808"), r = BigInt("9223372036854775807"), s = BigInt("0"), i = BigInt("18446744073709551615");
@@ -1117,30 +1158,30 @@ function ze() {
     zero: "0",
     supported: !1,
     parse(n) {
-      return typeof n != "string" && (n = n.toString()), wt(n), n;
-    },
-    uParse(n) {
       return typeof n != "string" && (n = n.toString()), pt(n), n;
     },
+    uParse(n) {
+      return typeof n != "string" && (n = n.toString()), bt(n), n;
+    },
     enc(n) {
-      return typeof n != "string" && (n = n.toString()), wt(n), lt(n);
+      return typeof n != "string" && (n = n.toString()), pt(n), mt(n);
     },
     uEnc(n) {
-      return typeof n != "string" && (n = n.toString()), pt(n), lt(n);
+      return typeof n != "string" && (n = n.toString()), bt(n), mt(n);
     },
     dec(n, r) {
-      return Ge(n, r);
+      return He(n, r);
     },
     uDec(n, r) {
-      return Rt(n, r);
+      return Bt(n, r);
     }
   };
 }
-function wt(e) {
+function pt(e) {
   if (!/^-?[0-9]+$/.test(e))
     throw new Error("invalid int64: " + e);
 }
-function pt(e) {
+function bt(e) {
   if (!/^[0-9]+$/.test(e))
     throw new Error("invalid uint64: " + e);
 }
@@ -1165,7 +1206,7 @@ function N(e, t) {
       return 0;
   }
 }
-function qe(e, t) {
+function Ze(e, t) {
   switch (e) {
     case o.BOOL:
       return t === !1;
@@ -1177,16 +1218,16 @@ function qe(e, t) {
       return t == 0;
   }
 }
-const Mt = 2, p = Symbol.for("reflect unsafe local");
-function Ze(e, t) {
+const vt = 2, p = Symbol.for("reflect unsafe local");
+function Je(e, t) {
   const n = e[t.localName].case;
   return n === void 0 ? n : t.fields.find((r) => r.localName === n);
 }
-function Je(e, t) {
+function Qe(e, t) {
   const n = t.localName;
   if (t.oneof)
     return e[t.oneof.localName].case === n;
-  if (t.presence != Mt)
+  if (t.presence != vt)
     return e[n] !== void 0 && Object.prototype.hasOwnProperty.call(e, n);
   switch (t.fieldKind) {
     case "list":
@@ -1194,31 +1235,31 @@ function Je(e, t) {
     case "map":
       return Object.keys(e[n]).length > 0;
     case "scalar":
-      return !qe(t.scalar, e[n]);
+      return !Ze(t.scalar, e[n]);
     case "enum":
       return e[n] !== t.enum.values[0].number;
   }
   throw new Error("message field with implicit presence");
 }
-function Qe(e, t) {
+function tn(e, t) {
   if (t.oneof) {
     const n = e[t.oneof.localName];
     return n.case === t.localName ? n.value : void 0;
   }
   return e[t.localName];
 }
-function tn(e, t, n) {
+function en(e, t, n) {
   t.oneof ? e[t.oneof.localName] = {
     case: t.localName,
     value: n
   } : e[t.localName] = n;
 }
-function en(e, t) {
+function nn(e, t) {
   const n = t.localName;
   if (t.oneof) {
     const r = t.oneof.localName;
     e[r].case === n && (e[r] = { case: void 0 });
-  } else if (t.presence != Mt)
+  } else if (t.presence != vt)
     delete e[n];
   else
     switch (t.fieldKind) {
@@ -1264,14 +1305,14 @@ function H(e, t) {
 function Y(e, t) {
   return y(e) && p in e && "desc" in e && y(e.desc) && e.desc.kind === "message" && (t === void 0 || e.desc.typeName == t.typeName);
 }
-function nn(e) {
-  return vt(e.$typeName);
-}
 function rn(e) {
-  const t = e.fields[0];
-  return vt(e.typeName) && t !== void 0 && t.fieldKind == "scalar" && t.name == "value" && t.number == 1;
+  return Pt(e.$typeName);
 }
-function vt(e) {
+function sn(e) {
+  const t = e.fields[0];
+  return Pt(e.typeName) && t !== void 0 && t.fieldKind == "scalar" && t.name == "value" && t.number == 1;
+}
+function Pt(e) {
   return e.startsWith("google.protobuf.") && [
     "DoubleValue",
     "FloatValue",
@@ -1284,15 +1325,15 @@ function vt(e) {
     "BytesValue"
   ].includes(e.substring(16));
 }
-const sn = 999, on = 998, _ = 2;
-function an(e, t) {
-  return Dt(t, e) ? t : un(e);
+const on = 999, an = 998, _ = 2;
+function cn(e, t) {
+  return Dt(t, e) ? t : hn(e);
 }
-const cn = Symbol(), bt = /* @__PURE__ */ new WeakMap();
-function un(e) {
+const un = Symbol(), gt = /* @__PURE__ */ new WeakMap();
+function hn(e) {
   let t;
-  if (hn(e)) {
-    const n = bt.get(e);
+  if (fn(e)) {
+    const n = gt.get(e);
     let r, s;
     if (n)
       ({ prototype: r, members: s } = n);
@@ -1300,7 +1341,7 @@ function un(e) {
       r = {}, s = /* @__PURE__ */ new Set();
       for (const i of e.members)
         i.kind != "oneof" && (i.fieldKind != "scalar" && i.fieldKind != "enum" || i.presence != _ && (s.add(i), r[i.localName] = P(i)));
-      bt.set(e, { prototype: r, members: s });
+      gt.set(e, { prototype: r, members: s });
     }
     t = Object.create(r), t.$typeName = e.typeName;
     for (const i of e.members)
@@ -1314,11 +1355,11 @@ function un(e) {
   }
   return t;
 }
-function hn(e) {
+function fn(e) {
   switch (e.file.edition) {
-    case sn:
-      return !1;
     case on:
+      return !1;
+    case an:
       return !0;
     default:
       return e.fields.some((t) => t.presence != _ && t.fieldKind != "message" && !t.oneof);
@@ -1332,7 +1373,7 @@ function P(e) {
   if (e.fieldKind == "map")
     return {};
   if (e.fieldKind == "message")
-    return cn;
+    return un;
   const t = e.getDefaultValue();
   return t !== void 0 ? e.fieldKind == "scalar" && e.longAsString ? t.toString() : t : e.fieldKind == "scalar" ? N(e.scalar, e.longAsString) : e.enum.values[0].number;
 }
@@ -1368,8 +1409,8 @@ var h;
 (function(e) {
   e[e.Varint = 0] = "Varint", e[e.Bit64 = 1] = "Bit64", e[e.LengthDelimited = 2] = "LengthDelimited", e[e.StartGroup = 3] = "StartGroup", e[e.EndGroup = 4] = "EndGroup", e[e.Bit32 = 5] = "Bit32";
 })(h || (h = {}));
-const Pt = 34028234663852886e22, Vt = -34028234663852886e22, Kt = 4294967295, Ct = 2147483647, Xt = -2147483648;
-class fn {
+const Vt = 34028234663852886e22, Kt = -34028234663852886e22, Ct = 4294967295, Xt = 2147483647, Wt = -2147483648;
+class dn {
   constructor(t = z().encodeUtf8) {
     this.encodeUtf8 = t, this.stack = [], this.chunks = [], this.buf = [];
   }
@@ -1425,7 +1466,7 @@ class fn {
    * Write a `uint32` value, an unsigned 32 bit varint.
    */
   uint32(t) {
-    for (gt(t); t > 127; )
+    for (yt(t); t > 127; )
       this.buf.push(t & 127 | 128), t = t >>> 7;
     return this.buf.push(t), this;
   }
@@ -1458,7 +1499,7 @@ class fn {
    * Write a `float` value, 32-bit floating point number.
    */
   float(t) {
-    ln(t);
+    mn(t);
     let n = new Uint8Array(4);
     return new DataView(n.buffer).setFloat32(0, t, !0), this.raw(n);
   }
@@ -1473,7 +1514,7 @@ class fn {
    * Write a `fixed32` value, an unsigned, fixed-length 32-bit integer.
    */
   fixed32(t) {
-    gt(t);
+    yt(t);
     let n = new Uint8Array(4);
     return new DataView(n.buffer).setUint32(0, t, !0), this.raw(n);
   }
@@ -1527,9 +1568,9 @@ class fn {
     return v(n.lo, n.hi, this.buf), this;
   }
 }
-class dn {
+class ln {
   constructor(t, n = z().decodeUtf8) {
-    this.decodeUtf8 = n, this.varint64 = je, this.uint32 = Ye, this.buf = t, this.len = t.length, this.pos = 0, this.view = new DataView(t.buffer, t.byteOffset, t.byteLength);
+    this.decodeUtf8 = n, this.varint64 = Ge, this.uint32 = ze, this.buf = t, this.len = t.length, this.pos = 0, this.view = new DataView(t.buffer, t.byteOffset, t.byteLength);
   }
   /**
    * Reads a tag - field number and wire type. Tags are uint32 varints; values
@@ -1685,51 +1726,51 @@ function K(e) {
     e = Number(e);
   else if (typeof e != "number")
     throw new Error("invalid int32: " + typeof e);
-  if (!Number.isInteger(e) || e > Ct || e < Xt)
+  if (!Number.isInteger(e) || e > Xt || e < Wt)
     throw new Error("invalid int32: " + e);
 }
-function gt(e) {
+function yt(e) {
   if (typeof e == "string")
     e = Number(e);
   else if (typeof e != "number")
     throw new Error("invalid uint32: " + typeof e);
-  if (!Number.isInteger(e) || e > Kt || e < 0)
+  if (!Number.isInteger(e) || e > Ct || e < 0)
     throw new Error("invalid uint32: " + e);
 }
-function ln(e) {
+function mn(e) {
   if (typeof e == "string") {
     const t = e;
     if (e = Number(e), Number.isNaN(e) && t !== "NaN")
       throw new Error("invalid float32: " + t);
   } else if (typeof e != "number")
     throw new Error("invalid float32: " + typeof e);
-  if (Number.isFinite(e) && (e > Pt || e < Vt))
+  if (Number.isFinite(e) && (e > Vt || e < Kt))
     throw new Error("invalid float32: " + e);
 }
-function mn(e, t) {
+function wn(e, t) {
   const n = e.fieldKind == "list" ? G(t, e) : e.fieldKind == "map" ? H(t, e) : q(e, t);
   if (n === !0)
     return;
   let r;
   switch (e.fieldKind) {
     case "list":
-      r = `expected ${Gt(e)}, got ${O(t)}`;
+      r = `expected ${Ht(e)}, got ${O(t)}`;
       break;
     case "map":
-      r = `expected ${Ht(e)}, got ${O(t)}`;
+      r = `expected ${Yt(e)}, got ${O(t)}`;
       break;
     default:
       r = F(e, t, n);
   }
   return new E(e, r);
 }
-function yt(e, t, n) {
+function Et(e, t, n) {
   const r = q(e, n);
   if (r !== !0)
     return new E(e, `list item #${t + 1}: ${F(e, n, r)}`);
 }
-function wn(e, t, n) {
-  const r = Wt(t, e.mapKey);
+function pn(e, t, n) {
+  const r = jt(t, e.mapKey);
   if (r !== !0)
     return new E(e, `invalid map key: ${F({ scalar: e.mapKey }, t, r)}`);
   const s = q(e, n);
@@ -1737,21 +1778,21 @@ function wn(e, t, n) {
     return new E(e, `map entry ${O(t)}: ${F(e, n, s)}`);
 }
 function q(e, t) {
-  return e.scalar !== void 0 ? Wt(t, e.scalar) : e.enum !== void 0 ? e.enum.open ? Number.isInteger(t) : e.enum.values.some((n) => n.number === t) : Y(t, e.message);
+  return e.scalar !== void 0 ? jt(t, e.scalar) : e.enum !== void 0 ? e.enum.open ? Number.isInteger(t) : e.enum.values.some((n) => n.number === t) : Y(t, e.message);
 }
-function Wt(e, t) {
+function jt(e, t) {
   switch (t) {
     case o.DOUBLE:
       return typeof e == "number";
     case o.FLOAT:
-      return typeof e != "number" ? !1 : Number.isNaN(e) || !Number.isFinite(e) ? !0 : e > Pt || e < Vt ? `${e.toFixed()} out of range` : !0;
+      return typeof e != "number" ? !1 : Number.isNaN(e) || !Number.isFinite(e) ? !0 : e > Vt || e < Kt ? `${e.toFixed()} out of range` : !0;
     case o.INT32:
     case o.SFIXED32:
     case o.SINT32:
-      return typeof e != "number" || !Number.isInteger(e) ? !1 : e > Ct || e < Xt ? `${e.toFixed()} out of range` : !0;
+      return typeof e != "number" || !Number.isInteger(e) ? !1 : e > Xt || e < Wt ? `${e.toFixed()} out of range` : !0;
     case o.FIXED32:
     case o.UINT32:
-      return typeof e != "number" || !Number.isInteger(e) ? !1 : e > Kt || e < 0 ? `${e.toFixed()} out of range` : !0;
+      return typeof e != "number" || !Number.isInteger(e) ? !1 : e > Ct || e < 0 ? `${e.toFixed()} out of range` : !0;
     case o.BOOL:
       return typeof e == "boolean";
     case o.STRING:
@@ -1780,12 +1821,12 @@ function Wt(e, t) {
   }
 }
 function F(e, t, n) {
-  return n = typeof n == "string" ? `: ${n}` : `, got ${O(t)}`, e.scalar !== void 0 ? `expected ${pn(e.scalar)}` + n : e.enum !== void 0 ? `expected ${e.enum.toString()}` + n : `expected ${jt(e.message)}` + n;
+  return n = typeof n == "string" ? `: ${n}` : `, got ${O(t)}`, e.scalar !== void 0 ? `expected ${bn(e.scalar)}` + n : e.enum !== void 0 ? `expected ${e.enum.toString()}` + n : `expected ${Gt(e.message)}` + n;
 }
 function O(e) {
   switch (typeof e) {
     case "object":
-      return e === null ? "null" : e instanceof Uint8Array ? `Uint8Array(${e.length})` : Array.isArray(e) ? `Array(${e.length})` : G(e) ? Gt(e.field()) : H(e) ? Ht(e.field()) : Y(e) ? jt(e.desc) : Dt(e) ? `message ${e.$typeName}` : "object";
+      return e === null ? "null" : e instanceof Uint8Array ? `Uint8Array(${e.length})` : Array.isArray(e) ? `Array(${e.length})` : G(e) ? Ht(e.field()) : H(e) ? Yt(e.field()) : Y(e) ? Gt(e.desc) : Dt(e) ? `message ${e.$typeName}` : "object";
     case "string":
       return e.length > 30 ? "string" : `"${e.split('"').join('\\"')}"`;
     case "boolean":
@@ -1798,10 +1839,10 @@ function O(e) {
       return typeof e;
   }
 }
-function jt(e) {
+function Gt(e) {
   return `ReflectMessage (${e.typeName})`;
 }
-function Gt(e) {
+function Ht(e) {
   switch (e.listKind) {
     case "message":
       return `ReflectList (${e.message.toString()})`;
@@ -1811,7 +1852,7 @@ function Gt(e) {
       return `ReflectList (${o[e.scalar]})`;
   }
 }
-function Ht(e) {
+function Yt(e) {
   switch (e.mapKind) {
     case "message":
       return `ReflectMap (${o[e.mapKey]}, ${e.message.toString()})`;
@@ -1821,7 +1862,7 @@ function Ht(e) {
       return `ReflectMap (${o[e.mapKey]}, ${o[e.scalar]})`;
   }
 }
-function pn(e) {
+function bn(e) {
   switch (e) {
     case o.STRING:
       return "string";
@@ -1849,50 +1890,50 @@ function pn(e) {
       return "number (int32)";
   }
 }
-function D(e, t, n = !0) {
-  return new Yt(e, t, n);
+function R(e, t, n = !0) {
+  return new zt(e, t, n);
 }
-const Et = /* @__PURE__ */ new WeakMap();
-class Yt {
+const kt = /* @__PURE__ */ new WeakMap();
+class zt {
   get sortedFields() {
-    const t = Et.get(this.desc);
+    const t = kt.get(this.desc);
     if (t)
       return t;
     const n = this.desc.fields.concat().sort((r, s) => r.number - s.number);
-    return Et.set(this.desc, n), n;
+    return kt.set(this.desc, n), n;
   }
   constructor(t, n, r = !0) {
-    this.lists = /* @__PURE__ */ new Map(), this.maps = /* @__PURE__ */ new Map(), this.check = r, this.desc = t, this.message = this[p] = n ?? an(t), this.fields = t.fields, this.oneofs = t.oneofs, this.members = t.members;
+    this.lists = /* @__PURE__ */ new Map(), this.maps = /* @__PURE__ */ new Map(), this.check = r, this.desc = t, this.message = this[p] = n ?? cn(t), this.fields = t.fields, this.oneofs = t.oneofs, this.members = t.members;
   }
   findNumber(t) {
     return this._fieldsByNumber || (this._fieldsByNumber = new Map(this.desc.fields.map((n) => [n.number, n]))), this._fieldsByNumber.get(t);
   }
   oneofCase(t) {
-    return T(this.message, t), Ze(this.message, t);
-  }
-  isSet(t) {
     return T(this.message, t), Je(this.message, t);
   }
+  isSet(t) {
+    return T(this.message, t), Qe(this.message, t);
+  }
   clear(t) {
-    T(this.message, t), en(this.message, t);
+    T(this.message, t), nn(this.message, t);
   }
   get(t) {
     T(this.message, t);
-    const n = Qe(this.message, t);
+    const n = tn(this.message, t);
     switch (t.fieldKind) {
       case "list":
         let r = this.lists.get(t);
         return (!r || r[p] !== n) && this.lists.set(
           t,
           // biome-ignore lint/suspicious/noAssignInExpressions: no
-          r = new bn(t, n, this.check)
+          r = new gn(t, n, this.check)
         ), r;
       case "map":
         let s = this.maps.get(t);
         return (!s || s[p] !== n) && this.maps.set(
           t,
           // biome-ignore lint/suspicious/noAssignInExpressions: no
-          s = new gn(t, n, this.check)
+          s = new yn(t, n, this.check)
         ), s;
       case "message":
         return J(t, n, this.check);
@@ -1904,12 +1945,12 @@ class Yt {
   }
   set(t, n) {
     if (T(this.message, t), this.check) {
-      const s = mn(t, n);
+      const s = wn(t, n);
       if (s)
         throw s;
     }
     let r;
-    t.fieldKind == "message" ? r = Z(t, n) : H(n) || G(n) ? r = n[p] : r = tt(t, n), tn(this.message, t, r);
+    t.fieldKind == "message" ? r = Z(t, n) : H(n) || G(n) ? r = n[p] : r = tt(t, n), en(this.message, t, r);
   }
   getUnknown() {
     return this.message.$unknown;
@@ -1922,7 +1963,7 @@ function T(e, t) {
   if (t.parent.typeName !== e.$typeName)
     throw new E(t, `cannot use ${t.toString()} with message ${e.$typeName}`, "ForeignFieldError");
 }
-class bn {
+class gn {
   field() {
     return this._field;
   }
@@ -1940,19 +1981,19 @@ class bn {
     if (t < 0 || t >= this._arr.length)
       throw new E(this._field, `list item #${t + 1}: out of range`);
     if (this.check) {
-      const r = yt(this._field, t, n);
+      const r = Et(this._field, t, n);
       if (r)
         throw r;
     }
-    this._arr[t] = kt(this._field, n);
+    this._arr[t] = It(this._field, n);
   }
   add(t) {
     if (this.check) {
-      const n = yt(this._field, this._arr.length, t);
+      const n = Et(this._field, this._arr.length, t);
       if (n)
         throw n;
     }
-    this._arr.push(kt(this._field, t));
+    this._arr.push(It(this._field, t));
   }
   clear() {
     this._arr.splice(0, this._arr.length);
@@ -1972,7 +2013,7 @@ class bn {
       yield [t, C(this._field, this._arr[t], this.check)];
   }
 }
-class gn {
+class yn {
   constructor(t, n, r = !0) {
     this.obj = this[p] = n ?? {}, this.check = r, this._field = t;
   }
@@ -1981,11 +2022,11 @@ class gn {
   }
   set(t, n) {
     if (this.check) {
-      const r = wn(this._field, t, n);
+      const r = pn(this._field, t, n);
       if (r)
         throw r;
     }
-    return this.obj[S(t)] = yn(this._field, n), this;
+    return this.obj[S(t)] = En(this._field, n), this;
   }
   delete(t) {
     const n = S(t), r = Object.prototype.hasOwnProperty.call(this.obj, n);
@@ -2004,12 +2045,12 @@ class gn {
   }
   *keys() {
     for (const t of Object.keys(this.obj))
-      yield It(t, this._field.mapKey);
+      yield Tt(t, this._field.mapKey);
   }
   *entries() {
     for (const t of Object.entries(this.obj))
       yield [
-        It(t[0], this._field.mapKey),
+        Tt(t[0], this._field.mapKey),
         X(this._field, t[1], this.check)
       ];
   }
@@ -2029,21 +2070,21 @@ class gn {
   }
 }
 function Z(e, t) {
-  return Y(t) ? nn(t.message) && !e.oneof && e.fieldKind == "message" ? t.message.value : t.desc.typeName == "google.protobuf.Struct" && e.parent.typeName != "google.protobuf.Value" ? qt(t.message) : t.message : t;
+  return Y(t) ? rn(t.message) && !e.oneof && e.fieldKind == "message" ? t.message.value : t.desc.typeName == "google.protobuf.Struct" && e.parent.typeName != "google.protobuf.Value" ? Zt(t.message) : t.message : t;
 }
 function J(e, t, n) {
-  return t !== void 0 && (rn(e.message) && !e.oneof && e.fieldKind == "message" ? t = {
+  return t !== void 0 && (sn(e.message) && !e.oneof && e.fieldKind == "message" ? t = {
     $typeName: e.message.typeName,
     value: Q(e.message.fields[0], t)
-  } : e.message.typeName == "google.protobuf.Struct" && e.parent.typeName != "google.protobuf.Value" && y(t) && (t = zt(t))), new Yt(e.message, t, n);
+  } : e.message.typeName == "google.protobuf.Struct" && e.parent.typeName != "google.protobuf.Value" && y(t) && (t = qt(t))), new zt(e.message, t, n);
 }
-function kt(e, t) {
+function It(e, t) {
   return e.listKind == "message" ? Z(e, t) : tt(e, t);
 }
 function C(e, t, n) {
   return e.listKind == "message" ? J(e, t, n) : Q(e, t);
 }
-function yn(e, t) {
+function En(e, t) {
   return e.mapKind == "message" ? Z(e, t) : tt(e, t);
 }
 function X(e, t, n) {
@@ -2052,7 +2093,7 @@ function X(e, t, n) {
 function S(e) {
   return typeof e == "string" || typeof e == "number" ? e : String(e);
 }
-function It(e, t) {
+function Tt(e, t) {
   switch (t) {
     case o.STRING:
       return e;
@@ -2118,28 +2159,28 @@ function tt(e, t) {
   }
   return t;
 }
-function zt(e) {
+function qt(e) {
   const t = {
     $typeName: "google.protobuf.Struct",
     fields: {}
   };
   if (y(e))
     for (const [n, r] of Object.entries(e))
-      t.fields[n] = Jt(r);
-  return t;
-}
-function qt(e) {
-  const t = {};
-  for (const [n, r] of Object.entries(e.fields))
-    t[n] = Zt(r);
+      t.fields[n] = Qt(r);
   return t;
 }
 function Zt(e) {
+  const t = {};
+  for (const [n, r] of Object.entries(e.fields))
+    t[n] = Jt(r);
+  return t;
+}
+function Jt(e) {
   switch (e.kind.case) {
     case "structValue":
-      return qt(e.kind.value);
+      return Zt(e.kind.value);
     case "listValue":
-      return e.kind.value.values.map(Zt);
+      return e.kind.value.values.map(Jt);
     case "nullValue":
     case void 0:
       return null;
@@ -2147,7 +2188,7 @@ function Zt(e) {
       return e.kind.value;
   }
 }
-function Jt(e) {
+function Qt(e) {
   const t = {
     $typeName: "google.protobuf.Value",
     kind: { case: void 0 }
@@ -2172,7 +2213,7 @@ function Jt(e) {
         };
         if (Array.isArray(e))
           for (const r of e)
-            n.values.push(Jt(r));
+            n.values.push(Qt(r));
         t.kind = {
           case: "listValue",
           value: n
@@ -2180,23 +2221,23 @@ function Jt(e) {
       } else
         t.kind = {
           case: "structValue",
-          value: zt(e)
+          value: qt(e)
         };
       break;
   }
   return t;
 }
-const Tt = {
+const Nt = {
   readUnknownFields: !0
 };
-function En(e) {
-  return e ? Object.assign(Object.assign({}, Tt), e) : Tt;
+function kn(e) {
+  return e ? Object.assign(Object.assign({}, Nt), e) : Nt;
 }
-function kn(e, t, n) {
-  const r = D(e, void 0, !1);
-  return Qt(r, new dn(t), En(n), !1, t.byteLength), r.message;
+function In(e, t, n) {
+  const r = R(e, void 0, !1);
+  return te(r, new ln(t), kn(n), !1, t.byteLength), r.message;
 }
-function Qt(e, t, n, r, s) {
+function te(e, t, n, r, s) {
   var i;
   const a = r ? t.len : t.pos + s;
   let c, u;
@@ -2204,17 +2245,17 @@ function Qt(e, t, n, r, s) {
   for (; t.pos < a && ([c, u] = t.tag(), !(r && u == h.EndGroup)); ) {
     const I = e.findNumber(c);
     if (!I) {
-      const ne = t.skip(u, c);
-      n.readUnknownFields && d.push({ no: c, wireType: u, data: ne });
+      const re = t.skip(u, c);
+      n.readUnknownFields && d.push({ no: c, wireType: u, data: re });
       continue;
     }
-    In(e, t, I, u, n);
+    Tn(e, t, I, u, n);
   }
   if (r && (u != h.EndGroup || c !== s))
     throw new Error("invalid end group tag");
   d.length > 0 && e.setUnknown(d);
 }
-function In(e, t, n, r, s) {
+function Tn(e, t, n, r, s) {
   var i;
   switch (n.fieldKind) {
     case "scalar":
@@ -2241,14 +2282,14 @@ function In(e, t, n, r, s) {
       e.set(n, et(t, s, n, e.get(n)));
       break;
     case "list":
-      Nn(t, r, e.get(n), s);
+      Sn(t, r, e.get(n), s);
       break;
     case "map":
-      Tn(t, e.get(n), s);
+      Nn(t, e.get(n), s);
       break;
   }
 }
-function Tn(e, t, n) {
+function Nn(e, t, n) {
   const r = t.field();
   let s, i;
   const a = e.uint32(), c = e.pos + a;
@@ -2282,12 +2323,12 @@ function Tn(e, t, n) {
         i = r.enum.values[0].number;
         break;
       case "message":
-        i = D(r.message, void 0, !1);
+        i = R(r.message, void 0, !1);
         break;
     }
   t.set(s, i);
 }
-function Nn(e, t, n, r) {
+function Sn(e, t, n, r) {
   var s;
   const i = n.field();
   if (i.listKind === "message") {
@@ -2304,8 +2345,8 @@ function Nn(e, t, n, r) {
     n.add(k(e, a, i.utf8Validation));
 }
 function et(e, t, n, r) {
-  const s = n.delimitedEncoding, i = r ?? D(n.message, void 0, !1);
-  return Qt(i, e, t, s, s ? n.number : e.uint32()), i;
+  const s = n.delimitedEncoding, i = r ?? R(n.message, void 0, !1);
+  return te(i, e, t, s, s ? n.number : e.uint32()), i;
 }
 function k(e, t, n = !1) {
   switch (t) {
@@ -2341,31 +2382,31 @@ function k(e, t, n = !1) {
       return e.sint32();
   }
 }
-const Sn = 3, Nt = {
+const An = 3, St = {
   writeUnknownFields: !0
 };
-function An(e) {
-  return e ? Object.assign(Object.assign({}, Nt), e) : Nt;
+function _n(e) {
+  return e ? Object.assign(Object.assign({}, St), e) : St;
 }
-function _n(e, t, n) {
-  return U(new fn(), An(n), D(e, t)).finish();
+function Ln(e, t, n) {
+  return U(new dn(), _n(n), R(e, t)).finish();
 }
 function U(e, t, n) {
   var r;
   for (const s of n.sortedFields) {
     if (!n.isSet(s)) {
-      if (s.presence == Sn)
+      if (s.presence == An)
         throw new Error(`cannot encode ${s} to binary: required field not set`);
       continue;
     }
-    Ln(e, t, n, s);
+    Fn(e, t, n, s);
   }
   if (t.writeUnknownFields)
     for (const { no: s, wireType: i, data: a } of (r = n.getUnknown()) !== null && r !== void 0 ? r : [])
       e.tag(s, i).raw(a);
   return e;
 }
-function Ln(e, t, n, r) {
+function Fn(e, t, n, r) {
   var s;
   switch (r.fieldKind) {
     case "scalar":
@@ -2373,28 +2414,28 @@ function Ln(e, t, n, r) {
       $(e, n.desc.typeName, r.name, (s = r.scalar) !== null && s !== void 0 ? s : o.INT32, r.number, n.get(r));
       break;
     case "list":
-      Fn(e, t, r, n.get(r));
+      On(e, t, r, n.get(r));
       break;
     case "message":
-      te(e, t, r, n.get(r));
+      ee(e, t, r, n.get(r));
       break;
     case "map":
       for (const [i, a] of n.get(r))
-        On(e, t, r, i, a);
+        Un(e, t, r, i, a);
       break;
   }
 }
 function $(e, t, n, r, s, i) {
-  ee(e.tag(s, Un(r)), t, n, r, i);
+  ne(e.tag(s, $n(r)), t, n, r, i);
 }
-function te(e, t, n, r) {
+function ee(e, t, n, r) {
   n.delimitedEncoding ? U(e.tag(n.number, h.StartGroup), t, r).tag(n.number, h.EndGroup) : U(e.tag(n.number, h.LengthDelimited).fork(), t, r).join();
 }
-function Fn(e, t, n, r) {
+function On(e, t, n, r) {
   var s;
   if (n.listKind == "message") {
     for (const a of r)
-      te(e, t, n, a);
+      ee(e, t, n, a);
     return;
   }
   const i = (s = n.scalar) !== null && s !== void 0 ? s : o.INT32;
@@ -2403,14 +2444,14 @@ function Fn(e, t, n, r) {
       return;
     e.tag(n.number, h.LengthDelimited).fork();
     for (const a of r)
-      ee(e, n.parent.typeName, n.name, i, a);
+      ne(e, n.parent.typeName, n.name, i, a);
     e.join();
     return;
   }
   for (const a of r)
     $(e, n.parent.typeName, n.name, i, n.number, a);
 }
-function On(e, t, n, r, s) {
+function Un(e, t, n, r, s) {
   var i;
   switch (e.tag(n.number, h.LengthDelimited).fork(), $(e, n.parent.typeName, n.name, n.mapKey, 1, r), n.mapKind) {
     case "scalar":
@@ -2423,7 +2464,7 @@ function On(e, t, n, r, s) {
   }
   e.join();
 }
-function ee(e, t, n, r, s) {
+function ne(e, t, n, r, s) {
   try {
     switch (r) {
       case o.STRING:
@@ -2476,7 +2517,7 @@ function ee(e, t, n, r, s) {
     throw i instanceof Error ? new Error(`cannot encode field ${t}.${n} to binary: ${i.message}`) : i;
   }
 }
-function Un(e) {
+function $n(e) {
   switch (e) {
     case o.BYTES:
     case o.STRING:
@@ -2493,7 +2534,7 @@ function Un(e) {
       return h.Varint;
   }
 }
-class Vn {
+class Kn {
   /** @param schema codegen 出力の proto message descriptor */
   constructor(t) {
     this.schema = t;
@@ -2501,30 +2542,30 @@ class Vn {
   format = "proto";
   encode(t) {
     try {
-      return _n(this.schema, t);
+      return Ln(this.schema, t);
     } catch (n) {
       throw new st(
-        `proto encode failed for ${this.schema.typeName}: ${St(n)}`,
+        `proto encode failed for ${this.schema.typeName}: ${At(n)}`,
         { cause: n }
       );
     }
   }
   decode(t) {
     try {
-      return kn(this.schema, t);
+      return In(this.schema, t);
     } catch (n) {
       throw new st(
-        `proto decode failed for ${this.schema.typeName}: ${St(n)}`,
+        `proto decode failed for ${this.schema.typeName}: ${At(n)}`,
         { cause: n }
       );
     }
   }
 }
-function St(e) {
+function At(e) {
   return e instanceof Error ? e.message : String(e);
 }
-const $n = 3e3;
-class xn {
+const xn = 3e3;
+class Rn {
   #t;
   #n;
   #r;
@@ -2532,7 +2573,7 @@ class xn {
   #s = !1;
   /** @internal `connect()` から呼ぶ。 */
   constructor(t, n = x, r) {
-    this.#t = t, this.#n = new ve(t), this.#r = n, this.#e = r;
+    this.#t = t, this.#n = new Pe(t), this.#r = n, this.#e = r;
   }
   /**
    * connect 時に受信した server identity (= 自己紹介)。
@@ -2554,9 +2595,9 @@ class xn {
    * stream を accept したことを確認してから resolve する。 `openTimeoutMs` 内に
    * accept されなければ reject + stream を tear down する (= no-accept signal)。
    */
-  async openChannel(t, n = Ut) {
+  async openChannel(t, n = $t) {
     if (this.#s) throw new Error("client is closed");
-    const r = await this.#t.openBidiStream(), s = new $e(t, r, this.#r);
+    const r = await this.#t.openBidiStream(), s = new xe(t, r, this.#r);
     try {
       await s.waitAccepted(n);
     } catch (i) {
@@ -2568,7 +2609,7 @@ class xn {
   /** Datagram channel を開設 (= 共有 datagram path、 broadcast event のみ) */
   openDatagramChannel(t) {
     if (this.#s) throw new Error("client is closed");
-    return new Be(t, this.#t, this.#n, this.#r);
+    return new Me(t, this.#t, this.#n, this.#r);
   }
   /**
    * credential を提示して connection を認証する (= connection-level authN、 v1.4.0)。
@@ -2584,11 +2625,11 @@ class xn {
    */
   async authenticate(t) {
     if (this.#s) throw new Error("client is closed");
-    const n = await this.openChannel(Ve);
+    const n = await this.openChannel(Ke);
     try {
       if ((await n.request(
-        $t,
-        Ke(t)
+        xt,
+        Ce(t)
       )).ok !== !0)
         throw new Error("authentication denied by server verifier");
     } finally {
@@ -2603,10 +2644,10 @@ class xn {
 }
 const Dn = {
   webTransportAvailable: () => typeof globalThis.WebTransport == "function",
-  webTransport: () => new me(),
-  webSocket: () => new Le()
+  webTransport: () => new we(),
+  webSocket: () => new Fe()
 };
-function At(e) {
+function _t(e) {
   try {
     const { protocol: t } = new URL(e);
     return t === "ws:" || t === "wss:";
@@ -2614,7 +2655,7 @@ function At(e) {
     return !1;
   }
 }
-async function Rn(e, t, n) {
+async function Bn(e, t, n) {
   const r = new AbortController(), { signal: s } = t, i = () => r.abort(s?.reason);
   s?.aborted === !0 ? i() : s?.addEventListener("abort", i, { once: !0 });
   const a = setTimeout(() => {
@@ -2633,12 +2674,12 @@ async function Rn(e, t, n) {
     clearTimeout(a);
   }
 }
-async function Bn(e, t) {
+async function Mn(e, t) {
   if (e.transport !== void 0) return e.transport.connect(e);
-  if (At(e.url)) return t.webSocket().connect(e);
+  if (_t(e.url)) return t.webSocket().connect(e);
   const n = e.fallbackWebsocketUrl;
   if (n === void 0) return t.webTransport().connect(e);
-  if (!At(n))
+  if (!_t(n))
     throw new Error(
       `fallbackWebsocketUrl must be a ws:// or wss:// URL; got "${n}"`
     );
@@ -2648,10 +2689,10 @@ async function Bn(e, t) {
   const s = () => e.signal?.aborted === !0;
   let i;
   try {
-    return await Rn(
+    return await Bn(
       t.webTransport(),
       e,
-      e.webTransportTimeoutMs ?? $n
+      e.webTransportTimeoutMs ?? xn
     );
   } catch (a) {
     if (s()) throw a;
@@ -2660,25 +2701,25 @@ async function Bn(e, t) {
   try {
     return await t.webSocket().connect(r);
   } catch (a) {
-    throw s() ? a : new ce(i, a);
+    throw s() ? a : new ue(i, a);
   }
 }
-async function Kn(e) {
-  return Mn(e, Dn);
+async function Cn(e) {
+  return vn(e, Dn);
 }
-async function Mn(e, t) {
-  const n = await Bn(e, t), r = e.codec ?? x;
+async function vn(e, t) {
+  const n = await Mn(e, t), r = e.codec ?? x;
   let s;
   if (e.awaitIdentity !== !1)
     try {
-      s = await We(
+      s = await je(
         n,
-        e.identityTimeoutMs ?? xt
+        e.identityTimeoutMs ?? Rt
       );
     } catch {
       s = void 0;
     }
-  const i = new xn(n, r, s);
+  const i = new Rn(n, r, s);
   if (e.credential !== void 0)
     try {
       await i.authenticate(e.credential);
@@ -2688,60 +2729,60 @@ async function Mn(e, t) {
     }
   return i;
 }
-const Cn = "1.2.0";
+const Xn = "1.2.0";
 export {
-  $t as AUTHENTICATE_METHOD,
-  Ve as AUTH_CHANNEL_META,
-  Pe as AUTH_CHANNEL_NAME,
+  xt as AUTHENTICATE_METHOD,
+  Ke as AUTH_CHANNEL_META,
+  Ve as AUTH_CHANNEL_NAME,
   L as AsyncQueue,
   st as CodecError,
-  xt as DEFAULT_IDENTITY_TIMEOUT_MS,
-  $n as DEFAULT_WEBTRANSPORT_TIMEOUT_MS,
-  Be as DatagramChannelImpl,
-  ve as DatagramDispatcher,
-  Me as DispatcherInner,
-  Pn as ERROR_CATEGORIES,
-  jn as FRAME_TYPE_PROTOCOL,
-  Gn as FRAME_TYPE_RAW,
-  re as JsonCodec,
+  Rt as DEFAULT_IDENTITY_TIMEOUT_MS,
+  xn as DEFAULT_WEBTRANSPORT_TIMEOUT_MS,
+  Me as DatagramChannelImpl,
+  Pe as DatagramDispatcher,
+  ve as DispatcherInner,
+  Vn as ERROR_CATEGORIES,
+  Gn as FRAME_TYPE_PROTOCOL,
+  Hn as FRAME_TYPE_RAW,
+  se as JsonCodec,
   rt as MSG_TYPE_ERROR,
-  ie as MSG_TYPE_EVENT,
+  oe as MSG_TYPE_EVENT,
   nt as MSG_TYPE_REQUEST,
-  se as MSG_TYPE_RESPONSE,
+  ie as MSG_TYPE_RESPONSE,
   m as MuxProtocolError,
-  Hn as PACKET_VERSION,
-  Vn as ProtoCodec,
-  ce as TransportFallbackError,
-  $e as UnisonChannelImpl,
-  xn as UnisonClient,
+  Yn as PACKET_VERSION,
+  Kn as ProtoCodec,
+  ue as TransportFallbackError,
+  xe as UnisonChannelImpl,
+  Rn as UnisonClient,
   w as UnisonTransportError,
-  Cn as VERSION,
+  Xn as VERSION,
   B as WEBSOCKET_SUBPROTOCOL,
-  Se as WebSocketConnection,
-  Le as WebSocketTransport,
-  ae as WebSocketUnsupportedError,
-  me as WebTransportClient,
-  le as WebTransportConnection,
-  oe as WebTransportUnsupportedError,
-  Kn as connect,
-  we as connectTransport,
-  Fe as connectWebSocket,
-  Yn as decodePacket,
-  zn as decodePacketHeader,
-  qn as decodeProtocolMessage,
-  Lt as decodeTypedFrame,
-  Zn as encodePacket,
-  Jn as encodePacketHeader,
-  R as encodeProtocolFrame,
-  Qn as encodeProtocolMessage,
-  tr as encodeRawFrame,
+  Ae as WebSocketConnection,
+  Fe as WebSocketTransport,
+  ce as WebSocketUnsupportedError,
+  we as WebTransportClient,
+  me as WebTransportConnection,
+  ae as WebTransportUnsupportedError,
+  Cn as connect,
+  pe as connectTransport,
+  Oe as connectWebSocket,
+  zn as decodePacket,
+  qn as decodePacketHeader,
+  Zn as decodeProtocolMessage,
+  Ft as decodeTypedFrame,
+  Jn as encodePacket,
+  Qn as encodePacketHeader,
+  D as encodeProtocolFrame,
+  tr as encodeProtocolMessage,
+  er as encodeRawFrame,
   De as encodeVarint,
-  er as messageTypeName,
-  nr as messageTypeValue,
-  rr as newPacketHeader,
-  We as performIdentityHandshake,
-  _t as readFrames,
-  Xe as readIdentity,
-  Ke as toAuthenticateRequest
+  nr as messageTypeName,
+  rr as messageTypeValue,
+  sr as newPacketHeader,
+  je as performIdentityHandshake,
+  Lt as readFrames,
+  We as readIdentity,
+  Ce as toAuthenticateRequest
 };
 //# sourceMappingURL=index.js.map
