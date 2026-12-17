@@ -75,6 +75,20 @@ AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$AFTER"
 curl -fs "$MAILBOX?after_seq=0&limit=1" -H "$AUTH" | jq -e '.lastSeq == 2 and .hasMore and .messages[0].seq == 1 and .messages[0].deleted and .messages[0].body == null and .messages[0].target == null'
 curl -fs "$MAILBOX?after_seq=1" -H "$AUTH" | jq -e '.lastSeq == 2 and (.hasMore | not) and .messages[0].body == "offline delivery" and .messages[0].target == "agent@world"'
 curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"after restart"}' | jq -e '.seq == 3'
+
+echo "==> Web 面: Creo UI シェルと同一オリジン資産"
+PAGE=$(curl -fs -H 'Accept: text/html' "http://127.0.0.1:$PORT/@anycreative")
+echo "$PAGE" | grep -q 'id="hub-cfg"' || { echo "FAIL: no hub-cfg on /@anycreative"; exit 1; }
+JS=$(echo "$PAGE" | sed -n 's/.*<script type="module" src="\([^"]*\)".*/\1/p')
+curl -fs -o /dev/null "http://127.0.0.1:$PORT$JS" || { echo "FAIL: $JS"; exit 1; }
+curl -fs "http://127.0.0.1:$PORT/" | jq -e '.service == "chronista-hub"' >/dev/null
+
+if command -v bun >/dev/null 2>&1; then
+  echo "==> ブラウザ用 TS SDK ⇄ /unison（Guest の玄関と公開 Room stream）"
+  (cd apps/hub-web && { [[ -d node_modules ]] || bun install --frozen-lockfile >/dev/null; } && bun scripts/unison-smoke.mjs "ws://127.0.0.1:$PORT/unison")
+else
+  echo "==> bun が無いので TS SDK ⇄ /unison は飛ばす"
+fi
 kill $PID2; wait $PID2 2>/dev/null || true
 PID2=""
 

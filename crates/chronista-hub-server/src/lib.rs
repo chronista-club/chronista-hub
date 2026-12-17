@@ -16,6 +16,7 @@ pub mod settings;
 pub mod start;
 pub mod storage;
 pub mod unison_server;
+pub mod web;
 
 pub const SERVICE_NAME: &str = "chronista-hub";
 // health と federation identity の版数がずれないよう Cargo.toml を参照する。

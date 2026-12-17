@@ -268,6 +268,18 @@ pub async fn spawn_unison_with_presence(
     storage: Storage,
     presence: PresenceHub,
 ) -> Result<ServerHandle> {
+    let server = build_protocol_server(verifier, auth_required, storage, presence).await?;
+    listen_unison(server, addr, cert, cert_out).await
+}
+
+/// 全チャネルを登録した `ProtocolServer`。raw QUIC・WebTransport・WebSocket `/unison` の入口が同じものを共有し、
+/// 接続単位の状態（verified worlds 等）と在席 Hub は入口に依らず同じ規則で扱われる。
+pub async fn build_protocol_server(
+    verifier: Arc<dyn Verifier>,
+    auth_required: bool,
+    storage: Storage,
+    presence: PresenceHub,
+) -> Result<Arc<ProtocolServer>> {
     let server =
         ProtocolServer::with_identity("chronista-hub", crate::VERSION, "club.chronista.hub");
     server.enable_discovery(HUB_PROTOCOL_KDL).await?;
@@ -416,17 +428,46 @@ pub async fn spawn_unison_with_presence(
             .await;
     }
 
+    Ok(Arc::new(server))
+}
+
+/// raw QUIC の待ち受け（VP / ネイティブアプリ）。
+pub async fn listen_unison(
+    server: Arc<ProtocolServer>,
+    addr: &str,
+    cert: UnisonCert,
+    cert_out: Option<String>,
+) -> Result<ServerHandle> {
     let cert_source = build_cert_source(cert, cert_out.as_deref())?;
-    let handle = Arc::new(server)
-        .listener(addr)
-        .cert(cert_source)
-        .spawn()
-        .await?;
+    let handle = server.listener(addr).cert(cert_source).spawn().await?;
     tracing::info!(
         %addr,
         "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, frontdoor, account, relay)"
     );
     Ok(handle)
+}
+
+/// ブラウザ向け WebTransport の待ち受け。raw QUIC と同じ証明書設定を使う（ブラウザが信頼できる証明書であること）。
+/// 返す sender を drop すると止まる。
+pub async fn listen_web_transport(
+    server: Arc<ProtocolServer>,
+    addr: &str,
+    cert: UnisonCert,
+) -> Result<tokio::sync::oneshot::Sender<()>> {
+    let cert_source = build_cert_source(cert, None)?;
+    let mut wt = unison::network::webtransport::WebTransportServer::new(server, cert_source);
+    let addr: std::net::SocketAddr = addr
+        .parse()
+        .with_context(|| format!("HUB_WEBTRANSPORT_ADDR {addr}"))?;
+    wt.bind(addr).await.context("bind WebTransport")?;
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    tokio::spawn(async move {
+        if let Err(e) = wt.start_with_shutdown(rx).await {
+            tracing::error!(error = %e, "WebTransport surface stopped");
+        }
+    });
+    tracing::info!(%addr, "Unison WebTransport surface listening");
+    Ok(tx)
 }
 
 enum PresenceStep {
@@ -1474,7 +1515,7 @@ where
     <Option<String> as serde::Deserialize>::deserialize(d).map(Some)
 }
 
-// 本人プロフィール（Web `/v1/me`・`PUT /v1/me/handle` の初回 claim と同じ検証）。改名は扱わない。
+// 本人プロフィール（Web `/v1/me`・`PUT /v1/me/handle` と同じ検証）。ChangeHandle は改名まで、ClaimInitialHandle は初回だけ。
 async fn serve_account(
     storage: Storage,
     ctx: Arc<ConnectionContext>,
@@ -1507,7 +1548,7 @@ async fn handle_account(
     method: &str,
     payload: Value,
 ) -> Result<Value> {
-    use crate::account::{self, InitialClaim};
+    use crate::account::{self, HandleChange, InitialClaim};
     let req: AccountRequest =
         serde_json::from_value(payload).map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
     let me = storage.ensure_user(sub).await?;
@@ -1532,6 +1573,15 @@ async fn handle_account(
                 InitialClaim::Invalid => anyhow::bail!(account::HANDLE_RULE),
             }
         }
+        "ChangeHandle" => match account::change_handle(storage, me, req.handle.as_deref()).await? {
+            HandleChange::Changed(u) => account::me_json(storage, &u).await,
+            HandleChange::Taken => anyhow::bail!(account::HANDLE_TAKEN),
+            HandleChange::Invalid => anyhow::bail!(account::HANDLE_RULE),
+            HandleChange::Cooldown { until } => Ok(account::cooldown_json(&until)),
+        },
+        "ListPublishers" => Ok(json!({
+            "publishers": account::publishers_json(storage, &me, true).await?,
+        })),
         other => anyhow::bail!("unknown method '{other}' on channel 'account'"),
     }
 }

@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.11.0" {
+protocol "chronista-hub" version="0.12.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -436,6 +436,23 @@ protocol "chronista-hub" version="0.11.0" {
                 field "creoSub" type="json"
                 field "handleChangedAt" type="json"
                 field "reservedHandle" type="json"
+            }
+        }
+        request "ChangeHandle" description="Claim (no handle yet) or rename the caller's @handle with the same rules as PUT /v1/me/handle: the old handle is held for the caller for 100 days and guides to the new one; after a change the handle is fixed for 30 days. Re-sending the current handle is a no-op. During the cooldown the reply is { error, reason: 'cooldown', until }." {
+            field "handle" type="string" required=#true
+            returns "MeProfile" {
+                field "usrId" type="string" required=#true
+                field "handle" type="json"
+                field "displayName" type="json"
+                field "canonicalPath" type="json"
+                field "creoSub" type="json"
+                field "handleChangedAt" type="json"
+                field "reservedHandle" type="json"
+            }
+        }
+        request "ListPublishers" description="Names the caller can publish under (themself when they have a handle, plus organizations where their role can publish; role is null for themself) with each name's readable public URLs." {
+            returns "Publishers" {
+                field "publishers" type="json" required=#true
             }
         }
     }

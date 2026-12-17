@@ -43,7 +43,7 @@ async fn connect(addr: &str, sub: &str) -> Result<ProtocolClient> {
 
 #[tokio::test]
 async fn unison_only_onboarding_org_room_world_presence_and_mailbox() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = connect_mem("chronista", "unison-only-sdk").await?;
     run_pending_migrations(
         &db,

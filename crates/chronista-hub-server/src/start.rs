@@ -1,14 +1,22 @@
 use axum::extract::{Query, State};
-use axum::http::{StatusCode, header};
-use axum::response::{IntoResponse, Response};
+use axum::http::StatusCode;
+use axum::response::Response;
 use serde::Deserialize;
+use serde_json::{Value, json};
 
 use crate::app::AppState;
 use crate::model::AppEntry;
+use crate::web::{Shell, escape, render};
 
 #[derive(Debug, Deserialize)]
 pub struct StartQuery {
     iss: Option<String>,
+}
+
+fn message(st: &AppState, status: StatusCode, title: &str, body: &str) -> Response {
+    let mut shell = Shell::new(status, json!({ "page": "message" }), title);
+    shell.ssr = format!("<h1>{}</h1>{body}", escape(title));
+    render(st, shell)
 }
 
 pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> Response {
@@ -17,33 +25,55 @@ pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> R
     {
         // 知らない発行元から来た人をアプリのログインに誘導しない。
         tracing::debug!(iss, "start: unknown issuer");
-        return html(
+        return message(
+            &st,
             StatusCode::BAD_REQUEST,
-            &page(
-                "ログインの発行元が違います",
-                "<p>このページは Creo ID からだけ使えます。お使いのアプリからログインし直してください。</p>",
-            ),
+            "ログインの発行元が違います",
+            "<p>このページは Creo ID からだけ使えます。お使いのアプリからログインし直してください。</p>",
         );
     }
     match st.storage.list_active_apps().await {
-        Ok(apps) => html(
-            StatusCode::OK,
-            &page("Creo ID でログイン", &app_list(&apps)),
-        ),
+        Ok(apps) => {
+            let mut shell = Shell::new(
+                StatusCode::OK,
+                json!({ "page": "start" }),
+                "Creo ID でログイン",
+            );
+            shell.path = Some("/start".into());
+            shell.description = "Creo ID で使うアプリを選ぶ".into();
+            shell.ssr = format!("<h1>Creo ID でログイン</h1>{}", app_list(&apps));
+            shell.extra.insert("apps".into(), apps_json(&apps));
+            render(&st, shell)
+        }
         Err(e) => {
             tracing::error!(error = %e, "start: app roster unavailable");
             if crate::db::is_unavailable(&e) {
                 st.storage.db().kick();
             }
-            html(
+            message(
+                &st,
                 StatusCode::SERVICE_UNAVAILABLE,
-                &page(
-                    "アプリの一覧を読めませんでした",
-                    "<p>お使いのアプリからログインし直してください。</p>",
-                ),
+                "アプリの一覧を読めませんでした",
+                "<p>お使いのアプリからログインし直してください。</p>",
             )
         }
     }
+}
+
+/// ランチャーの材料（ログイン口を持つアプリだけ）。
+pub(crate) fn apps_json(apps: &[AppEntry]) -> Value {
+    apps.iter()
+        .filter_map(|a| {
+            Some(json!({
+                "appId": a.app_id,
+                "name": a.name,
+                "description": a.description,
+                "iconUrl": a.icon_url,
+                "homeUrl": a.home_url,
+                "loginUrl": a.login_url.as_deref()?,
+            }))
+        })
+        .collect()
 }
 
 fn app_list(apps: &[AppEntry]) -> String {
@@ -80,49 +110,6 @@ fn app_list(apps: &[AppEntry]) -> String {
          <ul class=\"apps\">{items}</ul>\
          <p class=\"note\">Vantage Point は端末で <code>vp auth login</code> を実行してください。</p>"
     )
-}
-
-pub(crate) fn page(title: &str, body: &str) -> String {
-    format!(
-        "<!doctype html><html lang=\"ja\"><head><meta charset=\"utf-8\">\
-         <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{title} — Chronista</title><style>{CSS}</style></head>\
-         <body><main><h1>{title}</h1>{body}</main></body></html>",
-        title = escape(title),
-    )
-}
-
-pub(crate) const CSS: &str = ":root{color-scheme:light dark;--bg:#f7f7f5;--fg:#1d1d1f;--muted:#6b6b70;--card:#fff;--line:#e3e3e0;--accent:#2f5bd3}\
-@media (prefers-color-scheme:dark){:root{--bg:#141416;--fg:#ececee;--muted:#9a9aa2;--card:#1d1d21;--line:#2c2c31;--accent:#8aa8ff}}\
-body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.6 system-ui,-apple-system,\"Hiragino Sans\",sans-serif}\
-main{max-width:28rem;margin:0 auto;padding:3rem 1rem}h1{font-size:1.4rem;margin:0 0 1rem}\
-.apps{list-style:none;padding:0;margin:1.5rem 0;display:grid;gap:.75rem}\
-.apps a{display:flex;align-items:center;gap:.9rem;padding:1rem;border:1px solid var(--line);border-radius:12px;background:var(--card);color:inherit;text-decoration:none}\
-.apps a:hover,.apps a:focus-visible{border-color:var(--accent)}.apps .text{display:flex;flex-direction:column;min-width:0}.apps .text span,.note{color:var(--muted);font-size:.9rem}\
-.apps .icon{flex:none;width:40px;height:40px;border-radius:10px;object-fit:contain}\
-.apps .placeholder{display:grid;place-items:center;background:var(--bg);border:1px solid var(--line);color:var(--muted);font-weight:600}\
-section{padding:1rem;margin:1rem 0;border:1px solid var(--line);border-radius:12px;background:var(--card)}h2,h3{font-size:1rem;margin:0 0 .5rem}details{margin-top:.5rem}summary{cursor:pointer;color:var(--accent)}input:disabled,button:disabled{opacity:.5;cursor:default}h2.group{margin:2rem 0 0;color:var(--muted);font-weight:500}section p{margin:.25rem 0}\
-label{display:block;margin:.5rem 0}input{display:block;width:100%;box-sizing:border-box;margin-top:.25rem;padding:.5rem;font:inherit;border:1px solid var(--line);border-radius:8px;background:var(--bg);color:inherit}\
-button{font:inherit;padding:.5rem 1rem;border-radius:8px;border:1px solid var(--accent);background:var(--accent);color:#fff;cursor:pointer}button.secondary{background:transparent;color:var(--accent)}\
-.msg{padding:.5rem .75rem;border-radius:8px;background:var(--card);border:1px solid var(--accent)}code{font-size:.9em}";
-
-pub(crate) fn html(status: StatusCode, body: &str) -> Response {
-    (
-        status,
-        [
-            (header::CONTENT_TYPE, "text/html; charset=utf-8"),
-            (header::CACHE_CONTROL, "no-store"),
-        ],
-        body.to_string(),
-    )
-        .into_response()
-}
-
-pub(crate) fn escape(s: &str) -> String {
-    s.replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
 }
 
 #[cfg(test)]

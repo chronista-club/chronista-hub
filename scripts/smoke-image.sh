@@ -50,4 +50,10 @@ BASE=$(base_url)
 wait_for_health
 curl --silent --fail --max-time 2 "$BASE/v1/tree/@mito" | grep -q 'atlas_smoke'
 curl -fs "$BASE/v1/rooms/$ROOM/messages?after_seq=0" -H "$AUTH" | jq -e '.lastSeq == 1 and .messages[0].body == "image restart" and .messages[0].target == "agent@world"'
-echo 'Image smoke passed: health, event ingestion, tree read, restart persistence'
+# Web 面は web-builder stage が作った dist を埋め込んでいる（シェル HTML と同一オリジンの資産）。
+PAGE=$(curl -fs -H 'Accept: text/html' "$BASE/@anycreative")
+grep -q 'id="hub-cfg"' <<<"$PAGE"
+JS=$(sed -n 's/.*<script type="module" src="\([^"]*\)".*/\1/p' <<<"$PAGE")
+[[ "$JS" == /assets/app.*.js ]]
+curl -fs -o /dev/null "$BASE$JS"
+echo 'Image smoke passed: health, event ingestion, tree read, restart persistence, web shell + embedded assets'

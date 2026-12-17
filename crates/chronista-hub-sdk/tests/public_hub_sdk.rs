@@ -42,7 +42,7 @@ struct Hub {
 
 impl Hub {
     async fn spawn() -> Result<Self> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let db = connect_mem("chronista", "public-hub-sdk").await?;
         let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
         run_pending_migrations(&db, &migrations).await?;

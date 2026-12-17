@@ -21,4 +21,4 @@ chronista-hub-sdk = { path = "../chronista-hub-sdk" }
 anyhow = { workspace = true }
 axum = { workspace = true }
 chronista-hub-server = { path = "../chronista-hub-server" }
-rustls = { version = "0.23", features = ["ring"] }
+rustls = { version = "0.23", features = ["aws-lc-rs"] }

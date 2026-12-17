@@ -962,10 +962,18 @@ front-door {
 }
 
 account {
-    unison-channel "account" protocol-version="0.11.0" auth="user-jwt" {
+    unison-channel "account" protocol-version="0.12.0" auth="user-jwt" {
         request "GetMe" description="GET /v1/me と同じ MeProfile（usrId/handle/displayName/canonicalPath/creoSub/handleChangedAt/reservedHandle）"
         request "UpdateDisplayName" description="display_name(string|null 必須)。trim 後の空はなし、80 Unicode scalar values まで"
-        request "ClaimInitialHandle" description="handle。handle 未取得の本人だけ。同じ handle は冪等、別 handle は改名せず拒否（改名は /settings）"
+        request "ClaimInitialHandle" description="handle。handle 未取得の本人だけ。同じ handle は冪等、別 handle は改名せず拒否（改名は ChangeHandle）"
+        // 0.12.0 (spec 05): Web /settings を Unison だけで賄う
+        request "ChangeHandle" description="handle。初回 claim と改名（PUT /v1/me/handle と同じ規則: 旧 handle 100 日取り置き、改名後 30 日固定）。固定中は { error, reason: 'cooldown', until }"
+        request "ListPublishers" description="使える名義（handle があれば本人 role=null、公開できる役割の団体）と各名義の公開 URL"
+    }
+    // ブラウザの入口（spec 05）。raw QUIC と同じ ProtocolServer に合流し、チャネル・接続規則は入口に依らない。
+    unison-web-ingress {
+        websocket path="/unison" subprotocol="unison-mux.v1" keepalive-ping-secs=20 idle-close-secs=60 description="subprotocol 無しの handshake は 400"
+        webtransport env-addr="HUB_WEBTRANSPORT_ADDR" env-url="HUB_WEBTRANSPORT_URL" description="任意。設定時はブラウザが WebTransport を先に試し /unison へ落ちる"
     }
 }
 

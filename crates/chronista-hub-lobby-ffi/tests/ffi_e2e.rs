@@ -178,7 +178,7 @@ fn register_authorize_params(idp: &MockIdp, authorize_url: &str) -> Result<(Stri
 #[tokio::test]
 async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobby_and_logout()
 -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // 1. Spin up real Unison chronista-hub-server in-process
     let db = connect_mem("chronista", "lobby-apple-ffi-e2e").await?;

@@ -3,13 +3,22 @@
 
 use serde_json::{Value, json};
 
-use crate::model::{UserEntry, canonical_handle};
+use crate::model::{Publication, RenameOutcome, UserEntry, canonical_handle, role_can_publish};
 use crate::storage::Storage;
 
 pub const MAX_DISPLAY_NAME_CHARS: usize = 80;
 pub const HANDLE_RULE: &str = "handle must match ^[a-z0-9][a-z0-9-]{0,30}$";
 pub const HANDLE_TAKEN: &str = "handle is taken or reserved";
 pub const HANDLE_ALREADY_SET: &str = "handle already set; use /settings to rename";
+
+/// 改名後 30 日の固定中。再変更できる時刻を画面に出せるよう `reason` / `until` を添える（HTTP・Unison 共通）。
+pub fn cooldown_json(until: &str) -> Value {
+    json!({
+        "error": "handle was changed less than 30 days ago",
+        "reason": "cooldown",
+        "until": until,
+    })
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct DisplayNameTooLong;
@@ -87,6 +96,93 @@ pub async fn claim_initial_handle(
         Some(u) => InitialClaim::Claimed(u),
         None => InitialClaim::Taken,
     })
+}
+
+/// 改名の結果。`Cooldown` は 30 日の再変更不可（`until` に解除時刻）。
+#[derive(Debug)]
+pub enum HandleChange {
+    Changed(UserEntry),
+    Taken,
+    Cooldown { until: String },
+    Invalid,
+}
+
+/// handle の初回 claim と改名（旧 handle は 100 日取り置き、変えたあと 30 日は固定）。
+/// HTTP `PUT /v1/me/handle` と Unison `account.ChangeHandle` が同じ規則を通る。
+pub async fn change_handle(
+    storage: &Storage,
+    me: UserEntry,
+    raw: Option<&str>,
+) -> anyhow::Result<HandleChange> {
+    let Some(handle) = raw.and_then(canonical_handle) else {
+        return Ok(HandleChange::Invalid);
+    };
+    let Some(current) = me.handle.clone() else {
+        return Ok(
+            match claim_initial_handle(storage, me, Some(&handle)).await? {
+                InitialClaim::Claimed(u) | InitialClaim::Unchanged(u) => HandleChange::Changed(u),
+                InitialClaim::Taken => HandleChange::Taken,
+                InitialClaim::AlreadySet | InitialClaim::Invalid => HandleChange::Invalid,
+            },
+        );
+    };
+    if current == handle {
+        return Ok(HandleChange::Changed(me));
+    }
+    Ok(
+        match storage.rename_handle(&me.usr_id, &current, &handle).await? {
+            RenameOutcome::Renamed(u) => HandleChange::Changed(u),
+            RenameOutcome::Taken => HandleChange::Taken,
+            RenameOutcome::Cooldown { until } => HandleChange::Cooldown { until },
+        },
+    )
+}
+
+pub fn publication_view(handle: &str, p: &Publication) -> Value {
+    json!({
+        "slug": p.slug,
+        "title": p.title,
+        "url": p.url,
+        "appId": p.app_id,
+        "canonicalPath": format!("/@{handle}/{}", p.slug),
+        "updatedAt": p.updated_at,
+    })
+}
+
+/// 本人が使える名義（handle があれば自分、公開できる役割の団体）。`with_publications` で各名義の公開 URL も付ける。
+pub async fn publishers_json(
+    storage: &Storage,
+    me: &UserEntry,
+    with_publications: bool,
+) -> anyhow::Result<Vec<Value>> {
+    let mut names = Vec::new();
+    if let Some(p) = me.public() {
+        names.push((p, Value::Null));
+    }
+    for (org, role) in storage.orgs_of(&me.usr_id).await? {
+        if !role_can_publish(&role) {
+            continue;
+        }
+        if let Some(p) = org.public() {
+            names.push((p, json!(role)));
+        }
+    }
+    let mut list = Vec::with_capacity(names.len());
+    for (p, role) in names {
+        let mut v = json!({
+            "usrId": p.usr_id, "handle": p.handle, "displayName": p.display_name,
+            "accountType": p.account_type, "canonicalPath": p.canonical_path, "role": role,
+        });
+        if with_publications {
+            let pubs = storage.list_publications(&p.usr_id).await?;
+            v["publications"] = pubs
+                .iter()
+                .map(|x| publication_view(&p.handle, x))
+                .collect();
+        }
+        list.push(v);
+    }
+    Ok(list)
 }
 
 #[cfg(test)]
