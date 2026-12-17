@@ -4,6 +4,7 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "Chronista Hub server — Node Tree meta-registry (axum + SurrealDB)"
+build = "build.rs"
 
 [[bin]]
 name = "chronista-hub-server"
@@ -11,7 +12,7 @@ path = "src/main.rs"
 
 [dependencies]
 tokio.workspace = true
-axum.workspace = true
+axum = { workspace = true, features = ["ws"] }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
@@ -25,12 +26,18 @@ rand.workspace = true
 sha2.workspace = true
 subtle.workspace = true
 club-unison = { workspace = true }
-# SSE の応答ストリームを組むためだけに使う（axum 経由で既に依存木にある）。
-futures-util = { version = "0.3", default-features = false }
-# aws-lc-rs と ring の共存で自動検出が panic するため、ring provider を明示する。
-rustls = { version = "0.23", features = ["ring"] }
+# SSE の応答ストリームと /unison の WebSocket 分割に使う（axum 経由で既に依存木にある）。
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
+# /unison の WebSocket Mux へ渡す Binary frame（axum 経由で既に依存木にある）。
+bytes = "1"
+# /unison の writer が Mux の送信と keepalive Ping を 1 本の WebSocket へ合流させる待ち行列。
+futures-channel = { version = "0.3", features = ["sink"] }
+# aws-lc-rs と ring の共存で自動検出が panic するため、club-unison 既定と同じ aws-lc-rs provider を明示する。
+rustls = { version = "0.23", features = ["aws-lc-rs"] }
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
+# /unison を実 TCP の WebSocket で叩く統合テスト用（club-unison と同じ版）。
+tokio-tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }

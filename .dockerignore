@@ -8,3 +8,5 @@
 **/node_modules
 # docs / spec は image に不要 (migrations だけ Dockerfile が明示 COPY する)
 /docs
+# Web 面の dist は web-builder stage で作り直す（手元の古い dist を持ち込まない）
+apps/hub-web/dist

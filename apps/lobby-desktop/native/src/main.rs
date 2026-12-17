@@ -4,7 +4,7 @@ use chronista_hub_lobby_desktop::config::DesktopConfig;
 use chronista_hub_lobby_desktop::verify_baked_bundle;
 
 fn main() -> anyhow::Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {

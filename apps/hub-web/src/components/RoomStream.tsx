@@ -1,0 +1,168 @@
+import { createEffect, createSignal, For, Show } from "solid-js";
+import { formatWhen } from "../format";
+import type { RoomSubscription } from "../hub";
+import { mergeMessages, type RoomMessage } from "../room-events";
+import type { Session } from "../session";
+
+/** 送り手の表示。名前の解決は Hub がまだ持たないので、自分以外は短い ID にとどめる。 */
+function sender(m: RoomMessage, myId: string | undefined): string {
+	if (myId && m.senderId === myId) return "あなた";
+	if (m.senderKind === "world") return "World";
+	return `…${m.senderId.slice(-4)}`;
+}
+
+/**
+ * 1 つの Room の会話 stream（snapshot → 新着 push）。`postable` のときだけ書ける。
+ * 購読は専用チャネル 1 本で、Hub の再接続や Room の切り替えで張り直す。
+ */
+export function RoomStream(props: {
+	session: Session;
+	roomId: string;
+	postable: boolean;
+	label: string;
+}) {
+	const s = props.session;
+	const [messages, setMessages] = createSignal<RoomMessage[]>([]);
+	const [state, setState] = createSignal<
+		"loading" | "live" | "revoked" | "error"
+	>("loading");
+	const [draft, setDraft] = createSignal("");
+	const [sending, setSending] = createSignal(false);
+	const [error, setError] = createSignal<string | null>(null);
+	let list: HTMLOListElement | undefined;
+
+	const scrollToEnd = () =>
+		queueMicrotask(() => list && (list.scrollTop = list.scrollHeight));
+
+	createEffect(
+		() => ({ hub: s.hub(), roomId: props.roomId }),
+		({ hub, roomId }) => {
+			if (!hub) return;
+			let cancelled = false;
+			let sub: RoomSubscription | null = null;
+			setMessages([]);
+			setState("loading");
+			hub
+				.subscribeRoom(roomId, (e) => {
+					if (cancelled) return;
+					if (e.kind === "message")
+						setMessages((m) => mergeMessages(m, [e.message]));
+					else if (e.kind === "snapshot")
+						setMessages((m) => mergeMessages(m, e.snapshot.messages));
+					else if (e.kind === "revoked") setState("revoked");
+					scrollToEnd();
+				})
+				.then((x) => {
+					if (cancelled) return void x.close();
+					sub = x;
+					setMessages((m) => mergeMessages(m, x.snapshot.messages));
+					setState("live");
+					scrollToEnd();
+				})
+				.catch(() => !cancelled && setState("error"));
+			return () => {
+				cancelled = true;
+				void sub?.close();
+			};
+		},
+	);
+
+	async function send(ev: Event) {
+		ev.preventDefault();
+		const hub = s.hub();
+		const body = draft().trim();
+		if (!hub || !body || sending()) return;
+		setSending(true);
+		setError(null);
+		try {
+			const m = await hub.call<RoomMessage>("rooms", "SendMessage", {
+				room_id: props.roomId,
+				body,
+			});
+			setMessages((xs) => mergeMessages(xs, [m]));
+			setDraft("");
+			scrollToEnd();
+		} catch (e) {
+			setError((e as Error).message);
+		} finally {
+			setSending(false);
+		}
+	}
+
+	return (
+		<section
+			class="hub-stream creo-card"
+			data-variant="outlined"
+			aria-label={props.label}
+		>
+			<header class="hub-stream-head">
+				<span class="hub-stream-title">{props.label}</span>
+				<span class="hub-live" data-state={state()} aria-live="polite">
+					{state() === "live"
+						? "ライブ"
+						: state() === "loading"
+							? "接続中…"
+							: state() === "revoked"
+								? "閉じられました"
+								: "読めません"}
+				</span>
+			</header>
+			<ol
+				class="hub-messages"
+				data-testid="room-messages"
+				ref={(el) => (list = el)}
+			>
+				<For
+					each={messages()}
+					fallback={<li class="hub-muted hub-empty">まだ会話はありません。</li>}
+				>
+					{(m) => (
+						<li
+							class="hub-message"
+							data-tombstone={m.deleted ? "true" : "false"}
+							data-testid={`msg-${m.seq}`}
+						>
+							<span class="hub-message-who">{sender(m, s.me()?.usrId)}</span>
+							<span class="hub-message-body">
+								{m.deleted ? "削除されたメッセージ" : m.body}
+							</span>
+							<time class="hub-message-when" datetime={m.createdAt}>
+								{formatWhen(m.createdAt)}
+							</time>
+						</li>
+					)}
+				</For>
+			</ol>
+			<Show when={props.postable && state() !== "revoked"}>
+				<form class="hub-composer" data-testid="composer" onSubmit={send}>
+					<textarea
+						class="creo-input"
+						data-testid="composer-input"
+						rows={2}
+						maxlength={4000}
+						placeholder="ひとこと"
+						aria-label="メッセージ"
+						value={draft()}
+						onInput={(e) => setDraft(e.currentTarget.value)}
+						onKeyDown={(e) => {
+							if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) void send(e);
+						}}
+					/>
+					<button
+						class="creo-btn"
+						data-variant="primary"
+						type="submit"
+						disabled={sending() || !draft().trim()}
+					>
+						送る
+					</button>
+				</form>
+			</Show>
+			<Show when={error()}>
+				<p class="hub-error" role="alert">
+					{error()}
+				</p>
+			</Show>
+		</section>
+	);
+}

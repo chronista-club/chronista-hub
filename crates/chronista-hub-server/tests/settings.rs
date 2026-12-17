@@ -38,6 +38,7 @@ fn configured() -> SettingsConfig {
         client_id: "AbCdEf0123456789".into(),
         public_url: "https://hub.chronista.club".into(),
         audience: "https://id.anycreative.tech".into(),
+        web_transport_url: None,
     }
 }
 
@@ -74,23 +75,28 @@ async fn settings_page_carries_what_the_browser_needs_to_log_in() {
     assert!(body.contains("\"issuer\":\"https://id.creo-memories.in/\""));
     assert!(body.contains("\"audience\":\"https://id.anycreative.tech\""));
     assert!(body.contains("\"redirectUri\":\"https://hub.chronista.club/settings\""));
-    assert!(body.contains("/v1/me"));
     assert!(body.contains("handle"));
     assert!(body.contains("Creo ID"));
     assert!(!body.to_lowercase().contains("client_secret"));
     let csp = headers["content-security-policy"].to_str().unwrap();
-    assert!(csp.contains("script-src 'sha256-"), "{csp}");
+    // inline JS は置かず、同一オリジンの /assets/* だけを実行する（hash ずれ事故も起きない）。
+    assert!(csp.contains("script-src 'self';"), "{csp}");
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
     assert!(
-        csp.contains("connect-src 'self' https://id.creo-memories.in;"),
+        csp.contains("connect-src 'self' wss://hub.chronista.club https://id.creo-memories.in;"),
         "{csp}"
     );
     assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
-    let start = body.rfind("<script>").unwrap() + "<script>".len();
-    let end = body[start..].find("</script>").unwrap() + start;
-    let js = &body[start..end];
-    let digest = <sha2::Sha256 as sha2::Digest>::digest(js.as_bytes());
-    let expected = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, digest);
-    assert!(csp.contains(&format!("'sha256-{expected}'")), "{csp}");
+    assert!(
+        body.contains("<script type=\"module\" src=\"/assets/app."),
+        "{body}"
+    );
+    assert!(
+        !body.contains("<script>"),
+        "no executable inline script: {body}"
+    );
+    // 画面のデータは Unison で取る（REST の /v1/me を叩かない）。
+    assert!(!body.contains("/v1/me"));
     assert!(!body.contains("v2/logout"));
 }
 

@@ -20,7 +20,7 @@ use unison::network::channel::UnisonChannel;
 const WAIT: Duration = Duration::from_secs(5);
 
 async fn spawn_hub() -> Result<(ServerHandle, String)> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = connect_test("chronista", "hub").await?;
     run_pending_migrations(
         &db,

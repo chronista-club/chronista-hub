@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*", "apps/lobby-desktop/native"]
 
 [workspace.package]
-version = "0.14.0"
+version = "0.15.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 
@@ -22,4 +22,4 @@ rand = "0.9"
 sha2 = "0.10"
 subtle = "2"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
-club-unison = "2.1.0"
+club-unison = { git = "https://github.com/chronista-club/club-unison.git", rev = "cd5cf869424eb1665a1939a3c18517eee607c3f0" }

@@ -8,8 +8,8 @@ use unison::network::{QuicClient, TrustAnchors};
 
 #[tokio::main]
 async fn main() {
-    // aws-lc-rs と ring の共存で rustls 自動検出が panic するため、ring を明示する。
-    rustls::crypto::ring::default_provider()
+    // aws-lc-rs と ring の共存で rustls 自動検出が panic するため、club-unison 既定（耐量子優先）と同じ aws-lc-rs を明示する。
+    rustls::crypto::aws_lc_rs::default_provider()
         .install_default()
         .ok();
 

@@ -1,6 +1,7 @@
 #!/usr/bin/env swift
 // make-appicons.swift — Deterministically generates iOS 1024x1024 AppIcon.appiconset
-// and visionOS 3-layer 1024x1024 AppIcon.solidimagestack without committing binary assets.
+// (tracked in Git; skipped if already present unless --force is passed) and
+// visionOS 3-layer 1024x1024 AppIcon.solidimagestack (generated on build).
 
 import AppKit
 import CoreGraphics
@@ -149,28 +150,33 @@ let accentJSON = """
 }
 """
 
-// 1. iOS Universal Assets.xcassets
-let iosAssets = appDir.appendingPathComponent("Assets.xcassets")
-try writeJSON("""
-{ "info": { "author": "xcode", "version": 1 } }
-""", to: iosAssets.appendingPathComponent("Contents.json"))
-try writeJSON(accentJSON, to: iosAssets.appendingPathComponent("AccentColor.colorset/Contents.json"))
+let forceRegen = CommandLine.arguments.contains("--force")
 
-let iosIconSet = iosAssets.appendingPathComponent("AppIcon.appiconset")
-try renderPNG(size: 1024, kind: .compositeIOS, to: iosIconSet.appendingPathComponent("icon_1024x1024.png"))
-try writeJSON("""
-{
-  "images": [
+// 1. iOS Universal Assets.xcassets (tracked in Git; regenerate only if missing or --force)
+let iosAssets = appDir.appendingPathComponent("Assets.xcassets")
+let iosIconPNG = iosAssets.appendingPathComponent("AppIcon.appiconset/icon_1024x1024.png")
+if forceRegen || !fm.fileExists(atPath: iosIconPNG.path) {
+    try writeJSON("""
+    { "info": { "author": "xcode", "version": 1 } }
+    """, to: iosAssets.appendingPathComponent("Contents.json"))
+    try writeJSON(accentJSON, to: iosAssets.appendingPathComponent("AccentColor.colorset/Contents.json"))
+
+    let iosIconSet = iosAssets.appendingPathComponent("AppIcon.appiconset")
+    try renderPNG(size: 1024, kind: .compositeIOS, to: iosIconPNG)
+    try writeJSON("""
     {
-      "filename": "icon_1024x1024.png",
-      "idiom": "universal",
-      "platform": "ios",
-      "size": "1024x1024"
+      "images": [
+        {
+          "filename": "icon_1024x1024.png",
+          "idiom": "universal",
+          "platform": "ios",
+          "size": "1024x1024"
+        }
+      ],
+      "info": { "author": "xcode", "version": 1 }
     }
-  ],
-  "info": { "author": "xcode", "version": 1 }
+    """, to: iosIconSet.appendingPathComponent("Contents.json"))
 }
-""", to: iosIconSet.appendingPathComponent("Contents.json"))
 
 // 2. visionOS AssetsVision.xcassets (3-layer 1024x1024 solidimagestack)
 let visionAssets = appDir.appendingPathComponent("AssetsVision.xcassets")

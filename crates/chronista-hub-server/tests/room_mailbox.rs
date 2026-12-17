@@ -435,7 +435,7 @@ async fn mailbox_sse_delivers_then_revokes_without_further_posts() {
 async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::ProtocolClient;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let h = hub().await;
     h.org("studio").await;
     h.member("/v1/orgs/studio", "bob").await;
@@ -904,7 +904,7 @@ async fn http_world_owner_can_delete_but_another_member_cannot() {
 async fn future_cursor_never_rewinds_on_http_or_unison_snapshot() {
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::ProtocolClient;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let h = hub().await;
     h.user("alice").await;
     let room = h.room(None).await;
@@ -1009,7 +1009,7 @@ async fn future_cursor_never_rewinds_on_http_or_unison_snapshot() {
 async fn bounded_snapshot_streams_large_backlog_without_skipping() {
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::ProtocolClient;
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let h = hub().await;
     let actor = h.user("alice").await;
     let room = h.room(None).await;

@@ -9,16 +9,19 @@ public enum PresenceDotState: Equatable, Sendable {
 
 public struct PresenceDotView: View {
     public let state: PresenceDotState
+    public let visibility: AppleVisibility?
 
     @Environment(\.creoTheme) private var theme
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var pulsing: Bool = false
 
-    public init(state: PresenceDotState) {
+    public init(state: PresenceDotState, visibility: AppleVisibility? = .public) {
+        self.visibility = visibility
         self.state = state
     }
 
-    public init(liveness: AppleLiveness) {
+    public init(liveness: AppleLiveness, visibility: AppleVisibility) {
+        self.visibility = visibility
         switch liveness {
         case .connected:
             self.state = .connected
@@ -27,7 +30,8 @@ public struct PresenceDotView: View {
         }
     }
 
-    public init(connection: AppleConnectionState) {
+    public init(connection: AppleConnectionState, visibility: AppleVisibility?) {
+        self.visibility = visibility
         switch connection {
         case .connected:
             self.state = .connected
@@ -39,6 +43,32 @@ public struct PresenceDotView: View {
     }
 
     public var body: some View {
+        ZStack {
+            Circle()
+                .stroke(ringColor, style: StrokeStyle(
+                    lineWidth: visibility == .shared || visibility == .public ? 2 : 1,
+                    lineCap: .round,
+                    dash: visibility == .shared ? [3, 3] : []
+                ))
+                .frame(width: 18, height: 18)
+            if visibility != nil {
+                centerDot
+            }
+        }
+        .frame(width: 20, height: 20)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityText)
+    }
+
+    private var ringColor: Color {
+        switch visibility {
+        case nil: return theme.textTertiary.opacity(0.5)
+        case .private: return theme.textSecondary.opacity(0.5)
+        case .shared, .public: return theme.brandPrimary
+        }
+    }
+
+    private var centerDot: some View {
         Group {
             switch state {
             case .connected:
@@ -72,14 +102,22 @@ public struct PresenceDotView: View {
                     .frame(width: 8, height: 8)
             }
         }
-        .accessibilityLabel(accessibilityText)
     }
 
-    private var accessibilityText: String {
-        switch state {
-        case .connected: return "接続中"
-        case .grace: return "猶予中"
-        case .offline: return "未接続"
+    var accessibilityText: String {
+        guard let visibility else { return "在席表示オフ" }
+        let scope: String
+        switch visibility {
+        case .private: scope = "自分のみ"
+        case .shared: scope = "指定公開"
+        case .public: scope = "全体公開"
         }
+        let connection: String
+        switch state {
+        case .connected: connection = "接続中"
+        case .grace: connection = "猶予中"
+        case .offline: connection = "未接続"
+        }
+        return "\(scope)、\(connection)"
     }
 }

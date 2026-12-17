@@ -4,6 +4,52 @@
 
 ## [Unreleased]
 
+Hub の Web 面を Creo UI へ（[spec 05](./05-hub-web.md)、`mem_1Ci23Fpwx2Mv5W1ZM6PRsH`）。
+
+### Added
+
+- Unison protocol `0.12.0`: `account.ChangeHandle`（初回 claim と改名、旧 handle 100 日取り置き・改名後 30 日固定。固定中は
+  `{ error, reason: "cooldown", until }`）、`account.ListPublishers`（名義と各名義の公開 URL）。
+- ブラウザの Unison 入口 `GET /unison`（WebSocket Mux `unison-mux.v1`、Ping 20 秒・無通信 60 秒で切断）と任意の WebTransport
+  （`HUB_WEBTRANSPORT_ADDR` / `HUB_WEBTRANSPORT_URL`）。どちらも raw QUIC と同じ `ProtocolServer`。
+- `apps/hub-web`（SolidJS 2 + Creo UI）: `/`・`/start`・`/settings`・`/@{handle}#{room}` を 1 つのアプリで。`/assets/app.<hash>.*` を埋め込み配信。
+
+### Changed
+
+- `/`・`/start`・`/settings`・`/@{handle}` の HTML は Creo UI シェル（SSR の中身 + `hub-cfg` + 同一オリジンの JS/CSS）。
+  CSP は `script-src 'self'`（`/settings` の inline script と sha256 をやめる）。`/` は `Accept: text/html` のときだけ HTML。
+- `node-tree.kdl` の `account` チャネルを `0.12.0` に。既存 RPC の形は変わらない。
+
+公開玄関（2 枚看板 `@anycreative` / `@chronista-club`）のサーバー核（[spec 04](./04-public-front-door.md)、`mem_1Ci1F6wRHYj5EbJ6iQ2Xev`）。
+
+### Added
+
+- Unison protocol `0.11.0`: channel `frontdoor`（`GetFrontDoor`（未ログイン可）/ `UpdateFrontDoor` / `Follow` /
+  `Unfollow` / `ListFollowing` / `OpenDirectContact`）、`rooms.UpdateRoom` / `rooms.ResolveRoom`（未ログイン可）/
+  `rooms.JoinPublicRoom`、`rooms.CreateRoom` の `slug` / `is_public`。
+- 公開 Room の二択: 公開 standard Room は `ResolveRoom` / `ListMessages` / `SubscribeRoom` を未ログイン・非メンバーにも開く。
+  投稿・削除はメンバーだけ。非公開化で Guest・非メンバーの購読は `revoked`。
+- 1 対 1 窓口（`kind = direct`）: 相手の `allow_direct_contact` で開閉、当事者以外は読めない、招待・World 追加不可。
+- HTTP `PUT/DELETE /v1/activities/{handle}/{item_key}`（product token、`register_publication` か `register_resource`）。
+- migration `017_public_hub_front_door.surql`: `@chronista-club` を団体へ（`usr_chronistaclub0001`、`@mako` が owner）、
+  `hub_profile` / `hub_follow` / `activity_item`、`room.slug` / `is_public` / `kind`（既存行は backfill）、
+  2 枚看板の全セクション ON、`@anycreative#center`（公開）と Weekly Ship Log の Activity を seed。
+- Rust SDK: `UnisonFrontDoorSession`、`FrontDoor` ほか、`UnisonRoomsSession::{create_room_with, update_room,
+  join_public_room, resolve_room}`、`RoomRef`、`Room.{slug,is_public,kind}`。[guide 06](../guide/06-front-door-sdk.md)。
+- Lean `formal/lean/PublicHubCore.lean`（26 定理、全 77 定理 0 axioms）、Quint `formal/quint/publichub.qnt`（5 モード）。
+
+- `room_ban`（migration 017）: 管理者による Room からの除名を記録。外された人は `JoinPublicRoom` でも 1 対 1 窓口の開き直しでも
+  戻れない。本人の退出は記録しない。ban 中の人を招待できるのは管理者だけで、承認で解除。
+
+### Changed
+
+- 団体 Room の公開化・slug 付与（`CreateRoom` / `UpdateRoom`）は団体の owner/admin だけ。Room の作成者というだけでは足りない
+  （公開をやめる・slug を外すのは従来どおり Room owner も可）。
+- `@chronista-club` は予約名でなくなる（`/@chronista-club` と `GET /v1/users/@chronista-club` は団体として 200）。予約名は 11 件。
+- `node-tree.kdl` の Unison チャネルの `protocol-version` を `0.11.0` に。既存 RPC の形は変わらない（Room に項目が増えるだけ）。
+
+### 0.10.0 ロビー（同じ未リリース分）
+
 ロビーアプリの Hub 通信を Unison 1 本にする（[spec 03](./03-unison-lobby.md)、`mem_1ChrGL9eBVKgCicPsq64Lx`）。
 DB migration は追加しない（既存 `001..016` で表現できる）。
 

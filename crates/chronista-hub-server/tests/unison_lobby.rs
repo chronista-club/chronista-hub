@@ -28,7 +28,7 @@ struct Live {
 }
 
 async fn live(name: &str) -> Live {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = common::connect_test("chronista", name).await.unwrap();
     run_pending_migrations(
         &db,

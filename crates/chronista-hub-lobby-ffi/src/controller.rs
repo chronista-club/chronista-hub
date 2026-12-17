@@ -1296,7 +1296,7 @@ impl AppleHubController {
         listener: Box<dyn AppleHubListener>,
         reconnect: ReconnectPolicy,
     ) -> Result<Arc<Self>, AppleFfiError> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let resolved = ResolvedConfig::from_ffi(config, reconnect)?;
         let settings_url = resolved.settings_url()?;

@@ -233,3 +233,38 @@ cursor の巻き戻り（monotonic）と既受信分の重複（exact catch-up�
   「昇順・重複なし・欠落なし」はモデルと同じく成り立つ（`crates/chronista-hub-lobby-core/tests/lobby_engine.rs` の再接続段）。
 - モデルは複数 Room の同時購読を扱うが、`LobbyEngine` が購読するのはアクティブ Room 1 つ。ほかの Room の失効は
   一覧の再同期（`refresh` / 再接続）で現れ、選択時の再購読が `forbidden` / `not found` なら同じ `purge_room` を通る。
+
+## 公開玄関 状態機械（publichub.qnt）
+
+`publichub.qnt`（Related: `mem_1Ci1F6wRHYj5EbJ6iQ2Xev`）を同じ runner に登録する。Room 1 つ（持ち主 `owner` は常にメンバー）と
+viewer 4 人（未ログインの `guest` を含む）で、公開 Room の購読・非公開化・招待なし参加・投稿・1 対 1 窓口の扉の開閉を扱う。
+5 モード × 7 シナリオ、5 モード × 5 不変条件 = 25 件の期待表を要求する。
+
+| モード | 外した規則 | `inv_unpublished_no_outsider_subscription` | `inv_joined_can_post` | `inv_no_direct_open_when_closed` | `inv_only_members_post` | `allInvariants` |
+|---|---|---|---|---|---|---|
+| `publicHubCurrent` | なし | ok | ok | ok | ok | ok |
+| `keepSubscriptionOnUnpublish` | `REVOKE_ON_UNPUBLISH` | **ng** | ok | ok | ok | **ng** |
+| `joinWithoutMembership` | `JOIN_GRANTS_MEMBERSHIP` | ok | **ng** | ok | ok | **ng** |
+| `ignoreDirectToggle` | `ENFORCE_DIRECT_TOGGLE` | ok | ok | **ng** | ok | **ng** |
+| `postWithoutMembership` | `POST_REQUIRES_MEMBERSHIP` | ok | ok | ok | **ng** | **ng** |
+
+| フラグ | 不変条件 | 内容 |
+|---|---|---|
+| `REVOKE_ON_UNPUBLISH` | `inv_unpublished_no_outsider_subscription` | 非公開の間、開いている購読はメンバーのものだけ（`is_public: true → false` で Guest・非メンバーの購読は即 `revoked`） |
+| `JOIN_GRANTS_MEMBERSHIP` | `inv_joined_can_post` | `JoinPublicRoom` した人（退出していない）は投稿できる |
+| `ENFORCE_DIRECT_TOGGLE` | `inv_no_direct_open_when_closed` | 扉（`allow_direct_contact`）が閉じている間に新規の 1 対 1 は開かれない（ghost `openedWhileClosed`） |
+| `POST_REQUIRES_MEMBERSHIP` | `inv_only_members_post` | 公開 Room でも投稿はメンバーだけ（ghost `postedByNonMember`） |
+
+実装との対応:
+
+| モデル | 実装 |
+|---|---|
+| `Subscribe` / `canRead` | Unison `rooms.SubscribeRoom`（Guest も可）→ `mailbox.rs::RoomSubscription::open`、`storage/mailbox.rs` の `ACCESS`（読取系だけ `$public_read`） |
+| `Unpublish` / `Publish` | Unison `rooms.UpdateRoom` → `rooms::ops::update_room`（Room 行の更新 + `bump_memberships`）。購読側は `RoomSubscription::next_event` の再認可で `revoked` |
+| `JoinPublicRoom` | Unison `rooms.JoinPublicRoom` → `Storage::join_public_room` |
+| `SendMessage` | `Storage::send_room_message`（`$public_read = false`、Human は `$active`） |
+| `ToggleDirect` / `OpenDirectContact` | Unison `frontdoor.UpdateFrontDoor`（`allow_direct_contact`）/ `frontdoor.OpenDirectContact` → `Storage::open_direct_contact` |
+
+保証範囲: Room 1 つ・有限の viewer をランダムシミュレーションで探索する。Org 経由の membership、World、
+複数 Room 間の干渉、DB のトランザクション分離は捨象し、Rust の統合テスト（`crates/chronista-hub-sdk/tests/public_hub_sdk.rs`、
+`crates/chronista-hub-server/tests/front_door.rs`）で確かめる。純粋な認可の和は Lean の `PublicHubCore` が扱う。

@@ -121,7 +121,7 @@ fn temp_cursor_file(label: &str) -> PathBuf {
 
 #[tokio::test]
 async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = connect_mem("chronista", "lobby-engine-e2e").await?;
     run_pending_migrations(
         &db,

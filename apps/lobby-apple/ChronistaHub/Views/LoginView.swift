@@ -6,8 +6,7 @@ struct LoginView: View {
     @Environment(\.creoTheme) private var theme
 
     var body: some View {
-        VStack {
-            Spacer()
+        ScrollView {
             CreoCard(variant: .elevated, padding: .l) {
                 VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
                     Text("Hub に接続")
@@ -59,7 +58,6 @@ struct LoginView: View {
                 .frame(maxWidth: 440, alignment: .leading)
             }
             .padding(CreoUITokens.spacingL)
-            Spacer()
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }

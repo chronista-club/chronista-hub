@@ -32,6 +32,7 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 ### Unison protocol 0.10.0
 
 - `account` / `rooms` の全 RPC は認証済み user principal を要求する。未認証・App principal には `{ error }` を返す。
+  （0.11.0 で公開 Room の読取 `ResolveRoom` / `ListMessages` / `SubscribeRoom` だけ未ログインにも開いた — [spec 04](./04-public-front-door.md)）
 - `account.GetMe` は HTTP `GET /v1/me` と同じ `MeProfile`
   （`usrId` / `handle` / `displayName` / `canonicalPath` / `creoSub` / `handleChangedAt` / `reservedHandle`）を返す。
 - `account.UpdateDisplayName` は `display_name`（string か null）を必須とし、trim 後の空文字を「呼び名なし」、

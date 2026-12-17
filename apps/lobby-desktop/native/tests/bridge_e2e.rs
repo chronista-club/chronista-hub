@@ -193,7 +193,7 @@ impl PushDrain {
 
 #[tokio::test]
 async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
     // 1. Spin up real Unison chronista-hub-server in-process
     let db = connect_mem("chronista", "lobby-desktop-bridge-e2e").await?;
