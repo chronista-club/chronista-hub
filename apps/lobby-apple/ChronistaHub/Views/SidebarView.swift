@@ -93,11 +93,16 @@ struct SidebarView: View {
                         Button {
                             store.selectDoor(mode)
                         } label: {
-                            Text(mode.label)
+                            VStack(spacing: CreoUITokens.spacingS) {
+                                PresenceDotView(state: .connected, visibility: mode.ffiVisibility)
+                                    .accessibilityHidden(true)
+                                Text(mode.label)
+                            }
                                 .font(.system(size: CreoUITokens.typographySizeXs, weight: isActive ? .semibold : .regular))
-                                .foregroundStyle(isActive ? theme.surfaceBgBase : theme.textSecondary)
+                                .foregroundStyle(isActive ? theme.textPrimary : theme.textSecondary)
                                 .frame(maxWidth: .infinity, minHeight: spatialControlHeight)
-                                .background(isActive ? theme.brandPrimary : theme.surfaceBgSubtle)
+                                .padding(.vertical, CreoUITokens.spacingS)
+                                .background(isActive ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
                                 .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
                                 .overlay(
                                     RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
@@ -105,6 +110,9 @@ struct SidebarView: View {
                                 )
                         }
                         .buttonStyle(.plain)
+                        .accessibilityLabel(mode.label)
+                        .accessibilityValue(isActive ? "選択中" : "未選択")
+                        .accessibilityHint(mode == .off ? "在席表示をオフにします" : "接続中は緑のドットで表示されます")
                     }
                 }
 
@@ -184,7 +192,7 @@ struct SidebarView: View {
             } else {
                 ForEach(store.snapshot.humans, id: \.id) { entry in
                     HStack(spacing: CreoUITokens.spacingS) {
-                        PresenceDotView(liveness: entry.liveness)
+                        PresenceDotView(liveness: entry.liveness, visibility: entry.visibility)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(store.humanLabel(entry))
                                 .creoText(.bodyHelper)
@@ -220,7 +228,7 @@ struct SidebarView: View {
                 ForEach(store.snapshot.worlds, id: \.id) { world in
                     let laneCount = Int(world.activeLanes ?? UInt32(world.lanes.count))
                     HStack(spacing: CreoUITokens.spacingS) {
-                        PresenceDotView(liveness: world.liveness)
+                        PresenceDotView(liveness: world.liveness, visibility: world.visibility)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(world.name ?? world.id)
                                 .creoText(.bodyHelper)
@@ -258,7 +266,7 @@ struct SidebarView: View {
             } else {
                 ForEach(store.snapshot.fields, id: \.id) { field in
                     HStack(spacing: CreoUITokens.spacingS) {
-                        PresenceDotView(liveness: field.liveness)
+                        PresenceDotView(liveness: field.liveness, visibility: field.visibility)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(field.title ?? field.id)
                                 .creoText(.bodyHelper)
