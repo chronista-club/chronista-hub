@@ -42,6 +42,12 @@ bash scripts/build-apple-app.sh
 3. Signing & Capabilities は `project.yml` により Team `3EQKG4B352`（Automatic Signing）・Bundle ID `tech.anycreative.hub` が設定済みのため、そのまま **Run (`Cmd+R`)** で実機へ署名・転送・起動できる。
 4. 初回起動後に「**Creo ID でログイン**」をタップすると、`ASWebAuthenticationSession` シートが開く。認証が完了するとシートは自動的に閉じ、Unison（QUIC）で `hub.chronista.club:12879` へ接続される。
 
+## 画面の操作
+
+右上の「Hub メニュー」（丸い三点アイコン）からテーマを変更できる。ログイン後は同じメニューに更新・ログアウトが現れる。iPhone では一覧から Room を開き、「閉じる」で一覧に戻る。iPad / visionOS の広い画面では左に一覧、中央に会話を表示する。ログイン画面は文字を大きくした場合もスクロールして操作できる。
+
+在席の公開範囲を選ぶ4択には、ラベルの上にドット＋外周リングのプレビューを表示する。中心は接続状態（緑＝接続中、黄＝猶予中、灰＝未接続）、外周は公開範囲（自分のみ＝細い控えめな輪、指定公開＝途切れた輪、全体公開＝連続した輪）を示す。オフは中心を消し、薄い輪だけを表示する。プレビューは接続時の見え方で、ヘッダーと一覧では実際の接続状態・公開範囲を同じ部品で表示する。
+
 ## 開発用環境変数（Scheme Environment Variables）
 
 ローカルで起動した `chronista-hub-server` に向けて Simulator 等から接続する場合は、Xcode の `Edit Scheme... > Run > Arguments > Environment Variables` で以下を上書きできる。

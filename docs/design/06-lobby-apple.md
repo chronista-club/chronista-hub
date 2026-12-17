@@ -42,6 +42,16 @@ flowchart LR
 
 ## UI・テーマ・空間表示
 
+### Creo 共通の空間語彙
+
+Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge`（一覧）、`center`（ログイン・会話）で構成する。これは Web の `CUEdgeShell`、Rust / GPUI の `CreoEdgeShell` と同じ役割分担とする。端末ごとに独自の領域名や色体系を増やさない。
+
+- iPhone の compact 幅では一覧と会話を `center` で切り替える。iPad / visionOS では一覧を `leftEdge` に置く。
+- アプリ操作は `CreoHeader` と `CreoMenu` にまとめ、テーマ・更新・ログアウトを横一列に押し込まない。
+- ログインは `CreoCard` と `CreoButton` を使い、短い表示領域や Dynamic Type ではスクロールして操作へ到達できるようにする。
+- 通信・認証・Room 選択の状態は引き続き `HubStore` / Rust コアが所有する。レイアウトのために第二の状態を作らない。
+
 - **`CreoUI` 8 テーマ対応**: ローカル Swift Package `CreoUI`（`apps/lobby-apple/scripts/prepare-apple-deps.sh` が `.deps/creo-ui-swift` へリンク）の `CreoTheme` 全 8 プリセット（既定 `oldschool-dark`、ほか `oldschool-light` / `mint-dark` / `mint-light` / `sora-dark` / `sora-light` / `contrast-dark` / `contrast-light`）を `@Environment(\.creoTheme)` でルート注入し、`ui-prefs.json` に永続化する。
 - **アダプティブレイアウト**: Apple Vision Pro および iPad（regular width）では左カラム（ステータス・People / Worlds / Fields・Organizations & Rooms）と右カラム（Room チャット）の 2 カラム分割とし、iPhone（compact width）では一覧と Room チャットを単一カラムで切り替える。visionOS ではウインドウに `.glassBackgroundEffect()` を適用し、視線とピンチ操作に適したタップ領域を確保する。
+- **在席ドットの2軸表示**: `PresenceDotView` の中心は接続状態、外周リングは `AppleVisibility` を表す。`nil` は在席オフ（消灯＋薄い輪）、private は細い輪、shared は破線、public は連続線。20pt の領域を保ち、状態遷移で一覧を揺らさない。選択肢のプレビュー・ヘッダー・People / Worlds / Fields の一覧はこの部品を共有する。ヘッダーは公開先選択途中の `doorPickerMode` ではなく、確定済み `snapshot.myPresence` を参照する。
 - **Reduce Motion 対応**: `PresenceDotView` は `@Environment(\.accessibilityReduceMotion)` を参照し、`grace`（猶予中）を通常時は緩やかな明滅、視差効果を減らす設定時はアニメーションなしの中空リングで表現する。
