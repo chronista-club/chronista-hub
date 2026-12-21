@@ -66,7 +66,7 @@ creo-character（0.1.0）との違い。どれも Hub の方が厳しく、Hub �
 | 名前の禁止文字 | 見ない（JS の `trim` は BOM を落とす） | trim 前に拒否（上表） |
 | 孤立サロゲート | `name.slice(0, 64)` が絵文字を割ると生じうる | JSON として読めず拒否 |
 
-最後の 2 行は creo-character 側で揃えてもらう（`style.name` の 64 文字丸めと、切り詰めを code point 単位に）。
+`style.name` と孤立サロゲートの行は creo-character 側で揃えてもらう（`style.name` の 64 文字丸めと、`name` の切り詰めを code point 単位に）。
 
 ### URL での持ち帰り
 

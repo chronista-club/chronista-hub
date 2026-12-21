@@ -103,6 +103,7 @@ export function PersonaPage(props: { session: Session }) {
 			);
 			setSaved(r.persona);
 			setDraft(r.persona);
+			setLoaded(true);
 			setMessage({
 				tone: "ok",
 				text: "Hub に保存しました。Creo Apps から呼び出せます。",
@@ -122,6 +123,7 @@ export function PersonaPage(props: { session: Session }) {
 		try {
 			await hub.call("account", "DeletePersona");
 			setSaved(null);
+			setLoaded(true);
 			setMessage({
 				tone: "ok",
 				text: "Hub から消しました。下書きはこの画面に残っています。",
