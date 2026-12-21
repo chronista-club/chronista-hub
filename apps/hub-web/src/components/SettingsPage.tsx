@@ -330,8 +330,8 @@ export function SettingsPage(props: { session: Session }) {
 									</a>
 								</p>
 								<p class="hub-muted">
-									@handle に紐づく Creo キャラクターです。玄関に表示され、Creo Apps
-									から同じキャラクターを呼び出せます。
+									@handle に紐づく Creo キャラクターです。保存すると公開玄関のデータに載り、Creo
+									Apps から同じキャラクターを呼び出せます。
 								</p>
 							</section>
 

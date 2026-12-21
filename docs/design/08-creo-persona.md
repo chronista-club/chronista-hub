@@ -19,9 +19,13 @@ flowchart LR
 
 DB にもネットワークにも触れない純粋関数 `validate_persona(&Value) -> Result<Value, PersonaError>`。
 
-1. **大きさを先に測る**: `serde_json::to_vec(raw).len() > 16384` なら中身を歩かずに拒否（巨大入力を深く読まない）。
+1. **大きさを先に測る**: payload は Unison が JSON として読み終えている。その値を compact に直列化した
+   `serde_json::to_vec(raw).len() > 16384` なら、キーと値域の検査をせずに拒否する。正しい persona は 2 KiB にも満たないので、
+   実質は未知キーで膨らませた入力の門。
 2. **各階層で許可キーの表と照合**（`Obj::open`）。未知キーは `"{path}.{key} is unknown"`。
 3. 値域は creo-character の `validatePersona` / `MOTION_FIELD_RULES` と同じ表を Rust に写す（`MOTION_RULES`）。
+   名前は trim の**前に**禁止文字（`is_forbidden_name_char`: Cc・BOM・U+2028/2029・bidi 制御）を拒む。Rust の `str::trim` と
+   JS の `trim` は BOM・NEL の扱いが違うので、そこで割れる文字を先に落として Hub と hub-web の判定を一致させる。
 4. 問題は全部集めて返す（`PersonaError.errors`、`Display` は `invalid persona: a; b`）。
 5. 通ったら **既知キーだけで組み直した値** を返す（`name` は trim、`typeId` 省略は `creo-cloud`）。この値は不動点:
    `validate_persona(validate_persona(x)?) == validate_persona(x)`（テスト `normalized_output_is_a_fixed_point`）。
@@ -40,8 +44,10 @@ user_persona  record id = type::record('user_persona', usr_id)
 
 - **`user` 行に列を足さない理由**: `user` は handle の claim / 改名 / 取り置きの UPSERT が集まる行。16 KiB の塊を相乗りさせると、
   その経路の書き込みが毎回重くなり、`SCHEMAFULL` の ASSERT（`handle_reserve.new_handle` 等）と同じ行で競る。削除も行ごとで済む。
-- **JSON 文字列で持つ理由**: SurrealDB の数値型変換（int / float / decimal）を通さず、保存した形のまま返す。`seed` の u32 上端や
-  小数の表記が揺れない。中を DB で検索する要件は無い。
+- **JSON 文字列で持つ理由**: SurrealDB の数値型変換（int / float / decimal）を通さず、保存した形のまま返す。中を DB で検索する要件は無い。
+- **小数は送られた 64bit 値のまま**: workspace の `serde_json` は `float_roundtrip` を有効にしている（既定の高速パーサーは
+  約 9% の JS の double を 1 ULP ずらす）。`SetPersona` の応答・保存・`GetPersona`・公開玄関が同じ値になる
+  （テスト `decimals_round_trip_exactly_through_text`）。
 - 読み出し（`get_persona`）は `persona::parse_stored` で **再検証**し、通らなければ `None`（warn ログ）。手での書き換えや将来の
   契約変更で壊れた行が、公開玄関へ素通りしない。
 - `set_persona` は `UPSERT`（1 人 1 行を丸ごと置き換え）、`delete_persona` は `DELETE … RETURN BEFORE` で消したかを返す。
@@ -53,7 +59,7 @@ user_persona  record id = type::record('user_persona', usr_id)
 | `account` | `GetPersona` | 本人 | `storage.get_persona(me)` |
 | `account` | `SetPersona { persona }` | 本人 | `validate_persona` → `storage.set_persona` |
 | `account` | `DeletePersona` | 本人 | `storage.delete_persona` |
-| `frontdoor` | `GetFrontDoor` | 誰でも | `FrontDoorView.persona` に `get_persona(名義の usr_id)`。キーは常に出す |
+| `frontdoor` | `GetFrontDoor` | 誰でも | `FrontDoorView.persona` に `get_persona(名義の usr_id)`（人のときだけ。団体は読まずに `None`）。キーは常に出す |
 
 `account` は既存どおり接続の principal から `usr_id` を引くだけで、payload に相手を指定する手段が無い（他人の分を読み書きできない）。
 `AccountRequest` は `deny_unknown_fields` のまま `persona: Option<Value>` を足した。
@@ -79,7 +85,7 @@ src/components/PersonaPage     Unison 結線・URL 追従・JSON/URL コピー�
 
 | 層 | どこ | 何を |
 |---|---|---|
-| Small | `persona.rs` の unit（18） | 境界値・不正値・未知キー・16 KiB・不動点・再検証 |
+| Small | `persona.rs` の unit（20） | 境界値・不正値・未知キー・禁止文字・16 KiB・不動点・再検証・小数の往復 |
 | Small | `front_door.rs` の unit | 8 通りのトグルで `persona` キーが常に在る |
 | Small | `apps/hub-web/tests/persona.test.ts` | `sanitizePersona`・`?p=` が creo-character と互換 |
 | Medium | `tests/persona.rs` | 実 Unison × 実 DB: 本人だけ・拒否時に保存しない・玄関に載る・削除の冪等・壊れた行は null |

@@ -52,9 +52,12 @@ export function PersonaPage(props: { session: Session }) {
 	const valid = createMemo(() => sanitizePersona(draft()));
 	const json = createMemo(() => JSON.stringify(valid() ?? draft(), null, 2));
 
+	// 再接続のたびに読み直す。保存・クリアや新しい読み込みより前に出した応答は捨てる。
+	let generation = 0;
 	createEffect(
 		() => ({ hub: s.hub(), me: s.me() }),
 		({ hub, me }) => {
+			const mine = ++generation;
 			if (!hub || !me) {
 				setSaved(null);
 				setLoaded(false);
@@ -63,12 +66,15 @@ export function PersonaPage(props: { session: Session }) {
 			hub
 				.call<{ persona: CreoPersona | null }>("account", "GetPersona")
 				.then((r) => {
+					if (mine !== generation) return;
 					const p = r.persona ? sanitizePersona(r.persona) : null;
 					setSaved(p);
 					if (p && !touched) setDraft(p);
 					setLoaded(true);
 				})
-				.catch((e: Error) => setMessage({ tone: "error", text: e.message }));
+				.catch((e: Error) => {
+					if (mine === generation) setMessage({ tone: "error", text: e.message });
+				});
 		},
 	);
 
@@ -86,6 +92,7 @@ export function PersonaPage(props: { session: Session }) {
 		const p = valid();
 		if (!hub || !p || busy()) return;
 		setBusy(true);
+		generation++;
 		try {
 			const r = await hub.call<{ persona: CreoPersona }>(
 				"account",
@@ -98,7 +105,7 @@ export function PersonaPage(props: { session: Session }) {
 			setDraft(r.persona);
 			setMessage({
 				tone: "ok",
-				text: "Hub に保存しました。あなたの玄関に表示されます。",
+				text: "Hub に保存しました。Creo Apps から呼び出せます。",
 			});
 		} catch (e) {
 			setMessage({ tone: "error", text: (e as Error).message });
@@ -111,6 +118,7 @@ export function PersonaPage(props: { session: Session }) {
 		const hub = s.hub();
 		if (!hub || busy()) return;
 		setBusy(true);
+		generation++;
 		try {
 			await hub.call("account", "DeletePersona");
 			setSaved(null);
@@ -155,13 +163,8 @@ export function PersonaPage(props: { session: Session }) {
 		<div class="hub-page hub-persona" data-testid="persona-page">
 			<h1 class="hub-page-title">キャラクター</h1>
 			<p class="hub-muted">
-				@handle に紐づく Creo
-				キャラクター（CreoPersona）です。保存すると、あなたの玄関
-				<Show when={s.me()?.handle}>
-					{" "}
-					<a href={`/@${s.me()?.handle}`}>/@{s.me()?.handle}</a>
-				</Show>{" "}
-				に表示され、Creo Apps から同じキャラクターを呼び出せます。
+				@handle に紐づく Creo キャラクター（CreoPersona）です。保存すると公開玄関のデータに載り（誰でも読めます）、
+				Creo Apps から同じキャラクターを呼び出せます。
 			</p>
 
 			<Show when={message()} keyed>

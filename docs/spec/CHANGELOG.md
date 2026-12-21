@@ -17,6 +17,7 @@ CreoPersona v1 の保存・配信と `/persona` 受け皿（[spec 06](./06-creo-
 
 ### Changed
 
+- workspace の `serde_json` で `float_roundtrip` を有効に（受けた小数を 1 ULP もずらさずに返す。全チャネル・全 API に効く）。
 - `node-tree.kdl` の `account` チャネルを `0.13.0` に、`frontdoor.GetFrontDoor` に `persona`。既存 RPC の形は変わらない（キーが増えるだけ）。
 
 Hub の Web 面を Creo UI へ（[spec 05](./05-hub-web.md)、`mem_1Ci23Fpwx2Mv5W1ZM6PRsH`）。

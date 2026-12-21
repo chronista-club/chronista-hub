@@ -184,8 +184,18 @@ impl<'m, 'e> Obj<'m, 'e> {
     }
 }
 
-fn has_control(s: &str) -> bool {
-    s.chars().any(char::is_control)
+/// 名前に置けない文字。trim **より前**に全体を見る。
+/// - Cc（タブ・改行・NEL を含む）、BOM（U+FEFF）、行・段落区切り（U+2028/2029）:
+///   Rust の `str::trim` と JS の `String.prototype.trim` で扱いが割れる文字をここで落とし、両側の判定を揃える
+/// - bidi の上書き・埋め込み・分離（U+202A..=202E、U+2066..=2069）: 公開される名前の見た目を偽装できる
+///
+/// ZWJ（U+200D）は絵文字の合字に要るので通す。
+pub fn is_forbidden_name_char(c: char) -> bool {
+    c.is_control()
+        || matches!(
+            c,
+            '\u{feff}' | '\u{2028}' | '\u{2029}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'
+        )
 }
 
 fn check_name(v: Option<&Value>, path: &str, errors: &mut Vec<String>) -> Option<String> {
@@ -193,6 +203,12 @@ fn check_name(v: Option<&Value>, path: &str, errors: &mut Vec<String>) -> Option
         errors.push(format!("{path} must be a string"));
         return None;
     };
+    if s.chars().any(is_forbidden_name_char) {
+        errors.push(format!(
+            "{path} must not contain control, BOM, line separator or bidi characters"
+        ));
+        return None;
+    }
     let t = s.trim();
     if t.is_empty() {
         errors.push(format!("{path} must not be blank"));
@@ -201,9 +217,6 @@ fn check_name(v: Option<&Value>, path: &str, errors: &mut Vec<String>) -> Option
         errors.push(format!(
             "{path} must be {MAX_NAME_CHARS} characters or fewer"
         ));
-        None
-    } else if has_control(t) {
-        errors.push(format!("{path} must not contain control characters"));
         None
     } else {
         Some(t.to_string())
@@ -494,6 +507,51 @@ mod tests {
         assert!(errs(&with(&["name"], json!("a\u{0}b")))[0].contains("control"));
         assert!(errs(&with(&["name"], json!(5)))[0].contains("string"));
         assert!(errs(&without(&["name"]))[0].contains("string"));
+    }
+
+    #[test]
+    fn invisible_or_bidi_characters_are_rejected_before_trim() {
+        // Rust と JS で trim の定義が違う文字（BOM・NEL）は、trim より前に拒否して両側を揃える。
+        for bad in [
+            "\u{feff}",
+            "\u{feff}Creo",
+            "abc\u{85}",
+            "a\tb",
+            "\u{202e}evil",
+            "x\u{2066}y",
+            "x\u{2028}y",
+        ] {
+            assert!(
+                errs(&with(&["name"], json!(bad)))[0].contains("must not contain"),
+                "{bad:?}"
+            );
+        }
+        // 合字の ZWJ（絵文字の家族など）は通す。
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
+        assert!(validate_persona(&with(&["name"], json!(family))).is_ok());
+        assert!(errs(&with(&["style", "name"], json!("\u{feff}")))[0].contains("style.name"));
+    }
+
+    #[test]
+    fn decimals_round_trip_exactly_through_text() {
+        // float_roundtrip: JS の Number を JSON で受けて、同じ 64bit 値のまま返す（保存して読み直しても揺れない）。
+        for text in [
+            "0.09640140678138559",
+            "2.3827742663284912e-7",
+            "0.30000000000000004",
+            "0.1",
+        ] {
+            let raw = format!(r#"{{"v": {text}}}"#);
+            let v: Value = serde_json::from_str(&raw).unwrap();
+            let expected: f64 = text.parse().unwrap();
+            assert_eq!(
+                v["v"].as_f64().unwrap().to_bits(),
+                expected.to_bits(),
+                "{text}"
+            );
+            let again: Value = serde_json::from_str(&serde_json::to_string(&v).unwrap()).unwrap();
+            assert_eq!(again, v, "{text}");
+        }
     }
 
     #[test]

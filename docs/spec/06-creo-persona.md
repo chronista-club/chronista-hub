@@ -45,15 +45,28 @@ flowchart LR
 |---|---|
 | `schemaVersion` | 必須、`1` |
 | `typeId` | `^[a-z0-9][a-z0-9-]{0,31}$`。省略時 `"creo-cloud"` |
-| `name` | 文字列、trim 後 1..=64 文字（Unicode scalar value）、制御文字なし。trim して保存 |
+| `name` | 文字列。**trim の前に**禁止文字（Cc・BOM U+FEFF・U+2028/2029・bidi 制御 U+202A..202E / U+2066..2069）を含めば拒否。trim 後 1..=64 文字（Unicode scalar value）。trim して保存。ZWJ は可 |
 | `style` | `CUStyle`: `cloud.{body,face,back}` / `eye.{iris,pupil}` / `mouth.color` / `cheek.color` / `accent?` は `#RRGGBB`。`eye.size` / `eye.pupilSize` / `mouth.size` は `(0, 5]`、`eye.highlightOpacity` / `cheek.opacity` は `[0, 1]`、`mouth.style` は `smile \| cat \| line \| dot`、`scale` は `(0, 50]`、`name?` は `name` と同じ規則 |
 | `temperament` | `{ kimochi, tension, natsuki }`、各 `[0, 1]` |
 | `motion` | 省略可。creo-character の `CreoMotion` の既知グループ・既知フィールドだけ、各値域内 |
 | `seed` | 整数 `0..=4294967295` |
-| 全体 | 受け取った JSON のバイト数が 16384 以下。**未知のキーはどの階層でも拒否**。NaN / Infinity は JSON に載らない |
+| 全体 | 受け取った JSON を読んだ値を compact に直列化して 16384 バイト以下。**未知のキーはどの階層でも拒否**。NaN / Infinity は JSON に載らない。小数は送られた 64bit 値のまま保存・返却する |
 
-値域は `@chronista-club/creo-character` の `validatePersona` と揃える。違いは Hub の方が厳しい点だけ
-（未知キー拒否・`schemaVersion` 必須・制御文字拒否）。不正は全項目を `{ error: "invalid persona: a; b; …" }` で返し、何も保存しない。
+値域（色・大きさ・不透明度・`scale`・`mouth.style`・`temperament`・`seed`・`motion` の表）は `@chronista-club/creo-character` の
+`validatePersona` と同じ。不正は全項目を `{ error: "invalid persona: a; b; …" }` で返し、何も保存しない。
+
+creo-character（0.1.0）との違い。どれも Hub の方が厳しく、Hub が受けたものは creo-character も受ける:
+
+| 項目 | creo-character | Hub |
+|---|---|---|
+| 未知のキー | 無視（`normalizePersona` が落とす） | 拒否 |
+| `schemaVersion` / `typeId` の省略 | 可 | `schemaVersion` は必須、`typeId` は省略可 |
+| `name` が 64 文字超 | `validatePersona` は通し、`normalizePersona` が 64 に切る | 拒否 |
+| `style.name` | 長さ・文字を見ない | `name` と同じ規則 |
+| 名前の禁止文字 | 見ない（JS の `trim` は BOM を落とす） | trim 前に拒否（上表） |
+| 孤立サロゲート | `name.slice(0, 64)` が絵文字を割ると生じうる | JSON として読めず拒否 |
+
+最後の 2 行は creo-character 側で揃えてもらう（`style.name` の 64 文字丸めと、切り詰めを code point 単位に）。
 
 ### URL での持ち帰り
 

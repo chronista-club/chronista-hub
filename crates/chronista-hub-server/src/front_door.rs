@@ -144,8 +144,12 @@ pub async fn get_front_door(
     } else {
         None
     };
-    // persona は本人しか書けない（団体には行が無い）ので、名義の usr_id で引けば足りる。
-    let persona = storage.get_persona(&user.usr_id).await?;
+    // persona は人だけのもの。団体は行の有無に依らず常に null（約束を慣習でなくコードで守る）。
+    let persona = if user.account_type == "user" {
+        storage.get_persona(&user.usr_id).await?
+    } else {
+        None
+    };
     Ok(front_door_json(&FrontDoorView {
         follower_count: storage.follower_count(&user.usr_id).await?,
         persona,

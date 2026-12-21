@@ -24,6 +24,11 @@ describe("persona model (CreoPersona v1)", () => {
 			["blank name", (p) => (p.name = "  ")],
 			["long name", (p) => (p.name = "あ".repeat(65))],
 			["control char", (p) => (p.name = "a\u0000")],
+			["BOM only", (p) => (p.name = "\ufeff")],
+			["NEL", (p) => (p.name = "abc\u0085")],
+			["bidi override", (p) => (p.name = "\u202eevil")],
+			["lone surrogate", (p) => (p.name = `${"a".repeat(63)}\ud83d`)],
+			["style.name BOM", (p) => (p.style.name = "\ufeff")],
 			["type id", (p) => (p.typeId = "Cat")],
 			["hex", (p) => (p.style.cloud.body = "red")],
 			["mouth", (p) => (p.style.mouth.style = "grin")],
@@ -39,6 +44,12 @@ describe("persona model (CreoPersona v1)", () => {
 			mutate(p);
 			expect([label, sanitizePersona(p)]).toEqual([label, null]);
 		}
+	});
+
+	test("keeps ZWJ emoji sequences in names", () => {
+		const p = clone(DEFAULT_PERSONA);
+		p.name = "👨‍👩‍👧";
+		expect(sanitizePersona(p)?.name).toBe("👨‍👩‍👧");
 	});
 
 	test("trims the name and fills an absent typeId with creo-cloud", () => {

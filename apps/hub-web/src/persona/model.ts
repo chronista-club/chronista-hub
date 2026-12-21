@@ -1,7 +1,7 @@
 /**
  * CreoPersona v1（共通契約: creo mem_1CiExojnWA9R9RJ65vCAfL、spec 06）の型と純粋ロジック。
  *
- * - 値域は Hub（`crates/chronista-hub-server/src/persona.rs`）と同じ。Hub が保存の正本なので、ここは
+ * - 値域と名前の文字規則は Hub（`crates/chronista-hub-server/src/persona.rs`）と同じ。Hub が保存の正本なので、ここは
  *   「Hub に送れば通る形か」を先に確かめるための写し。迷ったら null（fail-closed）。
  * - `?p=` は `@chronista-club/creo-character` の `encodePersonaParam` と同じ（UTF-8 JSON の padding 無し base64url）。
  *   将来 `<CreoCharacterEditor syncUrlParam="p" />` に差し替えても、持ち帰った URL がそのまま開ける。
@@ -103,8 +103,14 @@ const MOTION_RULES: Record<string, Record<string, Rule>> = {
 
 const TYPE_ID = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const HEX = /^#[0-9a-fA-F]{6}$/;
+/**
+ * 名前に置けない文字（Hub の `persona::is_forbidden_name_char` と同じ）。trim より前に全体を見る。
+ * Cc・BOM・行/段落区切りは Rust と JS で trim の扱いが割れるので先に落とし、bidi 制御は見た目の偽装を防ぐ。ZWJ は通す。
+ */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を拒むための正規表現
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/;
+const FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\ufeff\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+/** 対になっていないサロゲート。JSON には `\ud83d` と書けても Hub（serde_json）は読めない。 */
+const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 type Obj = Record<string, unknown>;
 const isObj = (x: unknown): x is Obj =>
@@ -116,9 +122,9 @@ const num = (x: unknown, rule: Rule): x is number =>
 const hex = (x: unknown): x is string => typeof x === "string" && HEX.test(x);
 
 function cleanName(x: unknown): string | null {
-	if (typeof x !== "string") return null;
+	if (typeof x !== "string" || FORBIDDEN.test(x) || LONE_SURROGATE.test(x)) return null;
 	const t = x.trim();
-	if (!t || [...t].length > MAX_NAME_CHARS || CONTROL.test(t)) return null;
+	if (!t || [...t].length > MAX_NAME_CHARS) return null;
 	return t;
 }
 
