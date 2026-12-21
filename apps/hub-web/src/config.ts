@@ -1,5 +1,5 @@
 /** サーバーが `<script id="hub-cfg" type="application/json">` に置くページの材料。 */
-export type RoutePage = "top" | "start" | "settings" | "frontdoor" | "notFound" | "message";
+export type RoutePage = "top" | "start" | "settings" | "persona" | "frontdoor" | "notFound" | "message";
 
 export interface AuthConfig {
   issuer: string;

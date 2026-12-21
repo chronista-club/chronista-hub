@@ -5,6 +5,7 @@ import { appRemoteUrl } from "../config";
 import type { Session } from "../session";
 import { LOBBY_THEMES, loadTheme, saveTheme } from "../theme";
 import { FrontDoorPage } from "./FrontDoorPage";
+import { PersonaPage } from "./PersonaPage";
 import { SettingsPage } from "./SettingsPage";
 import { StartPage } from "./StartPage";
 import { TopPage } from "./TopPage";
@@ -141,7 +142,7 @@ function UpEdgeBar(props: { session: Session }) {
 	);
 }
 
-/** Web 面（`/`・`/remote`・`/start`・`/settings`・`/@{handle}`）を `CUEdgeShell` 上の単一アプリで描画する。 */
+/** Web 面（`/`・`/remote`・`/start`・`/settings`・`/persona`・`/@{handle}`）を `CUEdgeShell` 上の単一アプリで描画する。 */
 export function App(props: { session: Session }) {
 	const s = props.session;
 	const route = s.cfg.route;
@@ -172,6 +173,9 @@ export function App(props: { session: Session }) {
 					</Match>
 					<Match when={route.page === "settings"}>
 						<SettingsPage session={s} />
+					</Match>
+					<Match when={route.page === "persona"}>
+						<PersonaPage session={s} />
 					</Match>
 				</Switch>
 			</CUPageShell>

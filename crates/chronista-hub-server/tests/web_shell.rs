@@ -369,3 +369,24 @@ async fn a_web_transport_url_is_offered_and_allowed_by_csp() {
     let csp = assert_strict_csp(&headers);
     assert!(csp.contains("https://hub.chronista.club:4433"), "{csp}");
 }
+
+// spec 06: `/persona` は未ログインでも編集できる受け皿。ログイン設定が無い環境でも 200 で開き、auth は null。
+#[tokio::test]
+async fn persona_page_is_the_same_shell_and_opens_without_login_config() {
+    for (name, settings) in [
+        ("shell_persona_cfg", Some(configured())),
+        ("shell_persona_bare", None),
+    ] {
+        let w = web(name, settings.clone()).await;
+        let (status, headers, body) = w.page("/persona").await;
+        assert_eq!(status, StatusCode::OK, "{name}");
+        let cfg = cfg_of(&body);
+        assert_eq!(cfg["route"]["page"], "persona", "{cfg}");
+        assert_eq!(cfg["auth"].is_null(), settings.is_none(), "{cfg}");
+        assert_strict_csp(&headers);
+        // 実行する script は同一オリジンの app.<hash>.js だけ（材料の JSON island は type=application/json）。
+        assert_eq!(body.matches("<script").count(), 2, "{body}");
+        assert!(body.contains("<script id=\"hub-cfg\" type=\"application/json\">"));
+        assert!(body.contains("<h1>キャラクター</h1>"), "{body}");
+    }
+}

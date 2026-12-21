@@ -8,6 +8,7 @@ pub mod event_log;
 pub mod front_door;
 pub mod mailbox;
 pub mod model;
+pub mod persona;
 pub mod presence;
 pub mod product_token;
 pub mod profile;
