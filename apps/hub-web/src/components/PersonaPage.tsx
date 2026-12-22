@@ -4,6 +4,7 @@ import {
 	type CreoPersona,
 	DEFAULT_PERSONA,
 	decodePersonaParam,
+	fitNameForHub,
 	sanitizePersona,
 	withPersonaParam,
 } from "../persona/model";
@@ -34,7 +35,7 @@ async function copy(text: string): Promise<boolean> {
  * - 未ログインでも編集でき、JSON をコピー・`?p=` 付き URL で持ち帰れる。
  * - ログイン済みなら Unison `account.GetPersona` / `SetPersona` / `DeletePersona` で Hub に保存・クリアする。
  * - 最初に見せるのは `?p=`（持ち帰った下書き）> Hub に保存済み > 既定。
- * 編集 UI そのものは `PersonaEditorSlot`（差し替え境界）にだけある。
+ * 編集 UI そのものは `PersonaEditorSlot`（差し替え境界、中身は `<CreoCharacterEditor />`）にだけある。
  */
 export function PersonaPage(props: { session: Session }) {
 	const s = props.session;
@@ -49,7 +50,9 @@ export function PersonaPage(props: { session: Session }) {
 	// 下書きが Hub の値で上書きされないように、触った（または URL から来た）かを覚えておく。
 	let touched = urlDraft !== null;
 
-	const valid = createMemo(() => sanitizePersona(draft()));
+	// 保存・URL・JSON に出すのは名前を揃えた値（code point 64・style.name = name）。エディタを通っていない
+	// 下書き（?p= や Hub の値）も同じ形にする（spec 06）。
+	const valid = createMemo(() => sanitizePersona(fitNameForHub(draft())));
 	const json = createMemo(() => JSON.stringify(valid() ?? draft(), null, 2));
 
 	// 再接続のたびに読み直す。保存・クリアや新しい読み込みより前に出した応答は捨てる。
@@ -82,7 +85,7 @@ export function PersonaPage(props: { session: Session }) {
 		touched = true;
 		setDraft(next);
 		setMessage(null);
-		const ok = sanitizePersona(next);
+		const ok = sanitizePersona(fitNameForHub(next));
 		// 持ち帰り用に URL を追従させる（履歴は積まない）。通らない下書きは URL に載せない。
 		if (ok) history.replaceState(null, "", withPersonaParam(location.href, ok));
 	}
@@ -185,7 +188,7 @@ export function PersonaPage(props: { session: Session }) {
 				<PersonaEditorSlot value={draft()} onChange={onChange} />
 				<Show when={!valid()}>
 					<p class="hub-error" role="alert" data-testid="persona-invalid">
-						この内容は保存できません（なまえは 1〜64 文字など）。
+						この内容は保存できません（なまえは見える文字を含む 1〜64 文字。ゼロ幅文字だけの名前は使えません）。
 					</p>
 				</Show>
 			</section>

@@ -4,6 +4,26 @@
 
 ## [Unreleased]
 
+`@chronista-club/creo-character` の統合と見えない名前の禁止（Slice H2、[spec 06](./06-creo-persona.md)、`mem_1ChqJ1Jg7SrShK94jh4Tf3`）。
+
+### Added
+
+- `apps/hub-web` に `@chronista-club/creo-character@^0.1.0`。`/persona` の編集 UI を `<CreoCharacterEditor />`（4 種カタログ・気質・表情）に、
+  `/@{handle}` に `persona` があれば `<CreoCharacterStage interactive />`（WebGL 不可は SVG、reduced-motion 対応）。
+  creo-character の CSS は app CSS に同梱（CSP `style-src 'self'` のまま）。
+
+### Changed
+
+- **名前の規則**: ゼロ幅・不可視の書式文字（U+200B..=U+200F・U+2060..=U+2064・U+00AD・U+034F・U+061C・U+180E・異体字セレクタ・U+2800 点字の空白等）と
+  空白だけでできた `name` / `style.name` を拒否（`must contain a visible character`）。混ざるだけ（ZWJ 合字の絵文字など）は従来どおり可。
+  正本の集合は `crates/chronista-hub-server/tests/fixtures/invisible-name-chars.json`。既に保存済みの見えない名前は読み出しの再検証に落ち、
+  公開玄関でも本人の `account.GetPersona` でも `null`（未設定扱い）になる。
+- hub-web は保存前に名前を code point で 64 に切り直し、`style.name` を `name` に揃える（creo-character 0.1.0 の丸めの穴埋め）。
+
+### Removed
+
+- `apps/hub-web/src/persona/PersonaPreview.tsx`（暫定 SVG プレビュー）。
+
 CreoPersona v1 の保存・配信と `/persona` 受け皿（[spec 06](./06-creo-persona.md)、`mem_1ChqJ1Jg7SrShK94jh4Tf3`、契約 `mem_1CiExojnWA9R9RJ65vCAfL`）。
 
 ### Added

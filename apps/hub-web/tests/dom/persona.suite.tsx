@@ -25,6 +25,13 @@ function mount(session: Parameters<typeof App>[0]["session"]) {
 	return render(() => <App session={session} />, root);
 }
 
+/** `<CreoCharacterEditor />`（creo-character v0.1.0）の名前欄。testid が無いので構造で引く。 */
+const NAME = '[data-testid="persona-editor"] .cu-char-editor-controls input[type="text"]';
+const buttonByText = (label: string) =>
+	[...document.querySelectorAll<HTMLButtonElement>('[data-testid="persona-editor"] button')].find(
+		(b) => b.textContent?.trim() === label,
+	);
+
 const urlPersona = () => {
 	const raw = new URLSearchParams(location.search).get("p");
 	return raw ? decodePersonaParam(raw) : null;
@@ -43,9 +50,12 @@ async function guestEditsAndTakesItHome() {
 	const dispose = mount(h.session);
 	await tick();
 	assert($('[data-testid="persona-page"]'), "persona page mounted");
-	assert($('[data-testid="persona-preview"]'), "SVG preview");
 	assert(
-		$<HTMLInputElement>('[data-testid="persona-name"]')!.value === "Creo",
+		$('[data-testid="persona-editor"] .cu-char-stage'),
+		"creo-character stage preview",
+	);
+	assert(
+		$<HTMLInputElement>(NAME)!.value === "Creo",
 		"default name",
 	);
 	assert(!$('[data-testid="persona-save"]'), "guests cannot save to the Hub");
@@ -55,7 +65,7 @@ async function guestEditsAndTakesItHome() {
 		"guests do not ask the Hub for a persona",
 	);
 
-	await type('[data-testid="persona-name"]', "くも");
+	await type(NAME, "くも");
 	const p = urlPersona();
 	assert(p?.name === "くも", `URL follows the draft: ${location.search}`);
 	assert(
@@ -66,8 +76,9 @@ async function guestEditsAndTakesItHome() {
 	);
 
 	// 通らない下書きは URL に載せず、保存もコピー URL も出さない。
-	await type('[data-testid="persona-name"]', "   ");
-	assert($('[data-testid="persona-invalid"]'), "blank name is flagged");
+	// 空欄はエディタが既定名に戻すので、通らない下書きの代表は「ゼロ幅文字だけの名前」（mako 裁定 2026-12-22）。
+	await type(NAME, "\u200b");
+	assert($('[data-testid="persona-invalid"]'), "invisible-only name is flagged");
 	assert(
 		urlPersona()?.name === "くも",
 		"invalid draft is not written to the URL",
@@ -76,7 +87,7 @@ async function guestEditsAndTakesItHome() {
 		$<HTMLButtonElement>('[data-testid="persona-copy-url"]')!.disabled,
 		"copy URL disabled while invalid",
 	);
-	await type('[data-testid="persona-name"]', "くも");
+	await type(NAME, "くも");
 
 	// ログインは今の下書き（?p=）ごと戻ってくる。
 	await click('[data-testid="persona-login"]');
@@ -113,7 +124,7 @@ async function aDraftInTheUrlWinsOverTheSavedOne() {
 	await tick();
 	assert(h.hub.count("GetPersona") === 1, "loads the saved persona");
 	assert(
-		$<HTMLInputElement>('[data-testid="persona-name"]')!.value === "持ち帰り",
+		$<HTMLInputElement>(NAME)!.value === "持ち帰り",
 		"URL draft is not overwritten by the Hub",
 	);
 	assert($('[data-testid="persona-clear"]'), "saved persona can be cleared");
@@ -129,7 +140,7 @@ async function aDraftInTheUrlWinsOverTheSavedOne() {
 	const d2 = mount(h2.session);
 	await tick();
 	assert(
-		$<HTMLInputElement>('[data-testid="persona-name"]')!.value === "Mochi",
+		$<HTMLInputElement>(NAME)!.value === "Mochi",
 		"saved persona shown",
 	);
 	d2();
@@ -163,7 +174,7 @@ async function membersSaveAndClear() {
 	assert($('[data-testid="persona-unsaved"]'), "nothing saved yet");
 	assert(!$('[data-testid="persona-clear"]'), "nothing to clear");
 
-	await type('[data-testid="persona-name"]', "ぽこ");
+	await type(NAME, "ぽこ");
 	await click('[data-testid="persona-save"]');
 	await tick();
 	const sent = h.hub.last("SetPersona")?.payload.persona as CreoPersona;
@@ -183,7 +194,7 @@ async function membersSaveAndClear() {
 	assert(h.hub.count("DeletePersona") === 1, "DeletePersona called");
 	assert(!$('[data-testid="persona-clear"]'), "clear button gone");
 	assert(
-		$<HTMLInputElement>('[data-testid="persona-name"]')!.value === "ぽこ",
+		$<HTMLInputElement>(NAME)!.value === "ぽこ",
 		"the draft stays on screen after clearing",
 	);
 	dispose();
@@ -242,7 +253,7 @@ async function settingsLeadsToPersona() {
 	dispose();
 }
 
-async function previewAvoidsInlineStyle() {
+async function editorIsCspSafeAndFollowsTheDraft() {
 	history.replaceState(null, "", "/persona");
 	const h = await harness(at("persona"), {});
 	const dispose = mount(h.session);
@@ -251,16 +262,116 @@ async function previewAvoidsInlineStyle() {
 		!document.querySelector("#root [style]"),
 		"no inline style attributes (CSP style-src 'self')",
 	);
-	const mouth = $<HTMLSelectElement>('[data-testid="persona-mouth-style"]')!;
-	mouth.value = "cat";
-	mouth.dispatchEvent(new Event("change", { bubbles: true }));
+	assert(
+		$('[data-testid="persona-editor"] .cu-char-stage')?.getAttribute(
+			"data-renderer",
+		) === "svg",
+		"falls back to SVG without WebGL",
+	);
+	const cat = buttonByText("ねこ口");
+	assert(cat, "mouth chip");
+	cat!.click();
 	await tick();
 	assert(
-		$('[data-testid="persona-mouth"]')?.getAttribute("data-mouth") === "cat",
-		"preview follows mouth style",
+		buttonByText("ねこ口")?.getAttribute("aria-pressed") === "true",
+		"editor follows mouth style",
 	);
 	assert(urlPersona()?.style.mouth.style === "cat", "URL follows mouth style");
+	assert(
+		!document.querySelector("#root [style]"),
+		"still no inline style after editing",
+	);
 	dispose();
+}
+
+async function namesAreFittedForTheHub() {
+	history.replaceState(null, "", "/persona");
+	let stored: unknown = null;
+	const h = await harness(
+		at("persona"),
+		{
+			GetMe: () => ME,
+			GetPersona: () => ({ persona: stored }),
+			SetPersona: (p) => {
+				stored = p.persona;
+				return { persona: stored };
+			},
+		},
+		{ token },
+	);
+	const dispose = mount(h.session);
+	await tick();
+
+	// v0.1.0 は UTF-16 で 64 に切るので、63 文字＋絵文字 2 つだと上位サロゲートだけが残る。境界で code point に切り直す。
+	await type(NAME, `${"a".repeat(63)}🌥🌥`);
+	const fitted = urlPersona();
+	assert(
+		fitted?.name === `${"a".repeat(63)}🌥` || fitted?.name === "a".repeat(63),
+		`name fitted to 64 code points: ${JSON.stringify(fitted?.name)}`,
+	);
+	assert(fitted?.style.name === fitted?.name, "style.name follows name");
+	assert(!$('[data-testid="persona-invalid"]'), "fitted name is valid");
+
+	await type(NAME, "ぽこ");
+	await click('[data-testid="persona-save"]');
+	await tick();
+	const sent = h.hub.last("SetPersona")?.payload.persona as CreoPersona;
+	assert(
+		sent?.name === "ぽこ" && sent.style.name === "ぽこ",
+		`style.name is synced before saving: ${JSON.stringify(sent?.style.name)}`,
+	);
+
+	dispose();
+
+	// 一度も編集していない ?p= の下書き（creo-character を syncUrlParam で直接使うと style.name ≠ name の URL ができる）も、保存前に揃える。
+	const foreign = {
+		...structuredClone(DEFAULT_PERSONA),
+		name: "Mochi",
+		style: { ...structuredClone(DEFAULT_PERSONA.style), name: "Creo" },
+	};
+	history.replaceState(null, "", `/persona?p=${encodePersonaParam(foreign)}`);
+	const h3 = await harness(
+		at("persona"),
+		{
+			GetMe: () => ME,
+			GetPersona: () => ({ persona: null }),
+			SetPersona: (p) => ({ persona: p.persona }),
+		},
+		{ token },
+	);
+	const d3 = mount(h3.session);
+	await tick();
+	await click('[data-testid="persona-save"]');
+	await tick();
+	const sent3 = h3.hub.last("SetPersona")?.payload.persona as CreoPersona;
+	assert(
+		sent3?.name === "Mochi" && sent3.style.name === "Mochi",
+		`unedited ?p= draft is fitted before saving: ${JSON.stringify(sent3?.style.name)}`,
+	);
+	d3();
+	history.replaceState(null, "", "/persona");
+	const h4 = await harness(
+		at("persona"),
+		{
+			GetMe: () => ME,
+			GetPersona: () => ({ persona: stored }),
+			SetPersona: (p) => ({ persona: p.persona }),
+		},
+		{ token },
+	);
+	const d4 = mount(h4.session);
+	await tick();
+
+	// mako 裁定: ゼロ幅文字だけの名前は保存できない。
+	await type(NAME, "ぽこ");
+	await type(NAME, "\u200b\u2060");
+	assert($('[data-testid="persona-invalid"]'), "invisible-only name is flagged");
+	assert(
+		$<HTMLButtonElement>('[data-testid="persona-save"]')!.disabled,
+		"save disabled for invisible-only name",
+	);
+	assert(urlPersona()?.name === "ぽこ", "invisible-only name is not written to the URL");
+	d4();
 }
 
 export async function runSuite() {
@@ -268,5 +379,6 @@ export async function runSuite() {
 	await aDraftInTheUrlWinsOverTheSavedOne();
 	await membersSaveAndClear();
 	await settingsLeadsToPersona();
-	await previewAvoidsInlineStyle();
+	await editorIsCspSafeAndFollowsTheDraft();
+	await namesAreFittedForTheHub();
 }

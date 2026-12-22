@@ -1,5 +1,6 @@
 import { render } from "@solidjs/web";
 import { App } from "../../src/components/App";
+import { DEFAULT_PERSONA } from "../../src/persona/model";
 import {
 	$,
 	$$,
@@ -431,6 +432,41 @@ async function aPendingActionWaitsWhileTheProfileCannotBeRead() {
 	dispose();
 }
 
+async function thePersonaStandsAtTheFrontDoorOnlyWhenSet() {
+	history.replaceState(null, "", "/@mito");
+	const persona = { ...structuredClone(DEFAULT_PERSONA), name: "ぽこ", typeId: "creo-cat" };
+	const h = await harness(CFG, {
+		GetFrontDoor: () => door({ accountType: "user", persona }),
+	});
+	let dispose = mount(h.session);
+	await tick(4);
+	const stage = $('[data-testid="door-persona"] .cu-char-stage');
+	assert(stage, "persona stage is drawn");
+	assert(stage!.getAttribute("data-renderer") === "svg", "SVG fallback without WebGL");
+	assert(
+		$('[data-testid="door-persona"] [role="img"]')?.getAttribute("aria-label")?.includes("ぽこ") ||
+			$('[data-testid="door-persona"] title')?.textContent?.includes("ぽこ"),
+		"stage is labelled with the persona name",
+	);
+	assert(!document.querySelector("#root [style]"), "no inline style (CSP style-src 'self')");
+	dispose();
+
+	for (const [label, p] of [
+		["null", null],
+		["absent", undefined],
+		["broken", { ...structuredClone(DEFAULT_PERSONA), name: "\u200b" }],
+	] as const) {
+		const h2 = await harness(CFG, {
+			GetFrontDoor: () => door({ persona: p as never }),
+		});
+		dispose = mount(h2.session);
+		await tick(4);
+		assert($('[data-testid="door-name"]'), `${label}: front door still drawn`);
+		assert(!$('[data-testid="door-persona"]'), `${label}: no persona frame`);
+		dispose();
+	}
+}
+
 export async function runSuite() {
 	await guestSeesTheFrontDoorAndTheCenterStream();
 	await sectionsThatAreOffAreNotDrawn();
@@ -439,4 +475,5 @@ export async function runSuite() {
 	await ownersArrangeTheirFrontDoorInline();
 	await aPendingJoinIsCompletedAfterLogin();
 	await aPendingActionWaitsWhileTheProfileCannotBeRead();
+	await thePersonaStandsAtTheFrontDoorOnlyWhenSet();
 }
