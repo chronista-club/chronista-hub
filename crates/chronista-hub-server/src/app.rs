@@ -139,6 +139,7 @@ pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Rou
         .route("/health/deep", get(health_deep))
         .route("/start", get(crate::start::start))
         .route("/settings", get(crate::settings::settings))
+        .route("/persona", get(crate::settings::persona))
         .route("/v1/tree/{handle}", get(tree_by_handle))
         .route("/v1/tree/{handle}/{*path}", get(tree_by_path))
         .route("/v1/resources/{id}", get(resource_by_id))

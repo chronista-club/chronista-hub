@@ -1,6 +1,6 @@
 {
   "name": "@chronista-club/hub-web",
-  "version": "0.15.1",
+  "version": "0.16.0",
   "description": "hub.chronista.club Web surface (/, /start, /settings, /@handle) — SolidJS 2 + Creo UI over Unison",
   "type": "module",
   "private": true,
@@ -11,6 +11,7 @@
     "watch": "bun scripts/build.mjs --watch"
   },
   "dependencies": {
+    "@chronista-club/creo-character": "^0.1.0",
     "@chronista-club/creo-ui": "^0.32.0",
     "@chronista-club/unison-client": "file:./vendor/unison-client",
     "@solidjs/web": "^2.0.4",

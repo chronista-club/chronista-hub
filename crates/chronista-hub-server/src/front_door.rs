@@ -56,6 +56,8 @@ pub struct FrontDoorView {
     pub presence: Option<Vec<Value>>,
     pub activity: Option<Value>,
     pub public_rooms: Option<Value>,
+    /// CreoPersona v1。未設定（と団体）は `None` → `null`。トグルに関係なく常にキーを出す（spec 06）。
+    pub persona: Option<Value>,
 }
 
 /// Lean `render`: 出力に含まれるセクション ⇔ トグル ON。
@@ -66,6 +68,7 @@ pub fn front_door_json(v: &FrontDoorView) -> Value {
     out["toggles"] = toggles_json(&v.settings);
     out["followerCount"] = json!(v.follower_count);
     out["isFollowing"] = json!(v.is_following);
+    out["persona"] = json!(v.persona);
     let sections: [(&str, bool, &Option<Value>); 2] = [
         ("activity", v.settings.show_activity, &v.activity),
         ("publicRooms", v.settings.show_public_rooms, &v.public_rooms),
@@ -141,8 +144,15 @@ pub async fn get_front_door(
     } else {
         None
     };
+    // persona は人だけのもの。団体は行の有無に依らず常に null（約束を慣習でなくコードで守る）。
+    let persona = if user.account_type == "user" {
+        storage.get_persona(&user.usr_id).await?
+    } else {
+        None
+    };
     Ok(front_door_json(&FrontDoorView {
         follower_count: storage.follower_count(&user.usr_id).await?,
+        persona,
         user,
         settings,
         is_following,
@@ -449,7 +459,25 @@ mod tests {
             presence: Some(vec![json!({"owner":"usr_a"})]),
             activity: Some(json!({"items":[]})),
             public_rooms: Some(json!([])),
+            persona: None,
         }
+    }
+
+    #[test]
+    fn persona_key_is_always_present_and_null_when_unset() {
+        for bits in 0..8u8 {
+            let s = FrontSettings {
+                show_presence: bits & 1 != 0,
+                show_activity: bits & 2 != 0,
+                show_public_rooms: bits & 4 != 0,
+                ..Default::default()
+            };
+            let out = front_door_json(&view(s));
+            assert_eq!(out.get("persona"), Some(&Value::Null), "{bits}");
+        }
+        let mut v = view(FrontSettings::default());
+        v.persona = Some(json!({"schemaVersion":1,"name":"Creo"}));
+        assert_eq!(front_door_json(&v)["persona"]["name"], "Creo");
     }
 
     #[test]

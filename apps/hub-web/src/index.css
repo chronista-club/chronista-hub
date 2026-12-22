@@ -575,3 +575,27 @@ code {
     transition: none;
   }
 }
+
+/* ---- /persona（編集 UI は @chronista-club/creo-character の styles.css。ここは Hub 側の枠だけ） ---- */
+.hub-persona-editor {
+  min-width: 0;
+}
+/* ---- /@{handle}（公開玄関のキャラクター。null なら出さない） ---- */
+.hub-frontdoor-persona {
+  display: flex;
+  justify-content: center;
+}
+.hub-frontdoor-persona .cu-char-stage {
+  max-width: 20rem;
+}
+.hub-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  align-items: center;
+}
+.hub-persona-json textarea {
+  width: 100%;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-size: 0.8em;
+}

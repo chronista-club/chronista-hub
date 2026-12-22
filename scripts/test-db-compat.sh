@@ -38,7 +38,7 @@ for version in 3.3.4 4.0.0; do
   CHRONISTA_HUB_SURREAL_TEST_USERNAME=root CHRONISTA_HUB_SURREAL_TEST_PASSWORD=root \
     cargo test --locked -p chronista-hub-server \
     --test db_connect --test db_resilience --test apps --test integration --test orgs \
-    --test relay --test settings --test start --test users --test rooms --test room_mailbox --test presence --test unison_lobby --test front_door --test account_web --test web_shell --test unison_ws -- --test-threads=1
+    --test relay --test settings --test start --test users --test rooms --test room_mailbox --test presence --test unison_lobby --test front_door --test account_web --test persona --test web_shell --test unison_ws -- --test-threads=1
   cleanup
   CONTAINER=""
 done

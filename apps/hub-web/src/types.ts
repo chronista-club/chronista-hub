@@ -1,4 +1,6 @@
-/** Hub protocol 0.12.0 の reply の形（必要な項目だけ）。 */
+import type { CreoPersona } from "./persona/model";
+
+/** Hub protocol 0.13.0 の reply の形（必要な項目だけ）。 */
 export interface PinnedLink {
   label: string;
   url: string;
@@ -55,6 +57,8 @@ export interface FrontDoor {
   presence?: PresenceCard[];
   activity?: { items: ActivityItem[]; nextCursor: string | null };
   publicRooms?: Room[];
+  /** 0.13.0: 持ち主の CreoPersona v1。未設定・団体は null。 */
+  persona?: CreoPersona | null;
 }
 
 export interface Me {

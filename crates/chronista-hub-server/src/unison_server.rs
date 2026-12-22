@@ -127,8 +127,17 @@ async fn sync_relay_registry(
                 registered.push(w.to_string());
             }
         }
-        ("Unregister", Some(w)) => {
-            registry.write().await.remove(w);
+        ("Unregister", Some(w))
+            if reply
+                .get("removed")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0) =>
+        {
+            // cleanup と同様、再登録された別接続を巻き込まない。
+            let mut reg = registry.write().await;
+            if reg.get(w).is_some_and(|cur| Arc::ptr_eq(cur, ctx)) {
+                reg.remove(w);
+            }
             registered.retain(|x| x != w);
         }
         _ => {}
@@ -1004,6 +1013,48 @@ mod tests {
         assert!(registered.is_empty());
     }
 
+    // Memory: mem_1CiCg1EcR5vtjwQHBEmwH4
+    #[tokio::test]
+    async fn relay_unregister_requires_positive_removed() {
+        for reply in [
+            json!({"node_id": "nd_a"}),
+            json!({"node_id": "nd_a", "removed": 0}),
+        ] {
+            let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+            let ctx = Arc::new(ConnectionContext::new());
+            let mut registered = vec!["nd_a".to_string()];
+            registry
+                .write()
+                .await
+                .insert("nd_a".into(), Arc::clone(&ctx));
+            sync_relay_registry(&registry, &ctx, "Unregister", &reply, &mut registered).await;
+            assert!(registry.read().await.contains_key("nd_a"), "{reply}");
+            assert_eq!(registered, vec!["nd_a"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_unregister_preserves_replacement_connection() {
+        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+        let old = Arc::new(ConnectionContext::new());
+        let new = Arc::new(ConnectionContext::new());
+        let mut registered = vec!["nd_a".to_string()];
+        registry
+            .write()
+            .await
+            .insert("nd_a".into(), Arc::clone(&new));
+        let reply = json!({"node_id": "nd_a", "removed": 1});
+        sync_relay_registry(&registry, &old, "Unregister", &reply, &mut registered).await;
+        assert!(
+            registry
+                .read()
+                .await
+                .get("nd_a")
+                .is_some_and(|c| Arc::ptr_eq(c, &new))
+        );
+        assert!(registered.is_empty());
+    }
+
     #[tokio::test]
     async fn cleanup_relay_registry_only_removes_matching_connection() {
         let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
@@ -1506,6 +1557,8 @@ struct AccountRequest {
     #[serde(default, deserialize_with = "present")]
     display_name: Option<Option<String>>,
     handle: Option<String>,
+    // SetPersona だけが使う。中身は persona::validate_persona が fail-closed で検証する。
+    persona: Option<Value>,
 }
 
 fn present<'de, D>(d: D) -> std::result::Result<Option<Option<String>>, D::Error>
@@ -1581,6 +1634,20 @@ async fn handle_account(
         },
         "ListPublishers" => Ok(json!({
             "publishers": account::publishers_json(storage, &me, true).await?,
+        })),
+        // CreoPersona v1（protocol 0.13.0、spec 06）。認証した本人の分だけを読み書きする。
+        "GetPersona" => Ok(json!({ "persona": storage.get_persona(&me.usr_id).await? })),
+        "SetPersona" => {
+            let raw = req
+                .persona
+                .ok_or_else(|| anyhow::anyhow!("field 'persona' required"))?;
+            let persona = crate::persona::validate_persona(&raw)?;
+            storage.set_persona(&me.usr_id, &persona).await?;
+            Ok(json!({ "persona": persona }))
+        }
+        "DeletePersona" => Ok(json!({
+            "removed": storage.delete_persona(&me.usr_id).await?,
+            "persona": Value::Null,
         })),
         other => anyhow::bail!("unknown method '{other}' on channel 'account'"),
     }

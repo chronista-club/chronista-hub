@@ -4,6 +4,42 @@
 
 ## [Unreleased]
 
+`@chronista-club/creo-character` の統合と見えない名前の禁止（Slice H2、[spec 06](./06-creo-persona.md)、`mem_1ChqJ1Jg7SrShK94jh4Tf3`）。
+
+### Added
+
+- `apps/hub-web` に `@chronista-club/creo-character@^0.1.0`。`/persona` の編集 UI を `<CreoCharacterEditor />`（4 種カタログ・気質・表情）に、
+  `/@{handle}` に `persona` があれば `<CreoCharacterStage interactive />`（WebGL 不可は SVG、reduced-motion 対応）。
+  creo-character の CSS は app CSS に同梱（CSP `style-src 'self'` のまま）。
+
+### Changed
+
+- **名前の規則**: ゼロ幅・不可視の書式文字（U+200B..=U+200F・U+2060..=U+2064・U+00AD・U+034F・U+061C・U+180E・異体字セレクタ・U+2800 点字の空白等）と
+  空白だけでできた `name` / `style.name` を拒否（`must contain a visible character`）。混ざるだけ（ZWJ 合字の絵文字など）は従来どおり可。
+  正本の集合は `crates/chronista-hub-server/tests/fixtures/invisible-name-chars.json`。既に保存済みの見えない名前は読み出しの再検証に落ち、
+  公開玄関でも本人の `account.GetPersona` でも `null`（未設定扱い）になる。
+- hub-web は保存前に名前を code point で 64 に切り直し、`style.name` を `name` に揃える（creo-character 0.1.0 の丸めの穴埋め）。
+
+### Removed
+
+- `apps/hub-web/src/persona/PersonaPreview.tsx`（暫定 SVG プレビュー）。
+
+CreoPersona v1 の保存・配信と `/persona` 受け皿（[spec 06](./06-creo-persona.md)、`mem_1ChqJ1Jg7SrShK94jh4Tf3`、契約 `mem_1CiExojnWA9R9RJ65vCAfL`）。
+
+### Added
+
+- Unison protocol `0.13.0`: `account.GetPersona` / `SetPersona` / `DeletePersona`（認証した本人だけ）。`SetPersona` は
+  fail-closed（未知キー・範囲外・16 KiB 超を拒否、`{ error: "invalid persona: …" }`）で、正規化した値を返す。
+- `frontdoor.GetFrontDoor` の応答に `persona`（常に在る。未設定・団体は `null`）。トグルとは独立。
+- migration `018_user_persona.surql`: `user_persona`（record id = usr_id、正規化済み JSON 文字列、16384 文字まで）。
+- `GET /persona`（Web シェル、`HUB_CLIENT_ID` 未設定でも 200）と `apps/hub-web` の `/persona` 画面、`/settings` からの導線。
+  `?p=` は `@chronista-club/creo-character` の `encodePersonaParam` と互換。
+
+### Changed
+
+- workspace の `serde_json` で `float_roundtrip` を有効に（受けた小数を 1 ULP もずらさずに返す。全チャネル・全 API に効く）。
+- `node-tree.kdl` の `account` チャネルを `0.13.0` に、`frontdoor.GetFrontDoor` に `persona`。既存 RPC の形は変わらない（キーが増えるだけ）。
+
 Hub の Web 面を Creo UI へ（[spec 05](./05-hub-web.md)、`mem_1Ci23Fpwx2Mv5W1ZM6PRsH`）。
 
 ### Added

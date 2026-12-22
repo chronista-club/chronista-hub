@@ -6,8 +6,11 @@ import {
 	onCleanup,
 	Show,
 } from "solid-js";
+import type { CreoPersona as CharacterPersona } from "@chronista-club/creo-character";
+import { CreoCharacterStage } from "@chronista-club/creo-character/solid";
 import { formatDay, formatWhen } from "../format";
 import type { HubApi } from "../hub";
+import { sanitizePersona } from "../persona/model";
 import { roomSlugFromHash } from "../route";
 import type { Session } from "../session";
 import type {
@@ -416,6 +419,22 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 								</Show>
 							</div>
 						</header>
+
+						{/* 持ち主の CreoPersona（spec 06）。null・壊れた値なら枠ごと出さない。WebGL 不可・reduced-motion は Stage が面倒を見る。 */}
+						<Show when={d.persona ? sanitizePersona(d.persona) : null} keyed>
+							{(p) => (
+								<section
+									class="hub-section hub-frontdoor-persona"
+									data-testid="door-persona"
+								>
+									<CreoCharacterStage
+										persona={p as CharacterPersona}
+										interactive
+										ariaLabel={`@${d.handle} のキャラクター ${p.name}`}
+									/>
+								</section>
+							)}
+						</Show>
 
 						<Show when={editing() && canEdit()}>
 							<DoorEditor
