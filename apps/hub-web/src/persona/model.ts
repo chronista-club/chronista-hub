@@ -115,7 +115,7 @@ const FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\ufeff\u2028\u2029\u202a-\u202e\u2
  * これと空白だけでできた名前は拒否する（mako 裁定 2026-12-22）。ZWJ も単独では見えないのでここに入る。
  */
 const INVISIBLE_OR_SPACE =
-	/^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2060-\u2064\u206a-\u206f\u3164\ufe00-\ufe0f\uffa0\ufff9-\ufffb\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]*$/u;
+	/^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2060-\u2064\u206a-\u206f\u2800\u3164\ufe00-\ufe0f\uffa0\ufff9-\ufffb\u{13430}-\u{1343f}\u{1bca0}-\u{1bca3}\u{1d173}-\u{1d17a}\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]*$/u;
 /** 対になっていないサロゲート。JSON には `\ud83d` と書けても Hub（serde_json）は読めない。 */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 

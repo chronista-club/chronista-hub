@@ -14,7 +14,7 @@
 
 ### Changed
 
-- **名前の規則**: ゼロ幅・不可視の書式文字（U+200B..=U+200F・U+2060..=U+2064・U+00AD・U+034F・U+061C・U+180E・異体字セレクタ等）と
+- **名前の規則**: ゼロ幅・不可視の書式文字（U+200B..=U+200F・U+2060..=U+2064・U+00AD・U+034F・U+061C・U+180E・異体字セレクタ・U+2800 点字の空白等）と
   空白だけでできた `name` / `style.name` を拒否（`must contain a visible character`）。混ざるだけ（ZWJ 合字の絵文字など）は従来どおり可。
   正本の集合は `crates/chronista-hub-server/tests/fixtures/invisible-name-chars.json`。既に保存済みの見えない名前は読み出しの再検証に落ち、
   公開玄関でも本人の `account.GetPersona` でも `null`（未設定扱い）になる。

@@ -65,6 +65,7 @@ describe("persona model (CreoPersona v1)", () => {
 			"\u3164",
 			"\ufe0f",
 			"\ufff9\ufffb",
+			"\u2800",
 			"\u{13430}",
 			"\u{1bca0}\u{1bca3}",
 			"\u{1d173}\u{1d17a}",

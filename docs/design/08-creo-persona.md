@@ -26,7 +26,7 @@ DB にもネットワークにも触れない純粋関数 `validate_persona(&Val
 3. 値域は creo-character の `validatePersona` / `MOTION_FIELD_RULES` と同じ表を Rust に写す（`MOTION_RULES`）。
    名前は trim の**前に**禁止文字（`is_forbidden_name_char`: Cc・BOM・U+2028/2029・bidi 制御）を拒む。Rust の `str::trim` と
    JS の `trim` は BOM・NEL の扱いが違うので、そこで割れる文字を先に落として Hub と hub-web の判定を一致させる。
-   trim 後は「空白か `is_invisible_name_char`（ゼロ幅・不可視の書式文字）だけ」なら拒む（mako 裁定 2026-12-22）。
+   trim 後は「空白か `is_invisible_name_char`（ゼロ幅・不可視の書式文字と、空白に見える U+2800）だけ」なら拒む（mako 裁定 2026-12-22）。
    空白は Rust の `char::is_whitespace` と JS の `\s` で数え、両者の差（NEL・BOM）は前段の禁止文字で既に落ちている。
 4. 問題は全部集めて返す（`PersonaError.errors`、`Display` は `invalid persona: a; b`）。
 5. 通ったら **既知キーだけで組み直した値** を返す（`name` は trim、`typeId` 省略は `creo-cloud`）。この値は不動点:

@@ -198,7 +198,7 @@ pub fn is_forbidden_name_char(c: char) -> bool {
         )
 }
 
-/// ゼロ幅・不可視の書式文字（mako 裁定 2026-12-22）。名前に混ざるのは構わない（ZWJ 合字・異体字セレクタ付き絵文字）が、
+/// ゼロ幅・不可視の書式文字と、空白に見える U+2800 BRAILLE PATTERN BLANK（mako 裁定 2026-12-22）。名前に混ざるのは構わない（ZWJ 合字・異体字セレクタ付き絵文字）が、
 /// これと空白だけでできた名前は「見えない名前」として拒否する。正本は `tests/fixtures/invisible-name-chars.json`
 /// （Web の `persona/model.ts` の `INVISIBLE_OR_SPACE` とも、テストで全コードポイントを突き合わせる）。
 pub fn is_invisible_name_char(c: char) -> bool {
@@ -215,6 +215,7 @@ pub fn is_invisible_name_char(c: char) -> bool {
             | '\u{200b}'..='\u{200f}'
             | '\u{2060}'..='\u{2064}'
             | '\u{206a}'..='\u{206f}'
+            | '\u{2800}'
             | '\u{3164}'
             | '\u{fe00}'..='\u{fe0f}'
             | '\u{ffa0}'
@@ -583,6 +584,7 @@ mod tests {
             "\u{3164}",
             "\u{fe0f}",
             "\u{fff9}\u{fffb}",
+            "\u{2800}",
             "\u{13430}",
             "\u{1bca0}\u{1bca3}",
             "\u{1d173}\u{1d17a}",
