@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+CreoPersona v1 の保存・配信と `/persona` 受け皿（[spec 06](./06-creo-persona.md)、`mem_1ChqJ1Jg7SrShK94jh4Tf3`、契約 `mem_1CiExojnWA9R9RJ65vCAfL`）。
+
+### Added
+
+- Unison protocol `0.13.0`: `account.GetPersona` / `SetPersona` / `DeletePersona`（認証した本人だけ）。`SetPersona` は
+  fail-closed（未知キー・範囲外・16 KiB 超を拒否、`{ error: "invalid persona: …" }`）で、正規化した値を返す。
+- `frontdoor.GetFrontDoor` の応答に `persona`（常に在る。未設定・団体は `null`）。トグルとは独立。
+- migration `018_user_persona.surql`: `user_persona`（record id = usr_id、正規化済み JSON 文字列、16384 文字まで）。
+- `GET /persona`（Web シェル、`HUB_CLIENT_ID` 未設定でも 200）と `apps/hub-web` の `/persona` 画面、`/settings` からの導線。
+  `?p=` は `@chronista-club/creo-character` の `encodePersonaParam` と互換。
+
+### Changed
+
+- workspace の `serde_json` で `float_roundtrip` を有効に（受けた小数を 1 ULP もずらさずに返す。全チャネル・全 API に効く）。
+- `node-tree.kdl` の `account` チャネルを `0.13.0` に、`frontdoor.GetFrontDoor` に `persona`。既存 RPC の形は変わらない（キーが増えるだけ）。
+
 Hub の Web 面を Creo UI へ（[spec 05](./05-hub-web.md)、`mem_1Ci23Fpwx2Mv5W1ZM6PRsH`）。
 
 ### Added

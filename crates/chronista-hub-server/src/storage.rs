@@ -3,6 +3,7 @@ pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, R
 mod rooms;
 pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault, RoomOptions, RoomPatch};
 mod front_door;
+mod persona;
 pub use front_door::{
     ActivityItem, ActivityPage, FrontSettings, FrontSettingsPatch, MAX_ACTIVITY_LIMIT, PinnedLink,
     valid_activity_kind, valid_item_key,

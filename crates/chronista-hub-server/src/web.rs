@@ -1,4 +1,4 @@
-//! hub.chronista.club の Web 面（`/`・`/remote`・`/start`・`/settings`・`/@{handle}`）と、ブラウザの Unison 入口 `GET /unison`。
+//! hub.chronista.club の Web 面（`/`・`/remote`・`/start`・`/settings`・`/persona`・`/@{handle}`）と、ブラウザの Unison 入口 `GET /unison`。
 //!
 //! どのページも同じ Creo UI シェル（`apps/hub-web`、`CUEdgeShell` 基盤）を返す。シェルは
 //! - JS 無しでも読める SSR の中身を `#root` の初期内容に持ち、

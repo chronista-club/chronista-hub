@@ -1506,6 +1506,8 @@ struct AccountRequest {
     #[serde(default, deserialize_with = "present")]
     display_name: Option<Option<String>>,
     handle: Option<String>,
+    // SetPersona だけが使う。中身は persona::validate_persona が fail-closed で検証する。
+    persona: Option<Value>,
 }
 
 fn present<'de, D>(d: D) -> std::result::Result<Option<Option<String>>, D::Error>
@@ -1581,6 +1583,20 @@ async fn handle_account(
         },
         "ListPublishers" => Ok(json!({
             "publishers": account::publishers_json(storage, &me, true).await?,
+        })),
+        // CreoPersona v1（protocol 0.13.0、spec 06）。認証した本人の分だけを読み書きする。
+        "GetPersona" => Ok(json!({ "persona": storage.get_persona(&me.usr_id).await? })),
+        "SetPersona" => {
+            let raw = req
+                .persona
+                .ok_or_else(|| anyhow::anyhow!("field 'persona' required"))?;
+            let persona = crate::persona::validate_persona(&raw)?;
+            storage.set_persona(&me.usr_id, &persona).await?;
+            Ok(json!({ "persona": persona }))
+        }
+        "DeletePersona" => Ok(json!({
+            "removed": storage.delete_persona(&me.usr_id).await?,
+            "persona": Value::Null,
         })),
         other => anyhow::bail!("unknown method '{other}' on channel 'account'"),
     }

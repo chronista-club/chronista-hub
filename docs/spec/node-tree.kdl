@@ -952,7 +952,7 @@ front-door {
     http "PUT /v1/activities/{handle}/{item_key}" auth="product-token" scopes="register_publication|register_resource"
     http "DELETE /v1/activities/{handle}/{item_key}?actorSub=" auth="product-token" scopes="register_publication|register_resource"
     unison-channel "frontdoor" protocol-version="0.11.0" auth="user-jwt" {
-        request "GetFrontDoor" auth="guest-read" description="handle/activity_limit?/activity_cursor?。名義・bio・pinnedLinks・toggles・followerCount・isFollowing と ON のセクション（presence/activity/publicRooms）だけ"
+        request "GetFrontDoor" auth="guest-read" description="handle/activity_limit?/activity_cursor?。名義・bio・pinnedLinks・toggles・followerCount・isFollowing と ON のセクション（presence/activity/publicRooms）だけ。0.13.0: persona（常に在る、未設定・団体は null）"
         request "UpdateFrontDoor" description="handle と差分（bio/pinned_links/5 トグル）。本人か団体の owner/admin"
         request "Follow" description="handle。相手の allow_follow が要る（新規のみ）、自分は不可"
         request "Unfollow" description="handle。常に可、冪等"
@@ -962,14 +962,21 @@ front-door {
 }
 
 account {
-    unison-channel "account" protocol-version="0.12.0" auth="user-jwt" {
+    unison-channel "account" protocol-version="0.13.0" auth="user-jwt" {
         request "GetMe" description="GET /v1/me と同じ MeProfile（usrId/handle/displayName/canonicalPath/creoSub/handleChangedAt/reservedHandle）"
         request "UpdateDisplayName" description="display_name(string|null 必須)。trim 後の空はなし、80 Unicode scalar values まで"
         request "ClaimInitialHandle" description="handle。handle 未取得の本人だけ。同じ handle は冪等、別 handle は改名せず拒否（改名は ChangeHandle）"
         // 0.12.0 (spec 05): Web /settings を Unison だけで賄う
         request "ChangeHandle" description="handle。初回 claim と改名（PUT /v1/me/handle と同じ規則: 旧 handle 100 日取り置き、改名後 30 日固定）。固定中は { error, reason: 'cooldown', until }"
         request "ListPublishers" description="使える名義（handle があれば本人 role=null、公開できる役割の団体）と各名義の公開 URL"
+        // 0.13.0 (spec 06): CreoPersona v1。本人だけ。fail-closed（未知キー・範囲外・16 KiB 超を拒否）
+        request "GetPersona" description="{ persona }。未設定・読めない行は null"
+        request "SetPersona" description="persona(json 必須)。検証して正規化した値で丸ごと置き換え、{ persona } を返す"
+        request "DeletePersona" description="冪等。{ removed, persona: null }"
     }
+    // spec 06 / design 08。migration 018_user_persona.surql
+    storage "user_persona" key="usr_id" description="CreoPersona v1 の正規化済み JSON 文字列（16384 文字まで）。読み出し時に再検証"
+    web "GET /persona" description="CreoPersona の受け皿。未ログインでも編集・JSON コピー・?p= で持ち帰り。HUB_CLIENT_ID 未設定でも 200"
     // ブラウザの入口（spec 05）。raw QUIC と同じ ProtocolServer に合流し、チャネル・接続規則は入口に依らない。
     unison-web-ingress {
         websocket path="/unison" subprotocol="unison-mux.v1" keepalive-ping-secs=20 idle-close-secs=60 description="subprotocol 無しの handshake は 400"

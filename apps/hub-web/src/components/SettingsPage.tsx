@@ -150,6 +150,12 @@ export function SettingsPage(props: { session: Session }) {
 								Creo ID でログイン
 							</button>
 						</Show>
+						<p class="hub-muted">
+							<a href="/persona" data-testid="settings-persona-link">
+								キャラクターを作る →
+							</a>{" "}
+							（ログインしなくても作って持ち帰れます）
+						</p>
 					</section>
 				}
 			>
@@ -309,6 +315,23 @@ export function SettingsPage(props: { session: Session }) {
 								</form>
 								<p class="hub-muted">
 									空欄で保存すると解除されます。
+								</p>
+							</section>
+
+							<section
+								class="creo-card hub-section"
+								data-variant="outlined"
+								data-testid="settings-persona"
+							>
+								<h3 class="hub-subtitle">キャラクター</h3>
+								<p>
+									<a href="/persona" data-testid="settings-persona-link">
+										キャラクターを編集 →
+									</a>
+								</p>
+								<p class="hub-muted">
+									@handle に紐づく Creo キャラクターです。保存すると公開玄関のデータに載り、Creo
+									Apps から同じキャラクターを呼び出せます。
 								</p>
 							</section>
 
