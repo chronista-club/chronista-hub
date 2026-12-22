@@ -4,6 +4,7 @@ import {
 	type CreoPersona,
 	DEFAULT_PERSONA,
 	decodePersonaParam,
+	fitNameForHub,
 	sanitizePersona,
 	withPersonaParam,
 } from "../persona/model";
@@ -49,7 +50,9 @@ export function PersonaPage(props: { session: Session }) {
 	// 下書きが Hub の値で上書きされないように、触った（または URL から来た）かを覚えておく。
 	let touched = urlDraft !== null;
 
-	const valid = createMemo(() => sanitizePersona(draft()));
+	// 保存・URL・JSON に出すのは名前を揃えた値（code point 64・style.name = name）。エディタを通っていない
+	// 下書き（?p= や Hub の値）も同じ形にする（spec 06）。
+	const valid = createMemo(() => sanitizePersona(fitNameForHub(draft())));
 	const json = createMemo(() => JSON.stringify(valid() ?? draft(), null, 2));
 
 	// 再接続のたびに読み直す。保存・クリアや新しい読み込みより前に出した応答は捨てる。
@@ -82,7 +85,7 @@ export function PersonaPage(props: { session: Session }) {
 		touched = true;
 		setDraft(next);
 		setMessage(null);
-		const ok = sanitizePersona(next);
+		const ok = sanitizePersona(fitNameForHub(next));
 		// 持ち帰り用に URL を追従させる（履歴は積まない）。通らない下書きは URL に載せない。
 		if (ok) history.replaceState(null, "", withPersonaParam(location.href, ok));
 	}

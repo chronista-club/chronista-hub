@@ -321,7 +321,49 @@ async function namesAreFittedForTheHub() {
 		`style.name is synced before saving: ${JSON.stringify(sent?.style.name)}`,
 	);
 
+	dispose();
+
+	// 一度も編集していない ?p= の下書き（creo-character を syncUrlParam で直接使うと style.name ≠ name の URL ができる）も、保存前に揃える。
+	const foreign = {
+		...structuredClone(DEFAULT_PERSONA),
+		name: "Mochi",
+		style: { ...structuredClone(DEFAULT_PERSONA.style), name: "Creo" },
+	};
+	history.replaceState(null, "", `/persona?p=${encodePersonaParam(foreign)}`);
+	const h3 = await harness(
+		at("persona"),
+		{
+			GetMe: () => ME,
+			GetPersona: () => ({ persona: null }),
+			SetPersona: (p) => ({ persona: p.persona }),
+		},
+		{ token },
+	);
+	const d3 = mount(h3.session);
+	await tick();
+	await click('[data-testid="persona-save"]');
+	await tick();
+	const sent3 = h3.hub.last("SetPersona")?.payload.persona as CreoPersona;
+	assert(
+		sent3?.name === "Mochi" && sent3.style.name === "Mochi",
+		`unedited ?p= draft is fitted before saving: ${JSON.stringify(sent3?.style.name)}`,
+	);
+	d3();
+	history.replaceState(null, "", "/persona");
+	const h4 = await harness(
+		at("persona"),
+		{
+			GetMe: () => ME,
+			GetPersona: () => ({ persona: stored }),
+			SetPersona: (p) => ({ persona: p.persona }),
+		},
+		{ token },
+	);
+	const d4 = mount(h4.session);
+	await tick();
+
 	// mako 裁定: ゼロ幅文字だけの名前は保存できない。
+	await type(NAME, "ぽこ");
 	await type(NAME, "\u200b\u2060");
 	assert($('[data-testid="persona-invalid"]'), "invisible-only name is flagged");
 	assert(
@@ -329,7 +371,7 @@ async function namesAreFittedForTheHub() {
 		"save disabled for invisible-only name",
 	);
 	assert(urlPersona()?.name === "ぽこ", "invisible-only name is not written to the URL");
-	dispose();
+	d4();
 }
 
 export async function runSuite() {

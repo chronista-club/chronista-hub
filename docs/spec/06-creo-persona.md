@@ -97,7 +97,8 @@ creo-character（0.1.0）との違い。どれも Hub の方が厳しく、Hub �
 
 `style.name` と孤立サロゲートの行は creo-character 側で揃えてもらう（`style.name` の 64 文字丸めと、`name` の切り詰めを code point 単位に。
 `v0.1.1` 予定）。それまでは hub-web の `PersonaEditorSlot` が、エディタから受けた値を `fitNameForHub`（孤立サロゲートを落とし、
-code point で 64 に切り、`style.name` を `name` に揃える）に通してから `PersonaPage` に渡す。Hub の Web から保存する persona では
+code point で 64 に切り、`style.name` を `name` に揃える）に通してから `PersonaPage` に渡し、`PersonaPage` も保存・URL・JSON に出す前に
+同じ関数を通す（エディタを通っていない `?p=` や Hub から読んだ下書きも揃う）。Hub の Web から保存する persona では
 `style.name` は常に `name` と同じ（別の `style.name` を持たせる UI は無い。API で直接送る分には従来どおり別の値を置ける）。
 
 ### URL での持ち帰り
