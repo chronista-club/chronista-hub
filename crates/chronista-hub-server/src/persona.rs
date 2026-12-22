@@ -199,7 +199,8 @@ pub fn is_forbidden_name_char(c: char) -> bool {
 }
 
 /// ゼロ幅・不可視の書式文字（mako 裁定 2026-12-22）。名前に混ざるのは構わない（ZWJ 合字・異体字セレクタ付き絵文字）が、
-/// これと空白だけでできた名前は「見えない名前」として拒否する。Web の `persona/model.ts` の `INVISIBLE_OR_SPACE` と同じ集合。
+/// これと空白だけでできた名前は「見えない名前」として拒否する。正本は `tests/fixtures/invisible-name-chars.json`
+/// （Web の `persona/model.ts` の `INVISIBLE_OR_SPACE` とも、テストで全コードポイントを突き合わせる）。
 pub fn is_invisible_name_char(c: char) -> bool {
     matches!(
         c,
@@ -217,6 +218,10 @@ pub fn is_invisible_name_char(c: char) -> bool {
             | '\u{3164}'
             | '\u{fe00}'..='\u{fe0f}'
             | '\u{ffa0}'
+            | '\u{fff9}'..='\u{fffb}'
+            | '\u{13430}'..='\u{1343f}'
+            | '\u{1bca0}'..='\u{1bca3}'
+            | '\u{1d173}'..='\u{1d17a}'
             | '\u{e0000}'..='\u{e007f}'
             | '\u{e0100}'..='\u{e01ef}'
     )
@@ -577,6 +582,10 @@ mod tests {
             "\u{180e}",
             "\u{3164}",
             "\u{fe0f}",
+            "\u{fff9}\u{fffb}",
+            "\u{13430}",
+            "\u{1bca0}\u{1bca3}",
+            "\u{1d173}\u{1d17a}",
             " \u{200b} \u{3000}\u{2060} ",
         ] {
             for path in [&["name"][..], &["style", "name"][..]] {
@@ -603,6 +612,33 @@ mod tests {
                 "style {ok:?}"
             );
         }
+    }
+
+    #[test]
+    fn invisible_set_matches_the_shared_fixture_at_every_code_point() {
+        // 正本は tests/fixtures/invisible-name-chars.json。hub-web の persona.test.ts も同じ fixture と全走査で突き合わせる。
+        let fixture: Value =
+            serde_json::from_str(include_str!("../tests/fixtures/invisible-name-chars.json"))
+                .unwrap();
+        let ranges: Vec<(u32, u32)> = fixture["ranges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| {
+                let hex = |i: usize| u32::from_str_radix(r[i].as_str().unwrap(), 16).unwrap();
+                (hex(0), hex(1))
+            })
+            .collect();
+        let mismatches: Vec<String> = (0..=0x10_ffff_u32)
+            .filter_map(char::from_u32)
+            .filter(|&c| {
+                let expected = ranges.iter().any(|&(a, b)| (a..=b).contains(&(c as u32)));
+                is_invisible_name_char(c) != expected
+            })
+            .take(10)
+            .map(|c| format!("U+{:04X}", c as u32))
+            .collect();
+        assert!(mismatches.is_empty(), "{mismatches:?}");
     }
 
     #[test]

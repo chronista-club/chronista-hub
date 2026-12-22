@@ -59,7 +59,8 @@ flowchart LR
 #### 見えない名前の禁止（mako 裁定 2026-12-22）
 
 ゼロ幅・不可視の書式文字（`is_invisible_name_char`）と空白だけでできた名前は、`name` / `style.name` とも
-`"{path} must contain a visible character"` で拒否する。混ざるだけなら通す（ZWJ 合字の絵文字 👨‍👩‍👧、異体字セレクタ付きの ❤️、
+`"{path} must contain a visible character"` で拒否する（集合の正本は `crates/chronista-hub-server/tests/fixtures/invisible-name-chars.json`。
+Hub と Web のテストが全コードポイントでこれと突き合わせる）。混ざるだけなら通す（ZWJ 合字の絵文字 👨‍👩‍👧、異体字セレクタ付きの ❤️、
 `Cre\u200bo` など）。対象の集合:
 
 | 範囲 | 何 |
@@ -74,6 +75,10 @@ flowchart LR
 | U+2060..=U+2064 | WORD JOINER・不可視の演算子 |
 | U+206A..=U+206F | 廃止された書式制御 |
 | U+FE00..=U+FE0F, U+E0100..=U+E01EF | 異体字セレクタ |
+| U+FFF9..=U+FFFB | 行間注釈の書式制御 |
+| U+13430..=U+1343F | エジプト聖刻文字の書式制御 |
+| U+1BCA0..=U+1BCA3 | 速記の書式制御 |
+| U+1D173..=U+1D17A | 楽譜の書式制御 |
 | U+E0000..=U+E007F | タグ文字 |
 
 BOM（U+FEFF）・bidi 制御は上の禁止文字として、混ざるだけで拒否する。Web（`apps/hub-web/src/persona/model.ts`）も同じ集合で先に判定する。
@@ -92,7 +97,8 @@ creo-character（0.1.0）との違い。どれも Hub の方が厳しく、Hub �
 
 `style.name` と孤立サロゲートの行は creo-character 側で揃えてもらう（`style.name` の 64 文字丸めと、`name` の切り詰めを code point 単位に。
 `v0.1.1` 予定）。それまでは hub-web の `PersonaEditorSlot` が、エディタから受けた値を `fitNameForHub`（孤立サロゲートを落とし、
-code point で 64 に切り、`style.name` を `name` に揃える）に通してから `PersonaPage` に渡す。
+code point で 64 に切り、`style.name` を `name` に揃える）に通してから `PersonaPage` に渡す。Hub の Web から保存する persona では
+`style.name` は常に `name` と同じ（別の `style.name` を持たせる UI は無い。API で直接送る分には従来どおり別の値を置ける）。
 
 ### URL での持ち帰り
 
@@ -113,4 +119,4 @@ code point で 64 に切り、`style.name` を `name` に揃える）に通し�
 - 公開玄関の `persona` は検証済みの値だけ。DB の行が壊れていたら（手での書き換え等）`null` を返す。
 - `/persona` と `/@{handle}` は inline script / inline style を持たない（CSP `script-src 'self'; style-src 'self'`）。
   creo-character の CSS は `dist/styles.css` を app CSS に連結して同一オリジンで配る。`style=` 属性は使わない
-  （WebGL の canvas の寸法は three.js が CSSOM で書く。CSP の対象外）。
+  （creo-character 0.1.0 は自前の canvas を three.js に渡し、`setSize(w, h, false)` で寸法を変えるので、canvas にも `style` は書かれない）。

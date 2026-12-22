@@ -94,9 +94,9 @@ src/components/FrontDoorPage   persona が在れば <CreoCharacterStage interact
 
 | 層 | どこ | 何を |
 |---|---|---|
-| Small | `persona.rs` の unit（21） | 境界値・不正値・未知キー・禁止文字・見えない名前・16 KiB・不動点・再検証・小数の往復 |
+| Small | `persona.rs` の unit（22） | 境界値・不正値・未知キー・禁止文字・見えない名前（fixture と全コードポイント突き合わせ）・16 KiB・不動点・再検証・小数の往復 |
 | Small | `front_door.rs` の unit | 8 通りのトグルで `persona` キーが常に在る |
-| Small | `apps/hub-web/tests/persona.test.ts` | `sanitizePersona`・見えない名前・`fitNameForHub`・`?p=` が creo-character と互換 |
+| Small | `apps/hub-web/tests/persona.test.ts` | `sanitizePersona`・見えない名前（同じ fixture と全コードポイント突き合わせ）・`fitNameForHub`・`?p=` が creo-character と互換 |
 | Medium | `tests/persona.rs` | 実 Unison × 実 DB: 本人だけ・拒否時に保存しない・玄関に載る・削除の冪等・壊れた行は null |
 | Medium | `tests/web_shell.rs` | `/persona` のシェル・CSP・script は 2 個だけ・設定無しでも 200 |
 | Medium | `apps/hub-web/tests/dom/persona.suite.tsx` | `<CreoCharacterEditor />` での未ログイン編集と URL 持ち帰り、保存/クリア、`/settings` の導線、inline style なし・SVG フォールバック、名前の code point 丸めと `style.name` 同期、見えない名前で保存不可 |

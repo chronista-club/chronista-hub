@@ -1,4 +1,6 @@
 import { describe, expect, test } from "bun:test";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import {
 	DEFAULT_PERSONA,
 	decodePersonaParam,
@@ -62,6 +64,10 @@ describe("persona model (CreoPersona v1)", () => {
 			"\u180e",
 			"\u3164",
 			"\ufe0f",
+			"\ufff9\ufffb",
+			"\u{13430}",
+			"\u{1bca0}\u{1bca3}",
+			"\u{1d173}\u{1d17a}",
 			" \u200b \u3000\u2060 ",
 		]) {
 			for (const key of ["name", "style.name"] as const) {
@@ -77,6 +83,29 @@ describe("persona model (CreoPersona v1)", () => {
 			p.style.name = ok;
 			expect(sanitizePersona(p)?.name).toBe(ok);
 		}
+	});
+
+	test("invisible set matches the shared fixture (same as persona.rs) at every code point", () => {
+		const fixture = JSON.parse(
+			readFileSync(
+				resolve(import.meta.dir, "../../../crates/chronista-hub-server/tests/fixtures/invisible-name-chars.json"),
+				"utf8",
+			),
+		) as { ranges: [string, string][] };
+		const ranges = fixture.ranges.map(([a, b]) => [Number.parseInt(a, 16), Number.parseInt(b, 16)] as const);
+		const base = clone(DEFAULT_PERSONA);
+		const mismatches: string[] = [];
+		for (let cp = 0; cp <= 0x10ffff && mismatches.length < 10; cp++) {
+			if (cp >= 0xd800 && cp <= 0xdfff) continue;
+			const expected = ranges.some(([a, b]) => cp >= a && cp <= b);
+			// 禁止文字・空白は別の規則で落ちるので、可視判定だけを見るために「見えない文字だけの名前」として測る。
+			const ch = String.fromCodePoint(cp);
+			if (/[\s\u0000-\u001f\u007f-\u009f\ufeff\u2028\u2029\u202a-\u202e\u2066-\u2069]/.test(ch)) continue;
+			base.name = ch;
+			const rejected = sanitizePersona(base) === null;
+			if (rejected !== expected) mismatches.push(`U+${cp.toString(16).toUpperCase().padStart(4, "0")}`);
+		}
+		expect(mismatches).toEqual([]);
 	});
 
 	test("fitNameForHub cuts at 64 code points, never splits a surrogate pair, and syncs style.name", () => {
