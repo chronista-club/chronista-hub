@@ -127,8 +127,17 @@ async fn sync_relay_registry(
                 registered.push(w.to_string());
             }
         }
-        ("Unregister", Some(w)) => {
-            registry.write().await.remove(w);
+        ("Unregister", Some(w))
+            if reply
+                .get("removed")
+                .and_then(Value::as_u64)
+                .is_some_and(|n| n > 0) =>
+        {
+            // cleanup と同様、再登録された別接続を巻き込まない。
+            let mut reg = registry.write().await;
+            if reg.get(w).is_some_and(|cur| Arc::ptr_eq(cur, ctx)) {
+                reg.remove(w);
+            }
             registered.retain(|x| x != w);
         }
         _ => {}
@@ -1001,6 +1010,48 @@ mod tests {
         let unreg = json!({ "node_id": "nd_a", "removed": 1 });
         sync_relay_registry(&registry, &ctx, "Unregister", &unreg, &mut registered).await;
         assert!(!registry.read().await.contains_key("nd_a"));
+        assert!(registered.is_empty());
+    }
+
+    // Memory: mem_1CiCg1EcR5vtjwQHBEmwH4
+    #[tokio::test]
+    async fn relay_unregister_requires_positive_removed() {
+        for reply in [
+            json!({"node_id": "nd_a"}),
+            json!({"node_id": "nd_a", "removed": 0}),
+        ] {
+            let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+            let ctx = Arc::new(ConnectionContext::new());
+            let mut registered = vec!["nd_a".to_string()];
+            registry
+                .write()
+                .await
+                .insert("nd_a".into(), Arc::clone(&ctx));
+            sync_relay_registry(&registry, &ctx, "Unregister", &reply, &mut registered).await;
+            assert!(registry.read().await.contains_key("nd_a"), "{reply}");
+            assert_eq!(registered, vec!["nd_a"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_unregister_preserves_replacement_connection() {
+        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+        let old = Arc::new(ConnectionContext::new());
+        let new = Arc::new(ConnectionContext::new());
+        let mut registered = vec!["nd_a".to_string()];
+        registry
+            .write()
+            .await
+            .insert("nd_a".into(), Arc::clone(&new));
+        let reply = json!({"node_id": "nd_a", "removed": 1});
+        sync_relay_registry(&registry, &old, "Unregister", &reply, &mut registered).await;
+        assert!(
+            registry
+                .read()
+                .await
+                .get("nd_a")
+                .is_some_and(|c| Arc::ptr_eq(c, &new))
+        );
         assert!(registered.is_empty());
     }
 
