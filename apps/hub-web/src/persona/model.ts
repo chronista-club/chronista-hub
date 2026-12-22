@@ -109,6 +109,12 @@ const HEX = /^#[0-9a-fA-F]{6}$/;
  */
 // biome-ignore lint/suspicious/noControlCharactersInRegex: 制御文字を拒むための正規表現
 const FORBIDDEN = /[\u0000-\u001f\u007f-\u009f\ufeff\u2028\u2029\u202a-\u202e\u2066-\u2069]/;
+/**
+ * ゼロ幅・不可視の書式文字（Hub の `persona::is_invisible_name_char` と同じ集合）。名前に混ざるのは構わないが、
+ * これと空白だけでできた名前は拒否する（mako 裁定 2026-12-22）。ZWJ も単独では見えないのでここに入る。
+ */
+const INVISIBLE_OR_SPACE =
+	/^[\s\u00ad\u034f\u061c\u115f\u1160\u17b4\u17b5\u180b-\u180f\u200b-\u200f\u2060-\u2064\u206a-\u206f\u3164\ufe00-\ufe0f\uffa0\u{e0000}-\u{e007f}\u{e0100}-\u{e01ef}]*$/u;
 /** 対になっていないサロゲート。JSON には `\ud83d` と書けても Hub（serde_json）は読めない。 */
 const LONE_SURROGATE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
@@ -124,8 +130,22 @@ const hex = (x: unknown): x is string => typeof x === "string" && HEX.test(x);
 function cleanName(x: unknown): string | null {
 	if (typeof x !== "string" || FORBIDDEN.test(x) || LONE_SURROGATE.test(x)) return null;
 	const t = x.trim();
-	if (!t || [...t].length > MAX_NAME_CHARS) return null;
+	if (!t || INVISIBLE_OR_SPACE.test(t) || [...t].length > MAX_NAME_CHARS)
+		return null;
 	return t;
+}
+
+/**
+ * エディタが出した名前を Hub に通る形へ寄せる（`@chronista-club/creo-character` v0.1.0 の穴埋め、v0.1.1 で不要になる見込み）。
+ * - 対になっていないサロゲートを落とす（v0.1.0 は UTF-16 単位の `slice(0, 64)` で絵文字を割る）
+ * - 前後の空白を落とし、code point で 64 文字に切る（Hub の `chars().count()` と同じ数え方）
+ * - `style.name` を `name` に揃える（v0.1.0 のエディタは `name` だけを書き換える）
+ * 不可視文字だけの名前などはここでは直さない。`sanitizePersona` が null を返し、画面が「保存できません」を出す。
+ */
+export function fitNameForHub(p: CreoPersona): CreoPersona {
+	const whole = p.name.replace(new RegExp(LONE_SURROGATE.source, "g"), "").trim();
+	const name = [...whole].slice(0, MAX_NAME_CHARS).join("").trim();
+	return { ...p, name, style: { ...p.style, name } };
 }
 
 function sanitizeStyle(x: unknown): CUStyle | null {

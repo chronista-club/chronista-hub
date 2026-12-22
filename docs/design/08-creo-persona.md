@@ -26,6 +26,8 @@ DB にもネットワークにも触れない純粋関数 `validate_persona(&Val
 3. 値域は creo-character の `validatePersona` / `MOTION_FIELD_RULES` と同じ表を Rust に写す（`MOTION_RULES`）。
    名前は trim の**前に**禁止文字（`is_forbidden_name_char`: Cc・BOM・U+2028/2029・bidi 制御）を拒む。Rust の `str::trim` と
    JS の `trim` は BOM・NEL の扱いが違うので、そこで割れる文字を先に落として Hub と hub-web の判定を一致させる。
+   trim 後は「空白か `is_invisible_name_char`（ゼロ幅・不可視の書式文字）だけ」なら拒む（mako 裁定 2026-12-22）。
+   空白は Rust の `char::is_whitespace` と JS の `\s` で数え、両者の差（NEL・BOM）は前段の禁止文字で既に落ちている。
 4. 問題は全部集めて返す（`PersonaError.errors`、`Display` は `invalid persona: a; b`）。
 5. 通ったら **既知キーだけで組み直した値** を返す（`name` は trim、`typeId` 省略は `creo-cloud`）。この値は不動点:
    `validate_persona(validate_persona(x)?) == validate_persona(x)`（テスト `normalized_output_is_a_fixed_point`）。
@@ -68,28 +70,36 @@ user_persona  record id = type::record('user_persona', usr_id)
 
 ```text
 src/persona/model.ts           型・既定値・sanitizePersona（Hub と同じ値域の写し）・?p= の encode/decode
-src/persona/PersonaEditorSlot  ★差し替え境界★ props = { value, onChange }
-src/persona/PersonaPreview     依存ゼロの SVG プレビュー（属性だけで描く。style= なし）
+src/persona/PersonaEditorSlot  ★差し替え境界★ props = { value, onChange } → <CreoCharacterEditor value onChange />
 src/components/PersonaPage     Unison 結線・URL 追従・JSON/URL コピー・保存/クリア・ログイン導線
+src/components/FrontDoorPage   persona が在れば <CreoCharacterStage interactive />（null・壊れた値は枠ごと出さない）
 ```
 
 - サーバーは `GET /persona`（`settings::persona`）で同じシェルを返す。`HUB_CLIENT_ID` 未設定でも 200（`auth: null` → 保存ボタンだけ出ない）。
 - 編集のたびに通る下書きだけ `history.replaceState` で `?p=` に書く。ログインは `returnTo = pathname + search` で、
   Creo ID から戻ると同じ下書きが開く。
 - Hub の `GetPersona` は「触っていない下書き」だけを上書きする（`?p=` で来た下書きは Hub の値で消さない）。
-- **`@chronista-club/creo-character` への差し替え**: `PersonaEditorSlot` の中身を `<CreoCharacterEditor value onChange />` に、
-  `PersonaPreview.tsx` を削除。`syncUrlParam` は渡さない（URL は `PersonaPage` が持ち、形式は互換）。依存の入れ方（npm 公開 /
-  tarball vendor）は別 PR で決める（CI の `ubuntu-latest` でローカル絶対パスは使えない）。
+- **`@chronista-club/creo-character@^0.1.0`（npm 公開版）**: `PersonaEditorSlot` は `<CreoCharacterEditor value onChange />` だけを持つ。
+  `syncUrlParam` と `onSave` は渡さない（URL の `?p=` と Unison 保存は `PersonaPage` が持つ。二重に `replaceState` しない）。
+  エディタは制御コンポーネントとして使い、`onChange` の値を `fitNameForHub` に通してから上に渡す（v0.1.0 の名前の丸め
+  — UTF-16 単位の `slice(0, 64)` と `style.name` 非追従 — の穴埋め。v0.1.1 で直れば素通しになる）。
+- 空欄の名前はエディタ自身が `style.name`・型の既定名に戻すので、保存できない下書きの代表は「見えない名前」になる。
+- CSS は `scripts/build.mjs` が `node_modules/@chronista-club/creo-character/dist/styles.css` を app CSS に連結する（`style-src 'self'`）。
+  JS は three.js ごと 1 本の `app.<hash>.js` に入る（約 770 KB、minify 済み）。`/` 以外の画面でも同じ 1 本を読むので、
+  重さが問題になったら `persona` / `frontdoor` だけ動的 import に分ける（manifest を複数ファイルに広げる別 PR）。
+- `/@{handle}` は `frontDoor.persona` を `sanitizePersona` に通してから `<CreoCharacterStage>` に渡す。WebGL が無い環境
+  （happy-dom を含む）では Stage が `data-renderer="svg"` に落ちる。
 
 ## テスト
 
 | 層 | どこ | 何を |
 |---|---|---|
-| Small | `persona.rs` の unit（20） | 境界値・不正値・未知キー・禁止文字・16 KiB・不動点・再検証・小数の往復 |
+| Small | `persona.rs` の unit（21） | 境界値・不正値・未知キー・禁止文字・見えない名前・16 KiB・不動点・再検証・小数の往復 |
 | Small | `front_door.rs` の unit | 8 通りのトグルで `persona` キーが常に在る |
-| Small | `apps/hub-web/tests/persona.test.ts` | `sanitizePersona`・`?p=` が creo-character と互換 |
+| Small | `apps/hub-web/tests/persona.test.ts` | `sanitizePersona`・見えない名前・`fitNameForHub`・`?p=` が creo-character と互換 |
 | Medium | `tests/persona.rs` | 実 Unison × 実 DB: 本人だけ・拒否時に保存しない・玄関に載る・削除の冪等・壊れた行は null |
 | Medium | `tests/web_shell.rs` | `/persona` のシェル・CSP・script は 2 個だけ・設定無しでも 200 |
-| Medium | `apps/hub-web/tests/dom/persona.suite.tsx` | 未ログイン編集と URL 持ち帰り、保存/クリア、`/settings` の導線、inline style なし |
+| Medium | `apps/hub-web/tests/dom/persona.suite.tsx` | `<CreoCharacterEditor />` での未ログイン編集と URL 持ち帰り、保存/クリア、`/settings` の導線、inline style なし・SVG フォールバック、名前の code point 丸めと `style.name` 同期、見えない名前で保存不可 |
+| Medium | `apps/hub-web/tests/dom/front-door.suite.tsx` | `/@{handle}` の Stage（persona 在り）と、null・欠落・壊れた値で枠を出さないこと |
 
 `tests/persona.rs` は `scripts/test-db-compat.sh` にも入れ、SurrealDB 3.3.4 / 4.0.0 の両方で回す。

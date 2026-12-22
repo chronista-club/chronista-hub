@@ -4,6 +4,8 @@ import {
 	decodePersonaParam,
 	encodePersonaParam,
 	MAX_PERSONA_BYTES,
+	fitNameForHub,
+	MAX_NAME_CHARS,
 	sanitizePersona,
 	withPersonaParam,
 } from "../src/persona/model";
@@ -44,6 +46,63 @@ describe("persona model (CreoPersona v1)", () => {
 			mutate(p);
 			expect([label, sanitizePersona(p)]).toEqual([label, null]);
 		}
+	});
+
+	test("rejects names made only of invisible format characters (name and style.name)", () => {
+		// mako 裁定（2026-12-22）: ゼロ幅・不可視書式文字だけの名前は禁止。Hub の persona.rs と同じ集合。
+		for (const bad of [
+			"\u200b",
+			"\u200c\u200d",
+			"\u200e\u200f",
+			"\u2060",
+			"\u2061\u2062\u2063\u2064",
+			"\u00ad",
+			"\u034f",
+			"\u061c",
+			"\u180e",
+			"\u3164",
+			"\ufe0f",
+			" \u200b \u3000\u2060 ",
+		]) {
+			for (const key of ["name", "style.name"] as const) {
+				const p = clone(DEFAULT_PERSONA) as Record<string, any>;
+				if (key === "name") p.name = bad;
+				else p.style.name = bad;
+				expect([key, bad, sanitizePersona(p)]).toEqual([key, bad, null]);
+			}
+		}
+		for (const ok of ["👨‍👩‍👧", "❤\ufe0f", "Cre\u200bo", "\u00ada"]) {
+			const p = clone(DEFAULT_PERSONA);
+			p.name = ok;
+			p.style.name = ok;
+			expect(sanitizePersona(p)?.name).toBe(ok);
+		}
+	});
+
+	test("fitNameForHub cuts at 64 code points, never splits a surrogate pair, and syncs style.name", () => {
+		// creo-character v0.1.0 は `trim().slice(0, 64)`（UTF-16 単位）で丸め、style.name を追従させない。
+		const p = clone(DEFAULT_PERSONA);
+		p.name = `${"a".repeat(63)}🌥🌥`;
+		const out = fitNameForHub(p);
+		expect([...out.name].length).toBe(MAX_NAME_CHARS);
+		expect(out.name).toBe(`${"a".repeat(63)}🌥`);
+		expect(out.style.name).toBe(out.name);
+		expect(sanitizePersona(out)).not.toBeNull();
+
+		// UTF-16 で 64 単位目が上位サロゲートになる名前（v0.1.0 が作る壊れた名前）も直す。
+		const broken = clone(DEFAULT_PERSONA);
+		broken.name = `${"a".repeat(63)}🌥`.slice(0, 64);
+		expect(sanitizePersona(broken)).toBeNull();
+		const fixed = fitNameForHub(broken);
+		expect(fixed.name).toBe("a".repeat(63));
+		expect(sanitizePersona(fixed)).not.toBeNull();
+
+		// 入力は壊さない。前後の空白は落とす。
+		const q = clone(DEFAULT_PERSONA);
+		q.name = "  Mochi ";
+		q.style.name = "Creo";
+		expect(fitNameForHub(q)).toMatchObject({ name: "Mochi", style: { name: "Mochi" } });
+		expect(q.name).toBe("  Mochi ");
 	});
 
 	test("keeps ZWJ emoji sequences in names", () => {

@@ -576,53 +576,17 @@ code {
   }
 }
 
-/* ---- /persona（CreoPersona の受け皿。PersonaEditorSlot を差し替えるまでの軽い編集） ---- */
+/* ---- /persona（編集 UI は @chronista-club/creo-character の styles.css。ここは Hub 側の枠だけ） ---- */
 .hub-persona-editor {
-  display: grid;
-  grid-template-columns: minmax(0, 14rem) minmax(0, 1fr);
-  gap: 1.25rem;
-  align-items: start;
-}
-@media (max-width: 40rem) {
-  .hub-persona-editor {
-    grid-template-columns: minmax(0, 1fr);
-  }
-}
-.hub-persona-preview {
-  width: 100%;
-  height: auto;
-  border-radius: 0.75rem;
-  background: var(--color-surface-sunken, transparent);
-}
-.hub-persona-fields {
-  display: flex;
-  flex-direction: column;
-  gap: 0.6rem;
   min-width: 0;
 }
-.hub-field {
+/* ---- /@{handle}（公開玄関のキャラクター。null なら出さない） ---- */
+.hub-frontdoor-persona {
   display: flex;
-  flex-direction: column;
-  gap: 0.25rem;
+  justify-content: center;
 }
-.hub-field input[type="range"] {
-  width: 100%;
-}
-.hub-persona-colors {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem;
-}
-.hub-field-color {
-  align-items: center;
-  font-size: 0.85em;
-}
-.hub-field-color input[type="color"] {
-  width: 2.25rem;
-  height: 2.25rem;
-  padding: 0;
-  border: none;
-  background: none;
+.hub-frontdoor-persona .cu-char-stage {
+  max-width: 20rem;
 }
 .hub-actions {
   display: flex;

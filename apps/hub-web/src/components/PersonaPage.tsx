@@ -34,7 +34,7 @@ async function copy(text: string): Promise<boolean> {
  * - 未ログインでも編集でき、JSON をコピー・`?p=` 付き URL で持ち帰れる。
  * - ログイン済みなら Unison `account.GetPersona` / `SetPersona` / `DeletePersona` で Hub に保存・クリアする。
  * - 最初に見せるのは `?p=`（持ち帰った下書き）> Hub に保存済み > 既定。
- * 編集 UI そのものは `PersonaEditorSlot`（差し替え境界）にだけある。
+ * 編集 UI そのものは `PersonaEditorSlot`（差し替え境界、中身は `<CreoCharacterEditor />`）にだけある。
  */
 export function PersonaPage(props: { session: Session }) {
 	const s = props.session;
@@ -185,7 +185,7 @@ export function PersonaPage(props: { session: Session }) {
 				<PersonaEditorSlot value={draft()} onChange={onChange} />
 				<Show when={!valid()}>
 					<p class="hub-error" role="alert" data-testid="persona-invalid">
-						この内容は保存できません（なまえは 1〜64 文字など）。
+						この内容は保存できません（なまえは見える文字を含む 1〜64 文字。ゼロ幅文字だけの名前は使えません）。
 					</p>
 				</Show>
 			</section>

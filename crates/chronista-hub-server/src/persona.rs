@@ -198,6 +198,30 @@ pub fn is_forbidden_name_char(c: char) -> bool {
         )
 }
 
+/// ゼロ幅・不可視の書式文字（mako 裁定 2026-12-22）。名前に混ざるのは構わない（ZWJ 合字・異体字セレクタ付き絵文字）が、
+/// これと空白だけでできた名前は「見えない名前」として拒否する。Web の `persona/model.ts` の `INVISIBLE_OR_SPACE` と同じ集合。
+pub fn is_invisible_name_char(c: char) -> bool {
+    matches!(
+        c,
+        '\u{00ad}'
+            | '\u{034f}'
+            | '\u{061c}'
+            | '\u{115f}'
+            | '\u{1160}'
+            | '\u{17b4}'
+            | '\u{17b5}'
+            | '\u{180b}'..='\u{180f}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2060}'..='\u{2064}'
+            | '\u{206a}'..='\u{206f}'
+            | '\u{3164}'
+            | '\u{fe00}'..='\u{fe0f}'
+            | '\u{ffa0}'
+            | '\u{e0000}'..='\u{e007f}'
+            | '\u{e0100}'..='\u{e01ef}'
+    )
+}
+
 fn check_name(v: Option<&Value>, path: &str, errors: &mut Vec<String>) -> Option<String> {
     let Some(s) = v.and_then(Value::as_str) else {
         errors.push(format!("{path} must be a string"));
@@ -212,6 +236,12 @@ fn check_name(v: Option<&Value>, path: &str, errors: &mut Vec<String>) -> Option
     let t = s.trim();
     if t.is_empty() {
         errors.push(format!("{path} must not be blank"));
+        None
+    } else if t
+        .chars()
+        .all(|c| c.is_whitespace() || is_invisible_name_char(c))
+    {
+        errors.push(format!("{path} must contain a visible character"));
         None
     } else if t.chars().count() > MAX_NAME_CHARS {
         errors.push(format!(
@@ -530,6 +560,49 @@ mod tests {
         let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}";
         assert!(validate_persona(&with(&["name"], json!(family))).is_ok());
         assert!(errs(&with(&["style", "name"], json!("\u{feff}")))[0].contains("style.name"));
+    }
+
+    #[test]
+    fn names_made_only_of_invisible_format_characters_are_rejected() {
+        // mako 裁定（2026-12-22）: ゼロ幅・不可視書式文字だけの名前は禁止。空白と混ぜても同じ。
+        for bad in [
+            "\u{200b}",
+            "\u{200c}\u{200d}",
+            "\u{200e}\u{200f}",
+            "\u{2060}",
+            "\u{2061}\u{2062}\u{2063}\u{2064}",
+            "\u{00ad}",
+            "\u{034f}",
+            "\u{061c}",
+            "\u{180e}",
+            "\u{3164}",
+            "\u{fe0f}",
+            " \u{200b} \u{3000}\u{2060} ",
+        ] {
+            for path in [&["name"][..], &["style", "name"][..]] {
+                let e = errs(&with(path, json!(bad)));
+                assert!(
+                    e.len() == 1 && e[0].contains("visible character"),
+                    "{path:?} {bad:?} -> {e:?}"
+                );
+            }
+        }
+        // 可視の文字が 1 つでもあれば通す（ZWJ 合字・異体字セレクタ付き絵文字・ゼロ幅を挟んだ名前）。
+        for ok in [
+            "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}",
+            "\u{2764}\u{fe0f}",
+            "Cre\u{200b}o",
+            "\u{00ad}a",
+        ] {
+            assert!(
+                validate_persona(&with(&["name"], json!(ok))).is_ok(),
+                "{ok:?}"
+            );
+            assert!(
+                validate_persona(&with(&["style", "name"], json!(ok))).is_ok(),
+                "style {ok:?}"
+            );
+        }
     }
 
     #[test]
