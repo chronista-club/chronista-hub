@@ -44,7 +44,7 @@ async function guestSeesTheFrontDoorAndTheCenterStream() {
 					})
 				: door(),
 		ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
-		__messages: () => [msg(1, "おはよう")],
+		__messages: () => [{ ...msg(1, "おはよう"), senderHandle: "mako" }],
 	});
 	const dispose = mount(h.session);
 	await tick(6);
@@ -90,6 +90,11 @@ async function guestSeesTheFrontDoorAndTheCenterStream() {
 	assert(
 		$('[data-testid="room-messages"]')?.textContent?.includes("おはよう"),
 		"snapshot shown",
+	);
+	assert(
+		$('[data-testid="room-messages"] .hub-message-who')?.textContent ===
+			"@mako",
+		"sender shown as @handle, not a raw usr_ id",
 	);
 	h.hub.subscriptions[0].push({ kind: "message", message: msg(2, "新着です") });
 	await tick();

@@ -20,6 +20,9 @@ pub struct RoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
+    /// 表示用。人の発言だけ `user.handle` から一括解決して添える（`senderId` が正本）。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -167,7 +170,7 @@ impl Storage {
             None => ("human", caller.usr_id.as_str()),
         };
         let msg = new_usr_id().replacen("usr_", "msg_", 1);
-        self.mailbox_transaction(Mode::Write, &format!("
+        let message = self.mailbox_transaction(Mode::Write, &format!("
             IF $kind = 'human' {{ IF NOT ($active) {{ THROW 'rooms:forbidden' }}; }} ELSE {{
                 IF array::len((SELECT VALUE node_id FROM room_world WHERE room_id = $scope AND node_id = $sender AND node_id IN $worlds)) = 0 {{ THROW 'rooms:forbidden' }};
             }};
@@ -175,7 +178,8 @@ impl Storage {
             UPDATE type::record('room', $scope) SET last_seq = $next;
             CREATE type::record('room_message', $msg) CONTENT {{msg_id: $msg, room_id: $scope, seq: $next, sender_kind: $kind, sender_id: $sender, body: $body, target: IF $target = NULL {{ NONE }} ELSE {{ $target }} }};
             RETURN (SELECT {FIELDS} FROM ONLY type::record('room_message', $msg));
-        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"kind":kind,"sender":sender,"msg":msg,"body":body,"target":target})).await
+        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"kind":kind,"sender":sender,"msg":msg,"body":body,"target":target})).await?;
+        self.with_sender_handle(message).await
     }
 
     pub async fn list_room_messages(
@@ -195,6 +199,7 @@ impl Storage {
         "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"after":after_seq,"cap":limit+1})).await?;
         page.has_more = page.messages.len() > limit;
         page.messages.truncate(limit);
+        self.attach_sender_handles(&mut page.messages).await?;
         Ok(page)
     }
 
@@ -205,6 +210,8 @@ impl Storage {
         worlds: &BTreeSet<String>,
         msg: &str,
     ) -> anyhow::Result<RoomMessage> {
+        // `senderHandle` は解決しない。呼び出し元は削除前の所有者確認と購読の読み直しだけで、
+        // 購読は一括解決済みの handle を引き継ぐ（1 件ずつ user を引かない）。
         self.mailbox_transaction(Mode::Read, &format!("
             LET $message = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
             IF $message = NONE {{ THROW 'rooms:not_found' }};
@@ -222,7 +229,7 @@ impl Storage {
         if deletion.as_world.is_some_and(|w| !worlds.contains(w)) {
             return Err(RoomFault::Forbidden.into());
         }
-        self.mailbox_transaction(Mode::Write, &format!("
+        let message = self.mailbox_transaction(Mode::Write, &format!("
             LET $message = (SELECT * FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
             IF $message = NONE {{ THROW 'rooms:not_found' }};
             LET $persisted = (SELECT VALUE owner FROM hub_resource WHERE rid = 'vp-node:' + $message.sender_id)[0];
@@ -237,7 +244,8 @@ impl Storage {
             }};
             UPDATE room_message SET body = '', target = NONE, deleted_at = deleted_at ?? time::now() WHERE room_id = $scope AND msg_id = $msg;
             RETURN (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
-        "), json!({"scope":room,"actor":caller.usr_id,"sub":caller.sub,"worlds":worlds,"msg":deletion.msg_id,"as_world":deletion.as_world,"active_owner":deletion.active_owner})).await
+        "), json!({"scope":room,"actor":caller.usr_id,"sub":caller.sub,"worlds":worlds,"msg":deletion.msg_id,"as_world":deletion.as_world,"active_owner":deletion.active_owner})).await?;
+        self.with_sender_handle(message).await
     }
 
     pub async fn mailbox_snapshot(
@@ -260,10 +268,12 @@ impl Storage {
             LET $cursor = IF $after = NULL {{ $room.last_seq ?? 0 }} ELSE {{ array::last($messages).seq ?? $after }};
             RETURN {{ snapshot: {{ roomId: $scope, lastSeq: $room.last_seq ?? 0, messages: $messages }}, deleted: (SELECT VALUE msg_id FROM room_message WHERE room_id = $scope AND deleted_at != NONE AND seq <= $cursor) }};
         "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"after":after})).await?;
-        Ok(MailboxSnapshot {
+        let mut snapshot = MailboxSnapshot {
             deleted_ids: raw.deleted,
             ..raw.snapshot
-        })
+        };
+        self.attach_sender_handles(&mut snapshot.messages).await?;
+        Ok(snapshot)
     }
 
     pub async fn mailbox_changes(
@@ -274,9 +284,17 @@ impl Storage {
         cursor: u64,
         deleted: &BTreeSet<String>,
     ) -> anyhow::Result<Vec<RoomMessage>> {
-        self.mailbox_transaction(Mode::Read, &format!("
+        let mut messages: Vec<RoomMessage> = self.mailbox_transaction(Mode::Read, &format!("
             RETURN (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND (seq > $cursor OR (deleted_at != NONE AND msg_id NOT IN $deleted)) ORDER BY seq LIMIT 200);
-        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"cursor":cursor,"deleted":deleted})).await
+        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"cursor":cursor,"deleted":deleted})).await?;
+        self.attach_sender_handles(&mut messages).await?;
+        Ok(messages)
+    }
+
+    async fn with_sender_handle(&self, mut message: RoomMessage) -> anyhow::Result<RoomMessage> {
+        self.attach_sender_handles(std::slice::from_mut(&mut message))
+            .await?;
+        Ok(message)
     }
 }
 

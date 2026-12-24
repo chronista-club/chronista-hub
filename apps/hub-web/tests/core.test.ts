@@ -2,7 +2,7 @@ import { describe, expect, test } from "bun:test";
 import { appRemoteUrl, readConfig } from "../src/config";
 import { unisonEndpoints } from "../src/endpoints";
 import { roomSlugFromHash, safeReturnTo } from "../src/route";
-import { classifyRoomEvent, mergeMessages } from "../src/room-events";
+import { classifyRoomEvent, mergeMessages, senderLabel } from "../src/room-events";
 import {
   beginLogin,
   completeLogin,
@@ -158,6 +158,29 @@ describe("room events", () => {
     expect(merged.map((x) => x.seq)).toEqual([1, 2, 3]);
     expect(merged[1].deleted).toBe(true);
     expect(merged[1].body).toBeNull();
+  });
+  test("sender label prefers you, then @handle, and never shows a raw usr_ id", () => {
+    const m = (senderKind: string, senderId: string, senderHandle?: string) => ({
+      msgId: "m1",
+      roomId: "rm",
+      seq: 1,
+      senderKind,
+      senderId,
+      body: "hi",
+      target: null,
+      deleted: false,
+      createdAt: "2026-12-24T00:00:00Z",
+      deletedAt: null,
+      ...(senderHandle === undefined ? {} : { senderHandle }),
+    });
+    expect(senderLabel(m("human", "usr_me", "mako"), "usr_me")).toBe("あなた");
+    expect(senderLabel(m("human", "usr_bob1234", "bob"), "usr_me")).toBe("@bob");
+    expect(senderLabel(m("human", "usr_bob1234", "bob"), undefined)).toBe("@bob");
+    // 旧サーバー（senderHandle 無し）・handle 未取得は従来どおり短い ID
+    expect(senderLabel(m("human", "usr_bob1234"), "usr_me")).toBe("…1234");
+    expect(senderLabel(m("human", "usr_bob1234", ""), "usr_me")).toBe("…1234");
+    // World の発言は人として解決しない（Hub の senderKind は "vp-world"）
+    expect(senderLabel(m("vp-world", "nd_world"), "usr_me")).toBe("World");
   });
 });
 

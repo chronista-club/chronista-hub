@@ -141,6 +141,7 @@ async fn organization_room_world_mailbox_roundtrip_and_revocation() -> Result<()
     let missed = alice
         .send_message(&room.room_id, "while asleep", Some("agent@world"))
         .await?;
+    assert_eq!(missed.sender_handle.as_deref(), Some("alice"));
     let session = UnisonRoomsSession::open(&world).await?;
     assert_eq!(session.list_rooms().await?.rooms.len(), 1);
     let recovered = session.list_messages(&room.room_id, 0, 100).await?;
@@ -158,6 +159,10 @@ async fn organization_room_world_mailbox_roundtrip_and_revocation() -> Result<()
         .await?;
     assert_eq!(response.sender_kind, SenderKind::VpWorld);
     assert_eq!(response.sender_id, "nd_sdk_bob");
+    assert_eq!(
+        response.sender_handle, None,
+        "World senders carry no handle"
+    );
     assert!(
         matches!(timeout(WAIT, human_events.next_event()).await??, Some(RoomStreamEvent::Message(m)) if *m == response)
     );
@@ -190,7 +195,15 @@ async fn organization_room_world_mailbox_roundtrip_and_revocation() -> Result<()
     alice
         .invite_room_member(&independent.room_id, "@bob")
         .await?;
-    assert_eq!(bob.list_rooms().await?.invites.len(), 1);
+    let invites = bob.list_rooms().await?.invites;
+    assert_eq!(invites.len(), 1);
+    assert_eq!(
+        invites[0].room_id.as_deref(),
+        Some(independent.room_id.as_str())
+    );
+    assert_eq!(invites[0].room_name.as_deref(), Some("Invited room"));
+    assert_eq!(invites[0].inviter_handle.as_deref(), Some("alice"));
+    assert_eq!(invites[0].invitee_handle.as_deref(), Some("bob"));
     bob.accept_room_invite(&independent.room_id).await?;
     let mut bob_events = bob.subscribe(&independent.room_id, Some(0)).await?;
     assert!(matches!(

@@ -28,6 +28,10 @@ pub struct Member {
     pub member_user: String,
     pub role: String,
     pub joined_at: String,
+    /// Display-only `@handle` of `member_user` (protocol 0.14.0). Absent on older servers
+    /// or when the member has no handle; `member_user` stays the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub member_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +43,15 @@ pub struct Invite {
     pub inviter_user: String,
     pub role: Option<String>,
     pub created_at: String,
+    /// Display-only names (protocol 0.14.0). Absent on older servers; commands keep using the ids.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub org_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inviter_handle: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub invitee_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -160,6 +173,10 @@ pub struct RoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
+    /// Display-only `@handle` of a human sender (protocol 0.14.0). `None` for World senders,
+    /// handle-less users and older servers; `sender_id` stays the identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sender_handle: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -759,5 +776,59 @@ impl UnisonRoomSubscription {
             .close()
             .await
             .map_err(|e| SdkError::Transport(e.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod display_name_tests {
+    use super::*;
+
+    #[test]
+    fn older_server_payloads_without_display_names_still_decode() {
+        let msg: RoomMessage = serde_json::from_value(json!({
+            "msgId":"msg_1","roomId":"rm_1","seq":1,"senderKind":"human","senderId":"usr_1",
+            "body":"hi","target":null,"deleted":false,"createdAt":"t","deletedAt":null
+        }))
+        .unwrap();
+        assert_eq!(msg.sender_handle, None);
+        let invite: Invite = serde_json::from_value(json!({
+            "orgUser":null,"roomId":"rm_1","inviteeUser":"usr_2","inviterUser":"usr_1",
+            "role":null,"createdAt":"t"
+        }))
+        .unwrap();
+        assert_eq!(
+            (
+                invite.org_handle,
+                invite.room_name,
+                invite.inviter_handle,
+                invite.invitee_handle
+            ),
+            (None, None, None, None)
+        );
+        let member: Member =
+            serde_json::from_value(json!({"memberUser":"usr_1","role":"owner","joinedAt":"t"}))
+                .unwrap();
+        assert_eq!(member.member_handle, None);
+    }
+
+    #[test]
+    fn display_names_decode_and_are_omitted_when_absent() {
+        let msg: RoomMessage = serde_json::from_value(json!({
+            "msgId":"msg_1","roomId":"rm_1","seq":1,"senderKind":"human","senderId":"usr_1",
+            "body":"hi","target":null,"deleted":false,"createdAt":"t","deletedAt":null,
+            "senderHandle":"alice"
+        }))
+        .unwrap();
+        assert_eq!(msg.sender_handle.as_deref(), Some("alice"));
+        let invite: Invite = serde_json::from_value(json!({
+            "orgUser":"usr_org","roomId":null,"inviteeUser":"usr_2","inviterUser":"usr_1",
+            "role":"member","createdAt":"t","orgHandle":"studio","inviterHandle":"alice",
+            "inviteeHandle":"bob"
+        }))
+        .unwrap();
+        assert_eq!(invite.org_handle.as_deref(), Some("studio"));
+        assert_eq!(invite.room_name, None);
+        let back = serde_json::to_value(&invite).unwrap();
+        assert!(back.get("roomName").is_none(), "{back}");
     }
 }

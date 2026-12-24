@@ -39,6 +39,20 @@ Room に招き入れる VP World も所有者の意思を必要とする。
   現在のアクセス権が必要。退出・除名・World 除外後、開いている購読も最新の権限で再評価し、
   見えなくなったカードは内容を含まない `removed` として通知する。
 
+### 表示名（protocol 0.14.0）
+
+招待・メンバー行は ID（`orgUser` / `roomId` / `inviterUser` / `inviteeUser` / `memberUser`）を正本のまま返し、
+表示用の名前を additive な optional として添える。名前が引けないときは key ごと省く。DB migration は無い（既存の `user.handle` / `room.name` から解決）。
+
+| 行 | 添える項目 |
+|---|---|
+| Org 招待（`ListOrgs` / `GET /v1/orgs` の `invites`） | `orgHandle`, `inviterHandle`, `inviteeHandle` |
+| Room 招待（`ListRooms` / `GET /v1/rooms` の `invites`） | `roomName`, `inviterHandle`, `inviteeHandle` |
+| `GetOrg` / `GetRoom` の `members` | `memberHandle` |
+| `GetOrg` / `GetRoom` の `invites` | `inviterHandle`, `inviteeHandle` |
+
+参加・辞退・除名のコマンドは引き続き ID を渡す。
+
 ## Mailbox
 
 Room はテキストを永続保存し、Room ごとに 1 から連続する `seq` を割り当てる。
@@ -50,6 +64,10 @@ Room はテキストを永続保存し、Room ごとに 1 から連続する `se
 `msgId`, `roomId`, `seq`, `senderKind` (`human` / `vp-world`), `senderId`,
 `body`, `target`, `deleted`, `createdAt`, `deletedAt`。
 Human の senderId は `usr_...`、World は所有者検証済みの `nd_...`。
+表示用に、人の発言には `senderHandle`（送信者の `user.handle`）を添える（protocol 0.14.0）。
+World の発言・handle 未取得の人には付けない（key ごと省く）。tombstone にも付く（`senderId` は元から公開している）。
+`senderId` が同一性・認可の正本で、`senderHandle` は表示専用。全返却経路（投稿・一覧・削除・SSE / Unison の snapshot と新着）に付き、
+送信者は `user` から一括で引く（行ごとに問い合わせない。購読の新着は送出前の読み直しで引き直さず、一括解決済みの値を引き継ぐ）。旧 Hub 相手のクライアントは `senderHandle` が無い前提で ID に落とす。
 削除は tombstone を残し、seq・送信者・作成時刻を維持する。
 DB 本文は空文字、target は NONE に消し、JSON body/target は null、deleted は true とする。
 再削除は同じ tombstone を返す。単独最後の Room owner 退出による Room 削除はメッセージも同時に消す。

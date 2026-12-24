@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.13.0" {
+protocol "chronista-hub" version="0.14.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -96,7 +96,7 @@ protocol "chronista-hub" version="0.13.0" {
     }
 
     channel "rooms" from="client" lifetime="persistent" {
-        request "ListRooms" description="Authenticated human memberships plus rooms containing Worlds verified on this connection." {
+        request "ListRooms" description="Authenticated human memberships plus rooms containing Worlds verified on this connection. Each invite carries display-only roomName / inviterHandle / inviteeHandle (0.14.0) when resolvable; roomId and the usr_ ids stay the identity for commands." {
             returns "Rooms" {
                 field "rooms" type="json" required=#true
                 field "invites" type="json" required=#true
@@ -114,13 +114,13 @@ protocol "chronista-hub" version="0.13.0" {
                 field "role" type="string" required=#true
             }
         }
-        request "ListOrgs" description="Organizations the caller belongs to (with role) and pending organization invites addressed to the caller." {
+        request "ListOrgs" description="Organizations the caller belongs to (with role) and pending organization invites addressed to the caller. Each invite carries display-only orgHandle / inviterHandle / inviteeHandle (0.14.0) when resolvable; orgUser and the usr_ ids stay the identity for commands." {
             returns "Organizations" {
                 field "orgs" type="json" required=#true
                 field "invites" type="json" required=#true
             }
         }
-        request "GetOrg" description="Members only. invites are returned to owner/admin; members receive an empty list." {
+        request "GetOrg" description="Members only. invites are returned to owner/admin; members receive an empty list. Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle." {
             field "handle" type="string" required=#true
             returns "OrganizationDetail" {
                 field "usrId" type="string" required=#true
@@ -221,7 +221,7 @@ protocol "chronista-hub" version="0.13.0" {
                 field "kind" type="string" required=#true
             }
         }
-        request "GetRoom" description="Direct or org active member, or a World verified on this connection and enrolled in the room." {
+        request "GetRoom" description="Direct or org active member, or a World verified on this connection and enrolled in the room. Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle." {
             field "room_id" type="string" required=#true
             returns "RoomDetail" {
                 field "roomId" type="string" required=#true
@@ -291,6 +291,7 @@ protocol "chronista-hub" version="0.13.0" {
                 field "deleted" type="json" required=#true
                 field "createdAt" type="string" required=#true
                 field "deletedAt" type="json"
+                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for World senders and handle-less users). senderId stays the identity."
             }
         }
         request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100. Guest-safe for public standard rooms." {
@@ -318,9 +319,10 @@ protocol "chronista-hub" version="0.13.0" {
                 field "deleted" type="json" required=#true
                 field "createdAt" type="string" required=#true
                 field "deletedAt" type="json"
+                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for World senders and handle-less users). senderId stays the identity."
             }
         }
-        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or World verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms." {
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or World verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0) like RoomMessage." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             returns "RoomSnapshot" {

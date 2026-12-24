@@ -91,6 +91,8 @@ export interface Member {
   memberUser: string;
   role: string;
   joinedAt: string;
+  /** protocol 0.14.0: 表示用 handle（無い・旧サーバーは省略）。`memberUser` が正本。 */
+  memberHandle?: string | null;
 }
 
 export interface Invite {
@@ -100,6 +102,11 @@ export interface Invite {
   inviterUser: string;
   role: string | null;
   createdAt: string;
+  /** protocol 0.14.0: 表示用（旧サーバーは省略）。参加・辞退のコマンドは ID を使う。 */
+  orgHandle?: string | null;
+  roomName?: string | null;
+  inviterHandle?: string | null;
+  inviteeHandle?: string | null;
 }
 
 export interface OrganizationDetail extends Organization {
@@ -132,6 +139,8 @@ export interface RoomMessage {
   deleted: boolean;
   createdAt: string;
   deletedAt: string | null;
+  /** protocol 0.14.0: 人の発言の表示用 handle（World・handle 無し・旧サーバーは省略）。`senderId` が正本。 */
+  senderHandle?: string | null;
 }
 
 export interface ActiveRoom {
@@ -256,6 +265,46 @@ export interface LobbyBridge {
   getState(): LobbyHostState;
   subscribe(listener: (push: HostPush) => void): () => void;
   send(command: UiCommandPayload): Promise<CommandOutcome>;
+}
+
+/** 空でない handle を `@handle` にする。 */
+export function atHandle(handle: string | null | undefined): string | null {
+  return handle ? `@${handle}` : null;
+}
+
+/**
+ * 発言者の表示名。Hub が添えた `senderHandle` → 自分 → Room メンバー → `senderId` の順。
+ * ID は認可・同一性の正本なので、ここは表示だけを決める。
+ */
+export function senderLabel(
+  msg: RoomMessage,
+  me: MeProfile | null | undefined,
+  members: readonly Member[] = [],
+): string {
+  const hub = atHandle(msg.senderHandle);
+  if (hub) return hub;
+  if (msg.senderKind !== "human") return msg.senderId;
+  if (me && me.usrId === msg.senderId) {
+    const mine = atHandle(me.handle);
+    if (mine) return mine;
+  }
+  const member = members.find((m) => m.memberUser === msg.senderId);
+  return atHandle(member?.memberHandle) ?? msg.senderId;
+}
+
+/** メンバー一覧の表示名（`memberHandle` → 自分 → ID）。 */
+export function memberLabel(member: Member, me: MeProfile | null | undefined): string {
+  return (
+    atHandle(member.memberHandle) ??
+    (me && me.usrId === member.memberUser ? atHandle(me.handle) : null) ??
+    member.memberUser
+  );
+}
+
+/** 招待トレイの見出し（Org は `@orgHandle`、Room は Room 名。無ければ ID）。 */
+export function inviteLabel(inv: Invite): string {
+  if (inv.orgUser) return atHandle(inv.orgHandle) ?? inv.orgUser;
+  return inv.roomName || inv.roomId || "";
 }
 
 export function createEmptySnapshot(): LobbySnapshot {

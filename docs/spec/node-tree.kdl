@@ -913,7 +913,14 @@ room-mailbox {
     storage "room_message" migration="016_room_mailbox.surql"
     deletion "tombstone" preserves="seq,senderKind,senderId,createdAt" clears="body,target"
     catch-up "after_seq" comparison=">" order="ascending"
-    unison-channel "rooms" protocol-version="0.11.0" auth="user-jwt" {
+    display-names protocol-version="0.14.0" additive=#true migration=#false description="ID は正本のまま。表示用の名前を optional で添え、引けなければ key ごと省く。行ごとに問い合わせない一括解決（購読の新着は解決済みの値を引き継ぐ）" {
+        message "senderHandle" from="user.handle" when="senderKind=human"
+        org-invite "orgHandle,inviterHandle,inviteeHandle"
+        room-invite "roomName,inviterHandle,inviteeHandle" room-name-from="room.name"
+        member "memberHandle"
+    }
+    unison-channel "rooms" protocol-version="0.14.0" auth="user-jwt" {
+        // 0.14.0 (spec 02): RoomMessage に senderHandle、invites / members に表示用 handle・roomName（additive・optional）
         // 0.11.0 (spec 04): ResolveRoom / ListMessages / SubscribeRoom は公開 standard Room なら未ログインでも読める（guest-read）
         request "ListRooms" description="Human membership + verified World enrollment; rooms/invites"
         request "SendMessage" description="room_id/body/target?/as_world?。Worldはverified+在籍、Humanはactive membership"

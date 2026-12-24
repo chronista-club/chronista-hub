@@ -1,15 +1,8 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { formatWhen } from "../format";
 import type { RoomSubscription } from "../hub";
-import { mergeMessages, type RoomMessage } from "../room-events";
+import { mergeMessages, type RoomMessage, senderLabel } from "../room-events";
 import type { Session } from "../session";
-
-/** 送り手の表示。名前の解決は Hub がまだ持たないので、自分以外は短い ID にとどめる。 */
-function sender(m: RoomMessage, myId: string | undefined): string {
-	if (myId && m.senderId === myId) return "あなた";
-	if (m.senderKind === "world") return "World";
-	return `…${m.senderId.slice(-4)}`;
-}
 
 /**
  * 1 つの Room の会話 stream（snapshot → 新着 push）。`postable` のときだけ書ける。
@@ -122,7 +115,7 @@ export function RoomStream(props: {
 							data-tombstone={m.deleted ? "true" : "false"}
 							data-testid={`msg-${m.seq}`}
 						>
-							<span class="hub-message-who">{sender(m, s.me()?.usrId)}</span>
+							<span class="hub-message-who">{senderLabel(m, s.me()?.usrId)}</span>
 							<span class="hub-message-body">
 								{m.deleted ? "削除されたメッセージ" : m.body}
 							</span>

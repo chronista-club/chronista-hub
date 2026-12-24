@@ -173,12 +173,10 @@ pub mod ops {
             .ok_or(RoomFault::Forbidden)?;
         let scope = MembershipScope::Org(org.usr_id.clone());
         let mut v = org_json(&org, &role);
-        v["members"] = json!(storage.scope_members(&scope).await?);
-        v["invites"] = if matches!(role.as_str(), "owner" | "admin") {
-            json!(storage.scope_invites(&scope).await?)
-        } else {
-            json!([])
-        };
+        let manager = matches!(role.as_str(), "owner" | "admin");
+        let (members, invites) = storage.scope_roster(&scope, manager).await?;
+        v["members"] = json!(members);
+        v["invites"] = json!(invites);
         Ok(v)
     }
 
@@ -342,8 +340,9 @@ pub mod ops {
         }
         let scope = MembershipScope::Room(room.to_string());
         let mut v = json!(found);
-        v["members"] = json!(storage.scope_members(&scope).await?);
-        v["invites"] = json!(storage.scope_invites(&scope).await?);
+        let (members, invites) = storage.scope_roster(&scope, true).await?;
+        v["members"] = json!(members);
+        v["invites"] = json!(invites);
         v["worlds"] = json!(storage.room_worlds(room).await?);
         Ok(v)
     }
