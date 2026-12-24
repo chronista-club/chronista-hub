@@ -1,6 +1,6 @@
 {
   "name": "@chronista-club/hub-web",
-  "version": "0.16.0",
+  "version": "0.16.1",
   "description": "hub.chronista.club Web surface (/, /start, /settings, /@handle) — SolidJS 2 + Creo UI over Unison",
   "type": "module",
   "private": true,
