@@ -311,11 +311,19 @@ struct SidebarView: View {
             if !store.snapshot.orgInvites.isEmpty || !store.snapshot.roomInvites.isEmpty {
                 VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
                     ForEach(Array(store.snapshot.orgInvites.enumerated()), id: \.offset) { _, inv in
+                        // コマンドの引数は従来どおり ID（orgUser）。表示だけ @orgHandle を優先する。
                         let orgRef = inv.orgUser ?? ""
                         HStack {
-                            Text("Org 招待: \(orgRef)")
-                                .creoText(.bodyHelper)
-                                .foregroundStyle(theme.textPrimary)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("Org 招待: \(HubDisplayNames.orgInvite(inv))")
+                                    .creoText(.bodyHelper)
+                                    .foregroundStyle(theme.textPrimary)
+                                if let inviter = HubDisplayNames.inviter(inv) {
+                                    Text("from \(inviter)")
+                                        .creoText(.bodyCaption)
+                                        .foregroundStyle(theme.textSecondary)
+                                }
+                            }
                             Spacer()
                             CreoButton("参加", variant: .primary, size: .s) {
                                 store.acceptOrgInvite(orgRef)
@@ -330,11 +338,19 @@ struct SidebarView: View {
                     }
 
                     ForEach(Array(store.snapshot.roomInvites.enumerated()), id: \.offset) { _, inv in
+                        // コマンドの引数は従来どおり roomId。表示だけ Room 名を優先する。
                         let roomId = inv.roomId ?? ""
                         HStack {
-                            Text("Room 招待: \(roomId)")
-                                .creoText(.bodyHelper)
-                                .foregroundStyle(theme.textPrimary)
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("Room 招待: \(HubDisplayNames.roomInvite(inv))")
+                                    .creoText(.bodyHelper)
+                                    .foregroundStyle(theme.textPrimary)
+                                if let inviter = HubDisplayNames.inviter(inv) {
+                                    Text("from \(inviter)")
+                                        .creoText(.bodyCaption)
+                                        .foregroundStyle(theme.textSecondary)
+                                }
+                            }
                             Spacer()
                             CreoButton("参加", variant: .primary, size: .s) {
                                 store.acceptRoomInvite(roomId)

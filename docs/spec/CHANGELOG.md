@@ -4,6 +4,22 @@
 
 ## [Unreleased]
 
+チャット・招待トレイの `usr_XXX` 生表示をやめ、`@handle` を優先表記（[spec 02](./02-rooms-and-mailbox.md)、`mem_1CiL7WrEJFEJYfaMYeZa8v`）。
+
+### Added
+
+- Unison protocol `0.14.0`（additive・後方互換、DB migration なし）:
+  - `RoomMessage.senderHandle` — 人の発言の送信者 handle。World の発言・handle 未取得は省く。投稿・一覧・削除・SSE / Unison の snapshot と新着の全経路。
+  - 招待行に `orgHandle`（Org 招待）/ `roomName`（Room 招待）/ `inviterHandle` / `inviteeHandle`、メンバー行に `memberHandle`。
+  - 名前は行ごとに問い合わせず、record id 直引きの一括 query で解決（SSE / Unison の新着は一括解決済みの値を引き継ぐ）。ID は正本のまま変えない。
+- SDK `RoomMessage` / `Invite` / `Member`、lobby FFI `AppleRoomMessage` / `AppleInvite` / `AppleMember` に同名の optional（`#[serde(default)]`、旧 Hub では `None`）。
+
+### Changed
+
+- iPhone / visionOS・Mac / Windows・Web のチャット送信者、招待トレイ、メンバー一覧を `@handle` / Room 名優先に。
+  解決順は Hub の添え名 → 手元で分かる名前（自分・メンバー一覧）→ ID。参加・辞退のコマンド引数は従来どおり ID。
+- hub-web の World 判定を Hub の実際の値 `senderKind = "vp-world"` に合わせた（従来は `"world"` と比べていて World 表示にならなかった）。
+
 `@chronista-club/creo-character` の統合と見えない名前の禁止（Slice H2、[spec 06](./06-creo-persona.md)、`mem_1ChqJ1Jg7SrShK94jh4Tf3`）。
 
 ### Added

@@ -1047,3 +1047,104 @@ async fn active_world_and_legacy_owner_can_be_enrolled_but_ownerless_cannot() {
     )
     .await;
 }
+
+/// 表示用の handle / room 名は additive に添える。ID（コマンド・認可の正本）は変えない。
+#[tokio::test]
+async fn invites_and_members_carry_display_handles_alongside_ids() {
+    let h = hub().await;
+    h.org("studio").await;
+    let bob = h.user("bob").await;
+    let org_id = h
+        .expect(
+            "GET",
+            "/v1/orgs/studio",
+            "alice",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await["usrId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    h.expect(
+        "POST",
+        "/v1/orgs/studio/invites",
+        "alice",
+        json!({"user":"@bob"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let orgs = h
+        .expect("GET", "/v1/orgs", "bob", Value::Null, StatusCode::OK)
+        .await;
+    let inv = &orgs["invites"][0];
+    assert_eq!(inv["orgUser"], org_id.as_str(), "{orgs}");
+    assert_eq!(inv["orgHandle"], "studio", "{orgs}");
+    assert_eq!(inv["inviterHandle"], "alice", "{orgs}");
+    assert_eq!(inv["inviteeUser"], bob.as_str(), "{orgs}");
+    assert_eq!(inv["inviteeHandle"], "bob", "{orgs}");
+    assert!(inv.get("roomName").is_none(), "{orgs}");
+    let detail = h
+        .expect(
+            "GET",
+            "/v1/orgs/studio",
+            "alice",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(detail["members"][0]["memberHandle"], "alice", "{detail}");
+    assert_eq!(detail["invites"][0]["inviteeHandle"], "bob", "{detail}");
+
+    let rm = h.room(None).await;
+    let base = format!("/v1/rooms/{rm}");
+    h.expect(
+        "POST",
+        &format!("{base}/invites"),
+        "alice",
+        json!({"user":"@bob"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let rooms = h
+        .expect("GET", "/v1/rooms", "bob", Value::Null, StatusCode::OK)
+        .await;
+    let inv = &rooms["invites"][0];
+    assert_eq!(inv["roomId"], rm.as_str(), "{rooms}");
+    assert_eq!(inv["roomName"], "Studio", "{rooms}");
+    assert_eq!(inv["inviterHandle"], "alice", "{rooms}");
+    assert_eq!(inv["inviteeHandle"], "bob", "{rooms}");
+    assert!(inv.get("orgHandle").is_none(), "{rooms}");
+    let detail = h
+        .expect("GET", &base, "alice", Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(
+        detail["members"][0]["memberUser"]
+            .as_str()
+            .map(|s| s.starts_with("usr_")),
+        Some(true)
+    );
+    assert_eq!(detail["members"][0]["memberHandle"], "alice", "{detail}");
+    assert_eq!(detail["invites"][0]["inviteeHandle"], "bob", "{detail}");
+
+    // handle 未取得の人は key 自体を出さない（旧クライアントにも無害な optional）。
+    let nameless = h.st.ensure_user("nameless").await.unwrap().usr_id;
+    h.expect(
+        "POST",
+        &format!("{base}/invites"),
+        "alice",
+        json!({"user":nameless}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let detail = h
+        .expect("GET", &base, "alice", Value::Null, StatusCode::OK)
+        .await;
+    let row = detail["invites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["inviteeUser"] == nameless.as_str())
+        .unwrap();
+    assert!(row.get("inviteeHandle").is_none(), "{detail}");
+}

@@ -334,6 +334,7 @@ mod tests {
             deleted: body.is_none(),
             created_at: "t".into(),
             deleted_at: body.is_none().then(|| "t2".into()),
+            sender_handle: None,
         }
     }
 

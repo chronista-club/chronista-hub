@@ -222,6 +222,9 @@ export async function runDomTests() {
                 inviterUser: "usr_bob",
                 role: "member",
                 createdAt: "2026-12-09T00:00:00Z",
+                orgHandle: "studio",
+                inviterHandle: "bob",
+                inviteeHandle: "mito",
               },
             ],
             rooms: [
@@ -241,6 +244,7 @@ export async function runDomTests() {
                 inviterUser: "usr_bob",
                 role: "member",
                 createdAt: "2026-12-09T00:00:00Z",
+                roomName: "Backroom",
               },
             ],
             humans: [
@@ -389,6 +393,14 @@ export async function runDomTests() {
           document.querySelector('[data-testid="room-unread-rm_1"]')?.textContent?.trim() === "2",
           "Unread pill shows lastSeq - readSeq = 2",
         );
+        // 招待トレイは @orgHandle / Room 名を出し、ID は出さない（コマンドは ID のまま）
+        const orgInviteRow = document.querySelector('[data-testid="org-invite-usr_org2"]')?.textContent ?? "";
+        assert(orgInviteRow.includes("@studio"), "Org invite shows @orgHandle: " + orgInviteRow);
+        assert(orgInviteRow.includes("from @bob"), "Org invite shows inviter handle: " + orgInviteRow);
+        assert(!orgInviteRow.includes("usr_"), "Org invite hides usr_ ids: " + orgInviteRow);
+        const roomInviteRow = document.querySelector('[data-testid="room-invite-rm_2"]')?.textContent ?? "";
+        assert(roomInviteRow.includes("Backroom"), "Room invite shows roomName: " + roomInviteRow);
+        assert(!roomInviteRow.includes("rm_2"), "Room invite hides room id when name is known: " + roomInviteRow);
         click('[data-testid="accept-org-usr_org2"]');
         await tick();
         assert(
@@ -419,6 +431,8 @@ export async function runDomTests() {
             createdAt: "2026-12-09T00:00:00Z",
             members: [
               { memberUser: "usr_alice", role: "owner", joinedAt: "2026-12-09T00:00:00Z" },
+              { memberUser: "usr_carol", role: "member", joinedAt: "2026-12-09T00:00:00Z", memberHandle: "carol" },
+              { memberUser: "usr_nameless", role: "member", joinedAt: "2026-12-09T00:00:00Z" },
             ],
             worlds: [],
             invites: [],
@@ -442,6 +456,7 @@ export async function runDomTests() {
                   deleted: false,
                   createdAt: "2026-12-09T01:00:00Z",
                   deletedAt: null,
+                  senderHandle: "bob",
                 },
                 {
                   msgId: "msg_2",
@@ -468,6 +483,12 @@ export async function runDomTests() {
           document.querySelector('[data-testid="msg-seq-2"]')?.getAttribute("data-sender-kind") === "vp-world",
           "VP World message rendered with vp-world sender kind",
         );
+
+        // 発言者は senderHandle → 自分 → メンバー → ID の順（usr_XXX を生で出さない）
+        const senderOf = (seq: number) =>
+          document.querySelector('[data-testid="msg-sender-' + seq + '"]')?.textContent?.trim();
+        assert(senderOf(1) === "@bob", "Human sender shows @senderHandle: " + senderOf(1));
+        assert(senderOf(2) === "nd_world_1", "World sender is not treated as a human: " + senderOf(2));
 
         // Toggle target agent@world and send message
         click('[data-testid="target-agent-world"]');
@@ -515,6 +536,7 @@ export async function runDomTests() {
             },
           },
         });
+        assert(senderOf(3) === "@mito", "Own message falls back to me.handle: " + senderOf(3));
         const textareaAfter = document.querySelector('[data-testid="message-input"]');
         const scrollAfter = document.querySelector('[data-testid="room-messages"]');
         assert(
@@ -566,6 +588,11 @@ export async function runDomTests() {
         click('[data-testid="room-drawer-toggle"]');
         await tick();
         assert(!!document.querySelector('[data-testid="room-drawer"]'), "Room drawer opened");
+        const memberText = (id: string) =>
+          document.querySelector('[data-testid="member-' + id + '"]')?.textContent?.trim();
+        assert(memberText("usr_alice") === "@mito", "Member list: self falls back to me.handle");
+        assert(memberText("usr_carol") === "@carol", "Member list: memberHandle shown");
+        assert(memberText("usr_nameless") === "usr_nameless", "Member list: id fallback without handle");
         click('[data-testid="quick-enroll-nd_world_1"]');
         await tick();
         assert(

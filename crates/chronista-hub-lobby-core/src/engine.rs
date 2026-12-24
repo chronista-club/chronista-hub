@@ -1212,6 +1212,7 @@ mod tests {
             deleted: false,
             created_at: "t".into(),
             deleted_at: None,
+            sender_handle: None,
         });
         assert_eq!(delivered_seq_cap(&b), 210);
     }

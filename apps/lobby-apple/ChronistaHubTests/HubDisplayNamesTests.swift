@@ -1,0 +1,114 @@
+import XCTest
+@testable import ChronistaHub
+
+final class HubDisplayNamesTests: XCTestCase {
+    private func message(
+        senderId: String,
+        kind: AppleSenderKind = .human,
+        handle: String? = nil
+    ) -> AppleRoomMessage {
+        AppleRoomMessage(
+            msgId: "msg_1",
+            roomId: "rm_1",
+            seq: 1,
+            senderKind: kind,
+            senderId: senderId,
+            body: "hi",
+            target: nil,
+            deleted: false,
+            createdAt: "2026-12-24T00:00:00Z",
+            deletedAt: nil,
+            senderHandle: handle
+        )
+    }
+
+    private func me(_ usrId: String, handle: String?) -> AppleMeProfile {
+        AppleMeProfile(
+            usrId: usrId,
+            handle: handle,
+            displayName: nil,
+            canonicalPath: nil,
+            creoSub: nil,
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+    }
+
+    private func member(_ usrId: String, handle: String?) -> AppleMember {
+        AppleMember(memberUser: usrId, role: "member", joinedAt: "t", memberHandle: handle)
+    }
+
+    private func invite(
+        orgUser: String? = nil,
+        roomId: String? = nil,
+        orgHandle: String? = nil,
+        roomName: String? = nil,
+        inviterHandle: String? = nil
+    ) -> AppleInvite {
+        AppleInvite(
+            orgUser: orgUser,
+            roomId: roomId,
+            inviteeUser: "usr_me",
+            inviterUser: "usr_alice",
+            role: nil,
+            createdAt: "t",
+            orgHandle: orgHandle,
+            roomName: roomName,
+            inviterHandle: inviterHandle,
+            inviteeHandle: nil
+        )
+    }
+
+    func testSenderPrefersHubHandleOverEverything() {
+        let msg = message(senderId: "usr_bob", handle: "bob")
+        XCTAssertEqual(
+            HubDisplayNames.sender(msg, me: me("usr_bob", handle: "old"), members: []),
+            "@bob"
+        )
+    }
+
+    func testSenderFallsBackToMeThenMembersThenId() {
+        let members = [member("usr_carol", handle: "carol")]
+        XCTAssertEqual(
+            HubDisplayNames.sender(message(senderId: "usr_me"), me: me("usr_me", handle: "mako"), members: members),
+            "@mako"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.sender(message(senderId: "usr_carol"), me: me("usr_me", handle: "mako"), members: members),
+            "@carol"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.sender(message(senderId: "usr_XXX"), me: nil, members: members),
+            "usr_XXX"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.sender(message(senderId: "usr_carol", handle: ""), me: nil, members: []),
+            "usr_carol"
+        )
+    }
+
+    func testWorldSenderIsNeverResolvedAsAHuman() {
+        let msg = message(senderId: "usr_me", kind: .vpWorld)
+        XCTAssertEqual(HubDisplayNames.sender(msg, me: me("usr_me", handle: "mako"), members: []), "usr_me")
+    }
+
+    func testMemberPrefersHandleThenMeThenId() {
+        XCTAssertEqual(HubDisplayNames.member(member("usr_a", handle: "alice"), me: nil), "@alice")
+        XCTAssertEqual(HubDisplayNames.member(member("usr_me", handle: nil), me: me("usr_me", handle: "mako")), "@mako")
+        XCTAssertEqual(HubDisplayNames.member(member("usr_x", handle: nil), me: nil), "usr_x")
+    }
+
+    func testInviteTrayPrefersOrgHandleAndRoomNameWithInviter() {
+        let org = invite(orgUser: "usr_org", orgHandle: "studio", inviterHandle: "alice")
+        XCTAssertEqual(HubDisplayNames.orgInvite(org), "@studio")
+        XCTAssertEqual(HubDisplayNames.inviter(org), "@alice")
+        let room = invite(roomId: "rm_1", roomName: "Studio")
+        XCTAssertEqual(HubDisplayNames.roomInvite(room), "Studio")
+        XCTAssertNil(HubDisplayNames.inviter(room))
+    }
+
+    func testInviteTrayFallsBackToIdsOnOlderServers() {
+        XCTAssertEqual(HubDisplayNames.orgInvite(invite(orgUser: "usr_org")), "usr_org")
+        XCTAssertEqual(HubDisplayNames.roomInvite(invite(roomId: "rm_1", roomName: "")), "rm_1")
+    }
+}

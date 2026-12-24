@@ -69,7 +69,7 @@ struct RoomDetailSheet: View {
                 } else {
                     ForEach(members, id: \.memberUser) { member in
                         HStack {
-                            Text(member.memberUser)
+                            Text(HubDisplayNames.member(member, me: store.me))
                                 .creoText(.bodyHelper)
                                 .foregroundStyle(theme.textPrimary)
                             Spacer()

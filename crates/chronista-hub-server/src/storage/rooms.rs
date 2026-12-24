@@ -379,22 +379,42 @@ impl Storage {
         } else {
             ("room_invite", "room_id AS roomId")
         };
-        self.room_query(
-            &format!(
-                "SELECT {fields}, invitee_user AS inviteeUser, inviter_user AS inviterUser,
+        let mut rows: Vec<Value> = self
+            .room_query(
+                &format!(
+                    "SELECT {fields}, invitee_user AS inviteeUser, inviter_user AS inviterUser,
             <string> created_at AS createdAt FROM {table} WHERE invitee_user = $user"
-            ),
-            json!({"user":user}),
-        )
-        .await
+                ),
+                json!({"user":user}),
+            )
+            .await?;
+        self.attach_display_names(rows.iter_mut()).await?;
+        Ok(rows)
     }
 
-    pub async fn scope_members(&self, scope: &MembershipScope) -> anyhow::Result<Vec<Value>> {
+    /// `GetOrg` / `GetRoom` の members と invites（`with_invites = false` なら空）。表示名は両方まとめて 1 回で解決する。
+    pub async fn scope_roster(
+        &self,
+        scope: &MembershipScope,
+        with_invites: bool,
+    ) -> anyhow::Result<(Vec<Value>, Vec<Value>)> {
+        let mut members = self.scope_members(scope).await?;
+        let mut invites = if with_invites {
+            self.scope_invites(scope).await?
+        } else {
+            Vec::new()
+        };
+        self.attach_display_names(members.iter_mut().chain(invites.iter_mut()))
+            .await?;
+        Ok((members, invites))
+    }
+
+    async fn scope_members(&self, scope: &MembershipScope) -> anyhow::Result<Vec<Value>> {
         let (members, _, key) = scope.tables();
         self.room_query(&format!("SELECT member_user AS memberUser, role, <string> joined_at AS joinedAt FROM {members} WHERE {key} = $scope"), json!({"scope":scope.id()})).await
     }
 
-    pub async fn scope_invites(&self, scope: &MembershipScope) -> anyhow::Result<Vec<Value>> {
+    async fn scope_invites(&self, scope: &MembershipScope) -> anyhow::Result<Vec<Value>> {
         let (_, invites, key) = scope.tables();
         let role = if matches!(scope, MembershipScope::Org(_)) {
             "role,"

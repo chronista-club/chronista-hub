@@ -88,10 +88,13 @@ impl RoomSubscription {
                 let id = event.data["msgId"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("missing message id"))?;
+                let sender_handle = event.data["senderHandle"].as_str().map(str::to_string);
                 self.storage
                     .room_message(&self.room, &self.caller, worlds, id)
                     .await
-                    .map(|message| {
+                    .map(|mut message| {
+                        // 同じ msg_id の送信者は変わらない。一括解決済みの handle を引き継ぐ。
+                        message.sender_handle = sender_handle;
                         let name = if message.deleted {
                             self.deleted.insert(message.msg_id.clone());
                             "message_deleted"
@@ -176,7 +179,7 @@ impl RoomSubscription {
             }
             if let Some(message) = self.pending.front() {
                 // Re-read before emitting: a queued body may have been erased since notification.
-                let latest = match self
+                let mut latest = match self
                     .storage
                     .room_message(&self.room, &self.caller, worlds, &message.msg_id)
                     .await
@@ -195,7 +198,10 @@ impl RoomSubscription {
                 if version != self.hub.membership_version() {
                     continue;
                 }
-                self.pending.pop_front();
+                // 送信者は msg_id ごとに不変。`mailbox_changes` で一括解決した handle を引き継ぐ。
+                if let Some(queued) = self.pending.pop_front() {
+                    latest.sender_handle = queued.sender_handle;
+                }
                 self.cursor = self.cursor.max(latest.seq);
                 let name = if latest.deleted {
                     self.deleted.insert(latest.msg_id.clone());
