@@ -20,7 +20,16 @@ import type {
   Visibility,
   WorldEntry,
 } from "../bridge";
-import { atHandle, inviteLabel, memberLabel, senderLabel } from "../bridge";
+import {
+  atHandle,
+  canManageOrg,
+  describeHubError,
+  errorContextFor,
+  inviteeLabel,
+  inviteLabel,
+  memberLabel,
+  senderLabel,
+} from "../bridge";
 import {
   applyDocumentTheme,
   LOBBY_THEMES,
@@ -112,7 +121,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setNotice({ tone: "error", text: ev.message });
       }
     } else if (push.kind === "commandResult" && !push.ok && push.error) {
-      setNotice({ tone: "error", text: push.error });
+      setNotice({
+        tone: "error",
+        text: describeHubError(push.error, errorContextFor(push.cmd)),
+      });
     }
   });
   onCleanup(unsub);
@@ -1342,44 +1354,108 @@ export function LobbySurface(props: LobbySurfaceProps) {
               </Show>
 
               <Show when={activeOrgManage()} keyed>
-                {(orgHandle) => (
-                  <form
-                    class="lobby-card"
-                    data-testid="org-invite-form"
-                    onSubmit={(ev) => {
-                      ev.preventDefault();
-                      const u = orgInviteUserDraft().trim();
-                      if (!u) return;
-                      void props.bridge
-                        .send({
-                          cmd: "inviteOrgMember",
-                          handle: orgHandle,
-                          user: u,
-                          role: "member",
-                        })
-                        .then((r) => {
-                          if (r.ok) setOrgInviteUserDraft("");
-                        });
-                    }}
-                  >
-                    <span class="lobby-muted">@{orgHandle} にメンバーを招待</span>
-                    <div class="lobby-inline-row">
-                      <input
-                        type="text"
-                        class="lobby-input"
-                        placeholder="@handle"
-                        aria-label="Org 招待先"
-                        value={orgInviteUserDraft()}
-                        onInput={(ev) =>
-                          setOrgInviteUserDraft(ev.currentTarget.value)
-                        }
-                      />
-                      <button type="submit" class="lobby-btn">
-                        招待
-                      </button>
+                {(orgHandle) => {
+                  // 権限は Org 一覧の role で決める（詳細の取得中にフォームがチラつかない）。
+                  const canManage = () =>
+                    canManageOrg(
+                      snapshot().orgs.find((o) => o.handle === orgHandle)?.role,
+                    );
+                  const detail = () => hostState().orgDetails[orgHandle];
+                  return (
+                    <div class="lobby-card" data-testid="org-manage-card">
+                      <span class="lobby-muted">@{orgHandle} のメンバー</span>
+                      <Show when={!detail()}>
+                        <span
+                          class="lobby-muted"
+                          data-testid="org-members-loading"
+                        >
+                          読み込み中…
+                        </span>
+                      </Show>
+                      <For each={detail()?.members ?? []}>
+                        {(member) => (
+                          <div
+                            class="lobby-inline-row"
+                            data-testid={`org-member-${member.memberUser}`}
+                          >
+                            <span>{memberLabel(member, me())}</span>
+                            <span class="lobby-badge">{member.role}</span>
+                          </div>
+                        )}
+                      </For>
+
+                      <Show when={(detail()?.invites.length ?? 0) > 0}>
+                        <span class="lobby-muted">招待中</span>
+                        <For each={detail()?.invites ?? []}>
+                          {(inv: Invite) => (
+                            <div
+                              class="lobby-inline-row"
+                              data-testid={`org-pending-${inv.inviteeUser}`}
+                            >
+                              <span>{inviteeLabel(inv)}</span>
+                              <Show when={canManage()}>
+                                <button
+                                  type="button"
+                                  class="lobby-btn"
+                                  data-testid={`cancel-org-invite-${inv.inviteeUser}`}
+                                  onClick={() =>
+                                    void props.bridge.send({
+                                      cmd: "cancelOrgInvite",
+                                      handle: orgHandle,
+                                      user: inv.inviteeUser,
+                                    })
+                                  }
+                                >
+                                  取消
+                                </button>
+                              </Show>
+                            </div>
+                          )}
+                        </For>
+                      </Show>
+
+                      <Show when={canManage()}>
+                        <form
+                          data-testid="org-invite-form"
+                          onSubmit={(ev) => {
+                            ev.preventDefault();
+                            const u = orgInviteUserDraft().trim();
+                            if (!u) return;
+                            void props.bridge
+                              .send({
+                                cmd: "inviteOrgMember",
+                                handle: orgHandle,
+                                user: u,
+                                role: "member",
+                              })
+                              .then((r) => {
+                                if (r.ok) setOrgInviteUserDraft("");
+                              });
+                          }}
+                        >
+                          <span class="lobby-muted">
+                            @{orgHandle} にメンバーを招待
+                          </span>
+                          <div class="lobby-inline-row">
+                            <input
+                              type="text"
+                              class="lobby-input"
+                              placeholder="@handle"
+                              aria-label="Org 招待先"
+                              value={orgInviteUserDraft()}
+                              onInput={(ev) =>
+                                setOrgInviteUserDraft(ev.currentTarget.value)
+                              }
+                            />
+                            <button type="submit" class="lobby-btn">
+                              招待
+                            </button>
+                          </div>
+                        </form>
+                      </Show>
                     </div>
-                  </form>
-                )}
+                  );
+                }}
               </Show>
 
               {/* Rooms List */}

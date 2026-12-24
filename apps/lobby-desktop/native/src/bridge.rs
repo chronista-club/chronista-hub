@@ -1136,6 +1136,23 @@ async fn refresh_room_detail_in_bg(
     });
 }
 
+/// 招待・取消・除名の後に Org 詳細（メンバー・招待中）を取り直す。
+/// 取れない（自分が抜けた・権限を失った）ときは何も送らず、古い詳細は Org 一覧の更新で消える。
+async fn refresh_org_detail_in_bg(
+    engine: &Arc<LobbyEngine>,
+    generation: u64,
+    tx: &mpsc::UnboundedSender<ActorMsg>,
+    handle: &str,
+) {
+    if let Ok(detail) = engine.organization(handle).await {
+        let _ = tx.send(ActorMsg::OrgDetailFetched {
+            generation,
+            handle: handle.to_string(),
+            detail,
+        });
+    }
+}
+
 async fn execute_engine_command(
     engine: &Arc<LobbyEngine>,
     generation: u64,
@@ -1209,26 +1226,28 @@ async fn execute_engine_command(
                 .invite_org_member(&handle, &user, &role)
                 .await
                 .map_err(map_err)?;
-            if let Ok(detail) = engine.organization(&handle).await {
-                let _ = tx.send(ActorMsg::OrgDetailFetched {
-                    generation,
-                    handle,
-                    detail,
-                });
-            }
+            refresh_org_detail_in_bg(engine, generation, tx, &handle).await;
             Ok(())
         }
         UiCommand::AcceptOrgInvite { handle } => {
             engine.accept_org_invite(&handle).await.map_err(map_err)
         }
-        UiCommand::CancelOrgInvite { handle, user } => engine
-            .cancel_org_invite(&handle, &user)
-            .await
-            .map_err(map_err),
-        UiCommand::RemoveOrgMember { handle, user } => engine
-            .remove_org_member(&handle, &user)
-            .await
-            .map_err(map_err),
+        UiCommand::CancelOrgInvite { handle, user } => {
+            engine
+                .cancel_org_invite(&handle, &user)
+                .await
+                .map_err(map_err)?;
+            refresh_org_detail_in_bg(engine, generation, tx, &handle).await;
+            Ok(())
+        }
+        UiCommand::RemoveOrgMember { handle, user } => {
+            engine
+                .remove_org_member(&handle, &user)
+                .await
+                .map_err(map_err)?;
+            refresh_org_detail_in_bg(engine, generation, tx, &handle).await;
+            Ok(())
+        }
         UiCommand::CreateRoom { name, org } => engine
             .create_room(&name, org.as_deref())
             .await
