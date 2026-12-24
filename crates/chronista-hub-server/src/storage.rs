@@ -1,5 +1,6 @@
 mod mailbox;
 pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, RoomMessage};
+mod display;
 mod rooms;
 pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault, RoomOptions, RoomPatch};
 mod front_door;

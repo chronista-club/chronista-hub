@@ -20,6 +20,7 @@ import type {
   Visibility,
   WorldEntry,
 } from "../bridge";
+import { atHandle, inviteLabel, memberLabel, senderLabel } from "../bridge";
 import {
   applyDocumentTheme,
   LOBBY_THEMES,
@@ -1133,7 +1134,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           class="lobby-invite-row"
                           data-testid={`org-invite-${orgRef}`}
                         >
-                          <span>Org 招待: {orgRef}</span>
+                          <span>
+                            Org 招待: {inviteLabel(inv)}
+                            <Show when={atHandle(inv.inviterHandle)} keyed>
+                              {(by) => <span class="lobby-muted"> from {by}</span>}
+                            </Show>
+                          </span>
                           <div class="lobby-inline-row">
                             <button
                               type="button"
@@ -1175,7 +1181,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           class="lobby-invite-row"
                           data-testid={`room-invite-${roomId}`}
                         >
-                          <span>Room 招待: {roomId}</span>
+                          <span>
+                            Room 招待: {inviteLabel(inv)}
+                            <Show when={atHandle(inv.inviterHandle)} keyed>
+                              {(by) => <span class="lobby-muted"> from {by}</span>}
+                            </Show>
+                          </span>
                           <div class="lobby-inline-row">
                             <button
                               type="button"
@@ -1505,12 +1516,15 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                   <Show when={msg.senderKind === "vp-world"}>
                                     <span class="lobby-badge">World</span>
                                   </Show>
-                                  <span>
-                                    {msg.senderId === me()?.usrId
-                                      ? me()?.handle
-                                        ? `@${me()!.handle}`
-                                        : msg.senderId
-                                      : msg.senderId}
+                                  <span data-testid={`msg-sender-${msg.seq}`}>
+                                    {senderLabel(
+                                      msg,
+                                      me(),
+                                      hostState().activeRoomDetail?.roomId ===
+                                        msg.roomId
+                                        ? hostState().activeRoomDetail?.members
+                                        : [],
+                                    )}
                                   </span>
                                   <Show
                                     when={!msg.deleted ? msg.target : null}
@@ -1662,7 +1676,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             >
                               {(member) => (
                                 <div class="lobby-inline-row">
-                                  <span>{member.memberUser}</span>
+                                  <span data-testid={`member-${member.memberUser}`}>
+                                    {memberLabel(member, me())}
+                                  </span>
                                   <span class="lobby-badge">{member.role}</span>
                                 </div>
                               )}

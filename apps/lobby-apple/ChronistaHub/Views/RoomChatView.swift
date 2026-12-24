@@ -144,12 +144,9 @@ struct RoomChatView: View {
     }
 
     private func senderDisplay(for msg: AppleRoomMessage) -> String {
-        if let me = store.me, msg.senderId == me.usrId {
-            if let handle = me.handle {
-                return "@\(handle)"
-            }
-        }
-        return msg.senderId
+        let detail = store.hostState.activeRoomDetail
+        let members = detail?.room.roomId == msg.roomId ? detail?.members ?? [] : []
+        return HubDisplayNames.sender(msg, me: store.me, members: members)
     }
 
     private var composerBar: some View {

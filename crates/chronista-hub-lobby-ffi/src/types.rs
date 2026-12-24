@@ -314,6 +314,8 @@ pub struct AppleMember {
     pub member_user: String,
     pub role: String,
     pub joined_at: String,
+    /// 表示用 `@handle`（handle 未取得・旧サーバーは `None`）。`member_user` が正本。
+    pub member_handle: Option<String>,
 }
 
 impl From<Member> for AppleMember {
@@ -322,6 +324,7 @@ impl From<Member> for AppleMember {
             member_user: v.member_user,
             role: v.role,
             joined_at: v.joined_at,
+            member_handle: v.member_handle,
         }
     }
 }
@@ -334,6 +337,11 @@ pub struct AppleInvite {
     pub inviter_user: String,
     pub role: Option<String>,
     pub created_at: String,
+    /// 表示用（旧サーバーは `None`）。参加・辞退のコマンドは ID を使う。
+    pub org_handle: Option<String>,
+    pub room_name: Option<String>,
+    pub inviter_handle: Option<String>,
+    pub invitee_handle: Option<String>,
 }
 
 impl From<Invite> for AppleInvite {
@@ -345,6 +353,10 @@ impl From<Invite> for AppleInvite {
             inviter_user: v.inviter_user,
             role: v.role,
             created_at: v.created_at,
+            org_handle: v.org_handle,
+            room_name: v.room_name,
+            inviter_handle: v.inviter_handle,
+            invitee_handle: v.invitee_handle,
         }
     }
 }
@@ -433,6 +445,8 @@ pub struct AppleRoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
+    /// 表示用 `@handle`（World の発言・handle 未取得・旧サーバーは `None`）。`sender_id` が正本。
+    pub sender_handle: Option<String>,
 }
 
 impl From<RoomMessage> for AppleRoomMessage {
@@ -448,6 +462,7 @@ impl From<RoomMessage> for AppleRoomMessage {
             deleted: v.deleted,
             created_at: v.created_at,
             deleted_at: v.deleted_at,
+            sender_handle: v.sender_handle,
         }
     }
 }

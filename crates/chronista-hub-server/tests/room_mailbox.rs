@@ -1134,3 +1134,207 @@ async fn bounded_snapshot_streams_large_backlog_without_skipping() {
     );
     server.shutdown().await.unwrap();
 }
+
+/// 送信者の `@handle` は表示用に添えるだけ。`senderId` は正本のまま、World 送信には付かない。
+#[tokio::test]
+async fn messages_carry_sender_handle_on_every_read_path() {
+    let h = hub().await;
+    let alice = h.user("alice").await;
+    let room = h.room(None).await;
+    let base = format!("/v1/rooms/{room}");
+    h.member(&base, "bob").await;
+    let url = format!("{base}/messages");
+    let posted = h
+        .expect(
+            "POST",
+            &url,
+            "alice",
+            json!({"body":"hi"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(posted["senderId"], alice.as_str());
+    assert_eq!(posted["senderHandle"], "alice", "{posted}");
+    h.expect(
+        "POST",
+        &url,
+        "bob",
+        json!({"body":"yo"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let page = h
+        .expect("GET", &url, "bob", Value::Null, StatusCode::OK)
+        .await;
+    let handles: Vec<_> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m["senderHandle"].clone())
+        .collect();
+    assert_eq!(handles, vec![json!("alice"), json!("bob")], "{page}");
+
+    let deleted = h
+        .expect(
+            "DELETE",
+            &format!("{url}/{}", posted["msgId"].as_str().unwrap()),
+            "alice",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(deleted["deleted"], true);
+    assert_eq!(deleted["senderHandle"], "alice", "{deleted}");
+
+    let response =
+        h.r.clone()
+            .oneshot(request(
+                "GET",
+                &format!("{base}/events?after_seq=0"),
+                "bob",
+                Value::Null,
+            ))
+            .await
+            .unwrap();
+    let mut body = response.into_body();
+    let snapshot = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let snapshot = String::from_utf8(snapshot.into_data().unwrap().to_vec()).unwrap();
+    assert!(snapshot.contains(r#""senderHandle":"bob""#), "{snapshot}");
+    h.expect(
+        "POST",
+        &url,
+        "alice",
+        json!({"body":"live"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let live = tokio::time::timeout(Duration::from_secs(2), body.frame())
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap();
+    let live = String::from_utf8(live.into_data().unwrap().to_vec()).unwrap();
+    assert!(live.contains(r#""senderHandle":"alice""#), "{live}");
+}
+
+/// handle が引けない発言（World・handle 未取得）は key ごと省く。公開 Room の非メンバー読取にも handle は付く。
+#[tokio::test]
+async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads() {
+    let h = hub().await;
+    h.org("studio").await;
+    h.member("/v1/orgs/studio", "bob").await;
+    let bob = h.st.ensure_user("bob").await.unwrap().usr_id;
+    h.world("nd_bob", &bob).await;
+    let room = h.room(Some("studio")).await;
+    let base = format!("/v1/rooms/{room}");
+    h.expect(
+        "POST",
+        &format!("{base}/worlds"),
+        "bob",
+        json!({"nodeId":"nd_bob"}),
+        StatusCode::CREATED,
+    )
+    .await;
+    let nameless = h.st.ensure_user("nameless").await.unwrap().usr_id;
+    h.expect(
+        "POST",
+        &format!("{base}/invites"),
+        "alice",
+        json!({"user":nameless}),
+        StatusCode::CREATED,
+    )
+    .await;
+    h.expect(
+        "POST",
+        &format!("{base}/invites/accept"),
+        "nameless",
+        json!({}),
+        StatusCode::OK,
+    )
+    .await;
+    let url = format!("{base}/messages");
+    let silent = h
+        .expect(
+            "POST",
+            &url,
+            "nameless",
+            json!({"body":"no handle yet"}),
+            StatusCode::CREATED,
+        )
+        .await;
+    assert_eq!(silent["senderId"], nameless.as_str());
+    assert!(silent.get("senderHandle").is_none(), "{silent}");
+
+    // World の発言（Unison の as_world）には付かない。
+    use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
+    use unison::ProtocolClient;
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let server = spawn_unison_with_presence(
+        "[::1]:0",
+        UnisonCert::Dev,
+        None,
+        Arc::new(StubVerifier),
+        true,
+        h.st.clone(),
+        h.presence.clone(),
+    )
+    .await
+    .unwrap();
+    let client = ProtocolClient::insecure_localhost().unwrap();
+    client
+        .connect_with_credential(&server.local_addr().to_string(), jwt("bob").as_bytes())
+        .await
+        .unwrap();
+    let nodes = client.open_channel("nodes").await.unwrap();
+    let registered: Value = nodes
+        .request(
+            "Register",
+            &json!({"node_id":"nd_bob","handle":"bob-world"}),
+        )
+        .await
+        .unwrap();
+    assert!(registered.get("error").is_none(), "{registered}");
+    let rooms = client.open_channel("rooms").await.unwrap();
+    let world: Value = rooms
+        .request(
+            "SendMessage",
+            &json!({"room_id":room,"body":"from world","as_world":"nd_bob"}),
+        )
+        .await
+        .unwrap();
+    assert_eq!(world["senderKind"], "vp-world", "{world}");
+    assert!(world.get("senderHandle").is_none(), "{world}");
+    let human: Value = rooms
+        .request("SendMessage", &json!({"room_id":room,"body":"from bob"}))
+        .await
+        .unwrap();
+    assert_eq!(human["senderHandle"], "bob", "{human}");
+
+    // 公開 Room は非メンバーも読める。読取経路でも handle が付く。
+    let alice = h.st.ensure_user("alice").await.unwrap().usr_id;
+    h.st.update_room(
+        &alice,
+        &room,
+        chronista_hub_server::storage::RoomPatch {
+            is_public: Some(true),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    h.user("carol").await;
+    let page = h
+        .expect("GET", &url, "carol", Value::Null, StatusCode::OK)
+        .await;
+    let by_seq: Vec<_> = page["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|m| m.get("senderHandle").cloned())
+        .collect();
+    assert_eq!(by_seq, vec![None, None, Some(json!("bob"))], "{page}");
+}
