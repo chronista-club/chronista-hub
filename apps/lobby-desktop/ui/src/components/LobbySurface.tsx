@@ -107,6 +107,15 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const unsub = props.bridge.subscribe((push) => {
     if (push.kind === "state") {
       setHostState(push.state);
+      // 抜けた・外された Org の管理カードは閉じる（iOS の HubStore と同じ）。
+      const managed = activeOrgManage();
+      if (
+        managed &&
+        !push.state.snapshot.orgs.some((o) => o.handle === managed)
+      ) {
+        setActiveOrgManage(null);
+        setOrgInviteUserDraft("");
+      }
     } else if (push.kind === "event") {
       const ev = push.event;
       if (ev.type === "roomRevoked") {

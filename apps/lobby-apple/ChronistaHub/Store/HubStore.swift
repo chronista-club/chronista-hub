@@ -959,7 +959,12 @@ public final class HubStore: ObservableObject {
         } else {
             activeOrgManage = handle
             Task {
-                try? await controller.getOrgDetail(handle: handle)
+                do {
+                    try await controller.getOrgDetail(handle: handle)
+                } catch {
+                    // 黙って捨てると管理カードが「読み込み中…」のまま理由が分からない。
+                    reportError(error)
+                }
             }
         }
     }

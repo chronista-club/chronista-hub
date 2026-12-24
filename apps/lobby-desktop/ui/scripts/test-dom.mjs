@@ -464,6 +464,12 @@ export async function runDomTests() {
         );
         const pendingRow = document.querySelector('[data-testid="org-pending-usr_bob"]')?.textContent ?? "";
         assert(pendingRow.includes("@bob") && !pendingRow.includes("usr_bob"), "Pending invite shows @handle: " + pendingRow);
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            orgs: state.snapshot.orgs.map((o) => ({ ...o, role: "admin" })),
+          },
+        });
         click('[data-testid="cancel-org-invite-usr_bob"]');
         await tick();
         assert(
@@ -493,12 +499,15 @@ export async function runDomTests() {
         assert(!document.querySelector('[data-testid="org-invite-form"]'), "Member does not see invite form");
         assert(!document.querySelector('[data-testid="cancel-org-invite-usr_bob"]'), "Member does not see cancel button");
         assert(orgMemberRow("usr_dan").includes("@dan"), "Member still sees member list");
-        await pushState({
-          snapshot: {
-            ...state.snapshot,
-            orgs: state.snapshot.orgs.map((o) => ({ ...o, role: "owner" })),
-          },
-        });
+        // Org から外れた（一覧から消えた）らカードも閉じ、戻ってきても勝手に開かない
+        const orgsBeforeRemoval = state.snapshot.orgs.map((o) => ({ ...o, role: "owner" }));
+        await pushState({ snapshot: { ...state.snapshot, orgs: [] }, orgDetails: {} });
+        assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card closes when org leaves snapshot.orgs");
+        await pushState({ snapshot: { ...state.snapshot, orgs: orgsBeforeRemoval } });
+        assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card stays closed after org returns");
+        click('[data-testid="org-chip-chronista"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="org-manage-card"]'), "Org card reopens on chip click");
         click('[data-testid="org-chip-chronista"]');
         await tick();
         assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card closes on second chip click");

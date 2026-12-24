@@ -198,7 +198,7 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         None,
         Arc::new(StubVerifier),
         true,
-        storage,
+        storage.clone(),
         presence,
     )
     .await?;
@@ -420,6 +420,30 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     drain
         .wait_state("org created", |s| {
             s.snapshot.orgs.iter().any(|o| o.handle == "spatial-org")
+        })
+        .await?;
+
+    // 7a. Org 管理カード: 招待すると招待中一覧に載り、取消すと詳細が取り直されて消える
+    let bob = storage.ensure_user("auth0|bob-ffi-e2e").await?;
+    storage.claim_handle(&bob.usr_id, "bob-ffi-e2e").await?;
+    controller
+        .invite_org_member("spatial-org".into(), "bob-ffi-e2e".into(), "member".into())
+        .await?;
+    drain
+        .wait_state("org detail lists pending invite", |s| {
+            s.org_details
+                .get("spatial-org")
+                .is_some_and(|d| d.invites.iter().any(|i| i.invitee_user == bob.usr_id))
+        })
+        .await?;
+    controller
+        .cancel_org_invite("spatial-org".into(), bob.usr_id.clone())
+        .await?;
+    drain
+        .wait_state("org detail refetched after cancel", |s| {
+            s.org_details
+                .get("spatial-org")
+                .is_some_and(|d| d.invites.is_empty())
         })
         .await?;
 
