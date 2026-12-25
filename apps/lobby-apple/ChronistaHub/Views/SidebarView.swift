@@ -414,21 +414,7 @@ struct SidebarView: View {
             }
 
             if let orgHandle = store.activeOrgManage {
-                CreoCard(variant: .default, padding: .s) {
-                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                        Text("@\(orgHandle) にメンバーを招待")
-                            .creoText(.bodyCaption)
-                            .foregroundStyle(theme.textSecondary)
-                        HStack(spacing: CreoUITokens.spacingXs) {
-                            CreoTextField("@handle", text: $store.orgInviteUserDraft, size: .s)
-                                .textInputAutocapitalization(.never)
-                                .autocorrectionDisabled()
-                            CreoButton("招待", variant: .secondary, size: .s) {
-                                store.inviteOrgMember(orgHandle: orgHandle)
-                            }
-                        }
-                    }
-                }
+                orgManageCard(orgHandle)
             }
 
             if store.snapshot.rooms.isEmpty {
@@ -439,6 +425,72 @@ struct SidebarView: View {
                 VStack(spacing: 6) {
                     ForEach(store.snapshot.rooms, id: \.roomId) { room in
                         roomRow(room)
+                    }
+                }
+            }
+        }
+    }
+
+    /// `@org` 管理カード: メンバー一覧・招待中一覧（管理者は取消）・招待フォーム（管理者のみ）。
+    /// 権限は `snapshot.orgs` の role で決める（詳細の取得中にフォームがチラつかない）。
+    private func orgManageCard(_ orgHandle: String) -> some View {
+        let detail = store.hostState.orgDetails[orgHandle]
+        let canManage = store.canManageOrg(orgHandle)
+
+        return CreoCard(variant: .default, padding: .s) {
+            VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                Text("@\(orgHandle) のメンバー")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+
+                if let detail {
+                    ForEach(detail.members, id: \.memberUser) { member in
+                        HStack {
+                            Text(HubDisplayNames.member(member, me: store.me))
+                                .creoText(.bodyHelper)
+                                .foregroundStyle(theme.textPrimary)
+                                .lineLimit(1)
+                            Spacer()
+                            CreoBadge(member.role, variant: .neutral, size: .s)
+                        }
+                    }
+
+                    if !detail.invites.isEmpty {
+                        Text("招待中")
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textSecondary)
+                        ForEach(detail.invites, id: \.inviteeUser) { inv in
+                            HStack {
+                                Text(HubDisplayNames.invitee(inv))
+                                    .creoText(.bodyHelper)
+                                    .foregroundStyle(theme.textPrimary)
+                                    .lineLimit(1)
+                                Spacer()
+                                if canManage {
+                                    CreoButton("取消", variant: .ghost, size: .s) {
+                                        store.cancelOrgInvite(orgHandle: orgHandle, user: inv.inviteeUser)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else {
+                    Text("読み込み中…")
+                        .creoText(.bodyCaption)
+                        .foregroundStyle(theme.textTertiary)
+                }
+
+                if canManage {
+                    Text("@\(orgHandle) にメンバーを招待")
+                        .creoText(.bodyCaption)
+                        .foregroundStyle(theme.textSecondary)
+                    HStack(spacing: CreoUITokens.spacingXs) {
+                        CreoTextField("@handle", text: $store.orgInviteUserDraft, size: .s)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        CreoButton("招待", variant: .secondary, size: .s) {
+                            store.inviteOrgMember(orgHandle: orgHandle)
+                        }
                     }
                 }
             }

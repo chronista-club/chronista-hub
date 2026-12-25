@@ -676,6 +676,10 @@ impl LobbyBridgeHost {
         self.state
             .room_progress
             .retain(|room_id, _| valid_rooms.contains(room_id));
+        // 抜けた・外された Org の詳細（メンバー・招待中）を残さない（FFI と同じ）。
+        self.state
+            .org_details
+            .retain(|h, _| snapshot.orgs.iter().any(|o| &o.handle == h));
 
         if let Some(usr) = &usr_id {
             for room in &snapshot.rooms {
@@ -877,6 +881,7 @@ impl LobbyBridgeHost {
                         .active_engine
                         .as_ref()
                         .is_some_and(|e| e.generation == generation)
+                        && self.state.snapshot.orgs.iter().any(|o| o.handle == handle)
                     {
                         self.state.org_details.insert(handle, detail);
                         self.push_state();
@@ -1136,6 +1141,24 @@ async fn refresh_room_detail_in_bg(
     });
 }
 
+/// 招待・取消・除名の後に Org 詳細（メンバー・招待中）を取り直す（応答を返す前に await する）。
+/// 取れない（自分が抜けた・権限を失った）ときは何も送らない。古い詳細は `apply_snapshot` が
+/// Org 一覧に無い handle を `retain` で落とす。
+async fn refresh_org_detail(
+    engine: &Arc<LobbyEngine>,
+    generation: u64,
+    tx: &mpsc::UnboundedSender<ActorMsg>,
+    handle: &str,
+) {
+    if let Ok(detail) = engine.organization(handle).await {
+        let _ = tx.send(ActorMsg::OrgDetailFetched {
+            generation,
+            handle: handle.to_string(),
+            detail,
+        });
+    }
+}
+
 async fn execute_engine_command(
     engine: &Arc<LobbyEngine>,
     generation: u64,
@@ -1209,26 +1232,28 @@ async fn execute_engine_command(
                 .invite_org_member(&handle, &user, &role)
                 .await
                 .map_err(map_err)?;
-            if let Ok(detail) = engine.organization(&handle).await {
-                let _ = tx.send(ActorMsg::OrgDetailFetched {
-                    generation,
-                    handle,
-                    detail,
-                });
-            }
+            refresh_org_detail(engine, generation, tx, &handle).await;
             Ok(())
         }
         UiCommand::AcceptOrgInvite { handle } => {
             engine.accept_org_invite(&handle).await.map_err(map_err)
         }
-        UiCommand::CancelOrgInvite { handle, user } => engine
-            .cancel_org_invite(&handle, &user)
-            .await
-            .map_err(map_err),
-        UiCommand::RemoveOrgMember { handle, user } => engine
-            .remove_org_member(&handle, &user)
-            .await
-            .map_err(map_err),
+        UiCommand::CancelOrgInvite { handle, user } => {
+            engine
+                .cancel_org_invite(&handle, &user)
+                .await
+                .map_err(map_err)?;
+            refresh_org_detail(engine, generation, tx, &handle).await;
+            Ok(())
+        }
+        UiCommand::RemoveOrgMember { handle, user } => {
+            engine
+                .remove_org_member(&handle, &user)
+                .await
+                .map_err(map_err)?;
+            refresh_org_detail(engine, generation, tx, &handle).await;
+            Ok(())
+        }
         UiCommand::CreateRoom { name, org } => engine
             .create_room(&name, org.as_deref())
             .await

@@ -414,6 +414,45 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         })
         .await?;
 
+    // 8a. Org 管理カード: 招待すると招待中一覧に載り、取消すと詳細が取り直されて消える
+    let bob = storage.ensure_user("auth0|bob-e2e").await?;
+    storage.claim_handle(&bob.usr_id, "bob-e2e").await?;
+    drain
+        .send_cmd(
+            &bridge,
+            "r9a",
+            UiCommand::InviteOrgMember {
+                handle: "atelier-org".into(),
+                user: "bob-e2e".into(),
+                role: "member".into(),
+            },
+        )
+        .await?;
+    drain
+        .wait_state("org detail lists pending invite", |s| {
+            s.org_details
+                .get("atelier-org")
+                .is_some_and(|d| d.invites.iter().any(|i| i.invitee_user == bob.usr_id))
+        })
+        .await?;
+    drain
+        .send_cmd(
+            &bridge,
+            "r9b",
+            UiCommand::CancelOrgInvite {
+                handle: "atelier-org".into(),
+                user: bob.usr_id.clone(),
+            },
+        )
+        .await?;
+    drain
+        .wait_state("org detail refetched after cancel", |s| {
+            s.org_details
+                .get("atelier-org")
+                .is_some_and(|d| d.invites.is_empty())
+        })
+        .await?;
+
     drain
         .send_cmd(
             &bridge,
