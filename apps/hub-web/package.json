@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@chronista-club/creo-character": "^0.1.0",
-    "@chronista-club/creo-ui": "^0.32.0",
+    "@chronista-club/creo-ui": "^0.38.0",
     "@chronista-club/unison-client": "file:./vendor/unison-client",
     "@solidjs/web": "^2.0.4",
     "solid-js": "^2.0.4"

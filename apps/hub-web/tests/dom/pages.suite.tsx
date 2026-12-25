@@ -280,25 +280,103 @@ async function settingsForGuestsAndMembers() {
 	dispose();
 }
 
-async function themeIsSharedWithTheLobbyAndRemembered() {
+/** `<html data-theme>`（関数にして assert 後の型の絞り込みを避ける）。 */
+const htmlTheme = (): string | undefined => document.documentElement.dataset.theme;
+
+/** OS の外観を差し替えられる `matchMedia`（`(prefers-color-scheme: light)` だけ答える）。 */
+function fakeColorScheme(light: boolean) {
+	const listeners = new Set<(ev: { matches: boolean }) => void>();
+	const mql = {
+		matches: light,
+		media: "(prefers-color-scheme: light)",
+		addEventListener: (_: string, l: (ev: { matches: boolean }) => void) => listeners.add(l),
+		removeEventListener: (_: string, l: (ev: { matches: boolean }) => void) => listeners.delete(l),
+	};
+	const original = window.matchMedia;
+	(window as unknown as { matchMedia: unknown }).matchMedia = () => mql;
+	return {
+		listeners,
+		flip(next: boolean) {
+			mql.matches = next;
+			for (const l of [...listeners]) l({ matches: next });
+		},
+		restore() {
+			(window as unknown as { matchMedia: unknown }).matchMedia = original;
+		},
+	};
+}
+
+async function themeLivesInTheDownEdgeAndIsRemembered() {
 	history.replaceState(null, "", "/");
+	const os = fakeColorScheme(false);
 	const h = await harness(at("top"), {});
 	const dispose = mount(h.session);
 	await tick();
-	const select = $<HTMLSelectElement>('[data-testid="theme"]')!;
-	assert(select.querySelectorAll("option").length >= 5, "lobby themes offered");
-	select.value = "mint-dark";
-	select.dispatchEvent(new Event("change", { bubbles: true }));
+
+	assert($('[data-region="downEdge"]'), "CUEdgeShell downEdge mounted");
+	assert(!$('[data-region="upEdge"] select[aria-label="テーマ"]'), "no theme select left in the upEdge");
+	const trigger = $<HTMLButtonElement>('[data-region="downEdge"] [data-testid="theme-trigger"]');
+	assert(trigger, "theme trigger sits in the downEdge");
+	assert(trigger!.querySelector("svg path"), "palette icon rendered");
+	assert(!document.querySelector("#root [style]"), "no inline style attributes (CSP style-src 'self')");
+	assert($('[data-testid="theme-label"]')?.textContent === "Old School · Dark", "default label");
+	assert(!$('[data-testid="theme-popover"]'), "popover closed by default");
+	assert(trigger!.getAttribute("aria-expanded") === "false", "aria-expanded=false");
+
+	await click('[data-testid="theme-trigger"]');
+	assert($('[data-testid="theme-popover"]'), "popover opens on tap");
+	assert(trigger!.getAttribute("aria-expanded") === "true", "aria-expanded=true");
+	assert($$('[data-testid^="theme-mode-"]').length === 3, "3 appearance modes");
+	assert($$('[data-testid^="theme-family-"]').length === 6, "6 styles");
+	assert(
+		$('[data-testid="theme-mode-dark"]')?.getAttribute("aria-checked") === "true",
+		"current mode checked",
+	);
+
+	await click('[data-testid="theme-family-mint"]');
+	assert(htmlTheme() === "mint-dark", "style applied");
+	assert(h.session.prefs?.getItem("hub.theme") === "mint-dark", "style remembered");
+	assert($('[data-testid="theme-label"]')?.textContent === "Creo · Dark", "label follows the style");
+
+	await click('[data-testid="theme-mode-system"]');
+	assert(h.session.prefs?.getItem("hub.theme") === "mint-system", "system mode remembered");
+	assert(htmlTheme() === "mint-dark", "system resolved to OS dark");
+	os.flip(true);
 	await tick();
-	assert(
-		document.documentElement.dataset.theme === "mint-dark",
-		"theme applied",
-	);
-	assert(
-		h.session.prefs?.getItem("hub.theme") === "mint-dark",
-		"theme remembered",
-	);
+	assert(htmlTheme() === "mint-light", "follows OS switching to light");
+	os.flip(false);
+	await tick();
+	assert(htmlTheme() === "mint-dark", "follows OS back to dark");
+
+	await click('[data-testid="theme-mode-light"]');
+	os.flip(false);
+	await tick();
+	assert(htmlTheme() === "mint-light", "fixed light ignores the OS");
+
+	document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+	await tick();
+	assert(!$('[data-testid="theme-popover"]'), "Escape closes the popover");
+
+	await click('[data-testid="theme-trigger"]');
+	assert($('[data-testid="theme-popover"]'), "re-opened");
+	document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+	await tick();
+	assert(!$('[data-testid="theme-popover"]'), "outside tap closes the popover");
+
 	dispose();
+	assert(os.listeners.size === 0, "OS appearance listener released on dispose");
+	os.restore();
+
+	// 再訪でも覚えている
+	const h2 = await harness(at("top"), {});
+	h2.session.prefs?.setItem("hub.theme", "ichimi-system");
+	const os2 = fakeColorScheme(true);
+	const dispose2 = mount(h2.session);
+	await tick();
+	assert($('[data-testid="theme-label"]')?.textContent === "Ichimi · System", "remembered label");
+	assert(htmlTheme() === "ichimi-light", "remembered system resolved");
+	dispose2();
+	os2.restore();
 }
 
 async function unknownRoutesShowNotFound() {
@@ -334,7 +412,7 @@ export async function runSuite() {
 	await topForGuestsAndMembers();
 	await startListsTheApps();
 	await settingsForGuestsAndMembers();
-	await themeIsSharedWithTheLobbyAndRemembered();
+	await themeLivesInTheDownEdgeAndIsRemembered();
 	await unknownRoutesShowNotFound();
 	await reconnectsAfterTheConnectionDrops();
 }

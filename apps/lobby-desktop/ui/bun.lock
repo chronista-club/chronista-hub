@@ -5,7 +5,7 @@
     "": {
       "name": "@chronista-club/lobby-ui",
       "dependencies": {
-        "@chronista-club/creo-ui": "^0.32.0",
+        "@chronista-club/creo-ui": "^0.38.0",
         "@solidjs/web": "^2.0.4",
         "solid-js": "^2.0.4",
       },
@@ -21,7 +21,7 @@
   "packages": {
     "@ampproject/remapping": ["@ampproject/remapping@2.3.0", "", { "dependencies": { "@jridgewell/gen-mapping": "^0.3.5", "@jridgewell/trace-mapping": "^0.3.24" } }, "sha512-30iZtAPgz+LTIYoeivqYo853f02jBYSd5uGnGpkFV0M3xOt9aN73erkgYAmZU43x4VfqcnLxW9Kpg3R5LC4YYw=="],
 
-    "@chronista-club/creo-ui": ["@chronista-club/creo-ui@0.32.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-V+M1fLwK8nVUFgBRKipZdQpUWv0iWRO0yVr+9QkIhXg6hgAqGh8whQYLhwlta73vmsGSqPGwo+Zz3aGNnsQIaQ=="],
+    "@chronista-club/creo-ui": ["@chronista-club/creo-ui@0.38.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-1jAgs3hKj+/XaAOP2CUC0Ua2DocktGMgH+2TYJbEzrHVTnWYOtNMC2fqLjaRmC127esiNT3dReGgXTMN91DAqg=="],
 
     "@emnapi/core": ["@emnapi/core@1.11.3", "", { "dependencies": { "@emnapi/wasi-threads": "1.2.3", "tslib": "^2.4.0" } }, "sha512-zLpS5asjEb7lq8jYLq37N6XKaE41DIexlY1rF/z4/tIl3wo13Sqm28fRyfIsKZD+NZ8mM5RoKkpW/rBcuoSZSg=="],
 

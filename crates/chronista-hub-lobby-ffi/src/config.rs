@@ -20,16 +20,29 @@ pub const DEFAULT_THEME: &str = "oldschool-dark";
 pub const DEFAULT_LOGIN_TIMEOUT_SECS: u64 = 300;
 pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 15;
 
-/// All 8 Creo UI color themes supported by `CreoUI` (Swift) and `tokens.css`.
+/// Persisted theme values: 6 Creo UI families × 3 appearance modes (`{family}-{mode}`).
+///
+/// `dark` / `light` map to the concrete `CreoUI` (Swift) / `tokens.css` theme; `system` follows the
+/// OS appearance and is resolved by the client (SwiftUI `colorScheme` / `prefers-color-scheme`).
 pub const ALLOWED_THEMES: &[&str] = &[
     "oldschool-dark",
     "oldschool-light",
+    "oldschool-system",
     "mint-dark",
     "mint-light",
+    "mint-system",
     "sora-dark",
     "sora-light",
+    "sora-system",
     "contrast-dark",
     "contrast-light",
+    "contrast-system",
+    "tale-dark",
+    "tale-light",
+    "tale-system",
+    "ichimi-dark",
+    "ichimi-light",
+    "ichimi-system",
 ];
 
 pub fn normalize_theme(theme: &str) -> &'static str {
@@ -374,7 +387,7 @@ mod tests {
     }
 
     #[test]
-    fn ui_prefs_normalizes_all_eight_creo_themes_with_oldschool_dark_default() {
+    fn ui_prefs_normalizes_all_eighteen_family_mode_themes_with_oldschool_dark_default() {
         let dir = std::env::temp_dir().join(format!(
             "chronista-apple-prefs-test-{}-{}",
             std::process::id(),
@@ -386,30 +399,31 @@ mod tests {
         let path = dir.join("ui-prefs.json");
         assert_eq!(UiPrefs::load(&path).theme, "oldschool-dark");
 
-        for theme in [
-            "oldschool-dark",
-            "oldschool-light",
-            "mint-dark",
-            "mint-light",
-            "sora-dark",
-            "sora-light",
-            "contrast-dark",
-            "contrast-light",
-        ] {
+        let families = ["oldschool", "mint", "sora", "contrast", "tale", "ichimi"];
+        let modes = ["dark", "light", "system"];
+        let expected: Vec<String> = families
+            .iter()
+            .flat_map(|f| modes.iter().map(move |m| format!("{f}-{m}")))
+            .collect();
+        assert_eq!(ALLOWED_THEMES.len(), 18);
+        assert_eq!(
+            ALLOWED_THEMES.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            expected
+        );
+
+        for theme in &expected {
             UiPrefs {
-                theme: theme.into(),
+                theme: theme.clone(),
             }
             .save(&path)
             .unwrap();
-            assert_eq!(UiPrefs::load(&path).theme, theme);
+            assert_eq!(&UiPrefs::load(&path).theme, theme);
         }
 
-        UiPrefs {
-            theme: "unknown-neon".into(),
+        for bad in ["unknown-neon", "system", "tale", "ichimi-auto", ""] {
+            UiPrefs { theme: bad.into() }.save(&path).unwrap();
+            assert_eq!(UiPrefs::load(&path).theme, "oldschool-dark", "{bad}");
         }
-        .save(&path)
-        .unwrap();
-        assert_eq!(UiPrefs::load(&path).theme, "oldschool-dark");
 
         let _ = std::fs::remove_dir_all(dir);
     }

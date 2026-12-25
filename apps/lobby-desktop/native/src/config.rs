@@ -16,12 +16,27 @@ pub const DEFAULT_OIDC_CLIENT_ID: &str = "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm";
 pub const DEFAULT_CALLBACK_PORT: u16 = 32800;
 pub const DEFAULT_THEME: &str = "oldschool-dark";
 
+/// Persisted theme values: 6 Creo UI families × 3 appearance modes (`{family}-{mode}`).
+/// `system` is resolved by the WebView UI against `prefers-color-scheme`.
 pub const ALLOWED_THEMES: &[&str] = &[
     "oldschool-dark",
     "oldschool-light",
+    "oldschool-system",
     "mint-dark",
+    "mint-light",
+    "mint-system",
     "sora-dark",
+    "sora-light",
+    "sora-system",
     "contrast-dark",
+    "contrast-light",
+    "contrast-system",
+    "tale-dark",
+    "tale-light",
+    "tale-system",
+    "ichimi-dark",
+    "ichimi-light",
+    "ichimi-system",
 ];
 
 pub fn normalize_theme(theme: &str) -> &'static str {
@@ -260,6 +275,20 @@ mod tests {
         .save(&path)
         .unwrap();
         assert_eq!(UiPrefs::load(&path).theme, "oldschool-dark");
+
+        for family in ["oldschool", "mint", "sora", "contrast", "tale", "ichimi"] {
+            for mode in ["dark", "light", "system"] {
+                let theme = format!("{family}-{mode}");
+                UiPrefs {
+                    theme: theme.clone(),
+                }
+                .save(&path)
+                .unwrap();
+                assert_eq!(UiPrefs::load(&path).theme, theme);
+            }
+        }
+        assert_eq!(ALLOWED_THEMES.len(), 18);
+        assert_eq!(normalize_theme("ichimi-auto"), DEFAULT_THEME);
 
         let _ = std::fs::remove_dir_all(dir);
     }

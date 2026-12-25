@@ -6,6 +6,7 @@ import { build } from "esbuild";
 import { Window } from "happy-dom";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { singleSolid } from "../../scripts/single-solid.mjs";
 import { solidPlugin } from "../../scripts/solid-plugin.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -53,7 +54,7 @@ export async function runDomSuite(suiteFile, url = "https://hub.chronista.club/"
     jsx: "preserve",
     write: false,
     preserveSymlinks: true,
-    plugins: [solidPlugin()],
+    plugins: [singleSolid(resolve(HERE, "../..")), solidPlugin()],
     logLevel: "error",
   });
 

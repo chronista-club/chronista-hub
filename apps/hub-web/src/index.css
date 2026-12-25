@@ -79,8 +79,10 @@ code {
 }
 
 /* ---- CUEdgeShell + upEdge ---- */
+/* 高さを画面に固定して center だけをスクロールさせ、upEdge / downEdge を常に見せる。 */
 .hub-edge-shell {
-  min-height: 100vh;
+  height: 100vh;
+  height: 100dvh;
 }
 .hub-up-edge {
   display: flex;
@@ -119,9 +121,18 @@ code {
   align-items: center;
   gap: 0.5rem;
 }
-.hub-app-select,
-.hub-theme {
+.hub-app-select {
   width: auto;
+}
+/* 画面下端。右端に ThemeMenu（theme-menu.css）。ホームインジケータの安全域まで背景を伸ばす。 */
+.hub-down-edge {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem calc(0.25rem + env(safe-area-inset-bottom, 0px));
+  border-top: 1px solid var(--color-surface-border-subtle);
+  background: var(--color-surface-bg-subtle);
 }
 .hub-conn {
   font-size: 0.8rem;
