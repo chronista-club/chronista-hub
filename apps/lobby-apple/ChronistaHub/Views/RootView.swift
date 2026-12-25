@@ -7,7 +7,7 @@ struct RootView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
-        CUEdgeShell {
+        CUEdgeShell(upEdgeSpan: .full, downEdgeSpan: .full) {
             if store.hostState.auth.status != .loggedIn {
                 LoginView(store: store)
             } else if usesWideLayout || store.activeRoom != nil {
@@ -30,10 +30,36 @@ struct RootView: View {
                     Divider().overlay(theme.surfaceBorder)
                 }
             }
+        } downEdge: {
+            if Self.showsDownEdge(
+                isLoggedIn: store.hostState.auth.status == .loggedIn,
+                usesWideLayout: usesWideLayout,
+                hasActiveRoom: store.activeRoom != nil
+            ) {
+                downEdgeBar
+            }
         }
         #if os(visionOS)
         .glassBackgroundEffect()
         #endif
+    }
+
+    /// iPhone (compact) でルームチャットを開いている間は、下端にメッセージ入力欄とキーボードが来るので
+    /// downEdge を畳む (Apple HIG: 主要な入力の邪魔をしない)。ログイン・ロビー一覧・wide 表示では出す。
+    static func showsDownEdge(isLoggedIn: Bool, usesWideLayout: Bool, hasActiveRoom: Bool) -> Bool {
+        !(isLoggedIn && !usesWideLayout && hasActiveRoom)
+    }
+
+    private var downEdgeBar: some View {
+        VStack(spacing: 0) {
+            Divider().overlay(theme.surfaceBorderSubtle)
+            HStack(spacing: CreoUITokens.spacingS) {
+                Spacer(minLength: 0)
+                HubThemeMenu(store: store)
+            }
+            .padding(.horizontal, CreoUITokens.spacingM)
+        }
+        .background(theme.surfaceBgSubtle, ignoresSafeAreaEdges: .bottom)
     }
 
     private var usesWideLayout: Bool {
@@ -63,28 +89,16 @@ struct RootView: View {
                 }
             }
         } actions: {
-            CreoMenu {
-                Image(systemName: "ellipsis.circle")
-                    .creoText(.titleCard)
-                    .foregroundStyle(theme.brandPrimary)
-                    .frame(minWidth: CreoUITokens.layoutTargetTap,
-                           minHeight: CreoUITokens.layoutTargetTap)
-                    .accessibilityLabel("Hub メニュー")
-            } content: {
-                Menu("テーマ") {
-                    ForEach(HubThemeCatalog.options) { option in
-                        Button {
-                            store.setTheme(option.id)
-                        } label: {
-                            if option.id == store.currentThemeOption.id {
-                                Label(option.label, systemImage: "checkmark")
-                            } else {
-                                Text(option.label)
-                            }
-                        }
-                    }
-                }
-                if store.hostState.auth.status == .loggedIn {
+            // テーマ切替は downEdge へ移したので、未ログイン時はメニュー自体を出さない。
+            if store.hostState.auth.status == .loggedIn {
+                CreoMenu {
+                    Image(systemName: "ellipsis.circle")
+                        .creoText(.titleCard)
+                        .foregroundStyle(theme.brandPrimary)
+                        .frame(minWidth: CreoUITokens.layoutTargetTap,
+                               minHeight: CreoUITokens.layoutTargetTap)
+                        .accessibilityLabel("Hub メニュー")
+                } content: {
                     CreoMenuItem("更新") { store.refresh() }
                     CreoMenuItem("ログアウト", variant: .destructive) { store.logout() }
                 }

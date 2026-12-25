@@ -17,7 +17,7 @@ struct RoomChatView: View {
             .background(theme.surfaceBgBase)
             .sheet(isPresented: $store.showRoomDetail) {
                 RoomDetailSheet(store: store)
-                    .creoTheme(store.currentCreoTheme)
+                    .hubTheme(store.currentThemeSelection)
             }
         } else {
             VStack {

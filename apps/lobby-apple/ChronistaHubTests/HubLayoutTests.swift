@@ -43,4 +43,29 @@ final class HubLayoutTests: XCTestCase {
             "Login must scroll within a short viewport rather than pushing controls offscreen")
         await store.shutdown()
     }
+
+    func testDownEdgeHidesOnlyWhileACompactChatIsOpen() {
+        // iPhone のチャット中は入力欄・キーボードが下端に来るので畳む (HIG)
+        XCTAssertFalse(RootView.showsDownEdge(isLoggedIn: true, usesWideLayout: false, hasActiveRoom: true))
+        // ロビー一覧・ログイン・wide 表示では出す
+        XCTAssertTrue(RootView.showsDownEdge(isLoggedIn: true, usesWideLayout: false, hasActiveRoom: false))
+        XCTAssertTrue(RootView.showsDownEdge(isLoggedIn: false, usesWideLayout: false, hasActiveRoom: false))
+        XCTAssertTrue(RootView.showsDownEdge(isLoggedIn: false, usesWideLayout: false, hasActiveRoom: true))
+        XCTAssertTrue(RootView.showsDownEdge(isLoggedIn: true, usesWideLayout: true, hasActiveRoom: true))
+    }
+
+    func testThemeTriggerKeepsTheMinimumTapTarget() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: directory.path))
+        let controller = UIHostingController(rootView:
+            HubThemeMenu(store: store)
+                .creoTheme(.oldschoolDark)
+        )
+        let size = controller.sizeThatFits(in: CGSize(width: 400, height: 200))
+        XCTAssertGreaterThanOrEqual(size.height, CreoUITokens.layoutTargetTap - 0.5)
+        XCTAssertGreaterThanOrEqual(size.width, CreoUITokens.layoutTargetTap - 0.5)
+        await store.shutdown()
+    }
 }

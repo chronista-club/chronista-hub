@@ -407,7 +407,10 @@ mod tests {
             .collect();
         assert_eq!(ALLOWED_THEMES.len(), 18);
         assert_eq!(
-            ALLOWED_THEMES.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            ALLOWED_THEMES
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
             expected
         );
 

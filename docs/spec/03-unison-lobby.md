@@ -84,4 +84,4 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
   `apps/lobby-desktop/native/tests/bridge_e2e.rs`（`LobbyBridgeHost` による PKCE ログイン → Unison ロビー操作 → ログアウト E2E）、
   `crates/chronista-hub-lobby-ffi/tests/ffi_e2e.rs`（`AppleHubController` による loopback / custom scheme PKCE ログイン → Unison ロビー操作 → ログアウト E2E）。
 - UI: `apps/lobby-desktop/ui/scripts/test-dom.mjs`（`happy-dom` での `<LobbySurface />` 操作・既読進行・tombstone・`RoomRevoked` 検証）、
-  `apps/lobby-apple/ChronistaHubTests`（iOS Simulator 上での `HubStore`・`CreoUI` 全 8 テーマ・UniFFI 結合検証）および `scripts/build-apple-app.sh`（iOS / visionOS Simulator・実機向けビルドと `Info.plist` 検証）。
+  `apps/lobby-apple/ChronistaHubTests`（iOS Simulator 上での `HubStore`・`CreoUI` 6 スタイル × 外観モード 3 択（18 値）・UniFFI 結合検証）および `scripts/build-apple-app.sh`（iOS / visionOS Simulator・実機向けビルドと `Info.plist` 検証）。

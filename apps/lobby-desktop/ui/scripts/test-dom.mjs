@@ -206,6 +206,34 @@ export async function runDomTests() {
         await flipOs(false);
         assert(surfaceTheme() === "sora-light", "Fixed light ignores the OS");
 
+        // radiogroup keyboard: roving tabindex + arrows select (wrapping)
+        assert(
+          document.querySelector('[data-testid="theme-family-sora"]')?.getAttribute("tabindex") === "0" &&
+            document.querySelector('[data-testid="theme-family-mint"]')?.getAttribute("tabindex") === "-1",
+          "Roving tabindex on the checked style",
+        );
+        document
+          .querySelector('[data-testid="theme-family-sora"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "contrast-light", "ArrowDown selects the next style");
+        assert(
+          document.activeElement?.getAttribute("data-testid") === "theme-family-contrast",
+          "Focus follows the arrow selection",
+        );
+        document
+          .querySelector('[data-testid="theme-mode-light"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-system", "ArrowLeft selects the previous mode");
+        await pushState({ theme: "sora-system" });
+        document
+          .querySelector('[data-testid="theme-mode-system"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-dark", "Arrows wrap around");
+        await pushState({ theme: "sora-light" });
+
         document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
         await tick();
         assert(!document.querySelector('[data-testid="theme-popover"]'), "Escape closes the popover");

@@ -41,7 +41,7 @@ macOS と Windows ではネイティブウィンドウ（「Chronista Hub」）�
 
 - `tokens.json` — OIDC トークン（Unix では permission `0600` を強制、一時ファイル + rename）
 - `cursors.json` — `(usr_id, room_id)` ごとの既読 seq（単調増加、Room 失効時に削除）
-- `ui-prefs.json` — 選択中の Creo UI テーマ（既定 `oldschool-dark`）
+- `ui-prefs.json` — 選択中の Creo UI テーマ `{スタイル}-{モード}`（既定 `oldschool-dark`。モードは `system` / `light` / `dark`、切替は画面右下のパレットアイコン）
 
 ## ローカル Hub での動作確認
 
