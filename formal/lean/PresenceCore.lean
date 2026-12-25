@@ -100,12 +100,12 @@ theorem anyMem_iff (ys : List Nat) : ∀ xs : List Nat, anyMem xs ys = true ↔ 
 
 inductive Visibility where
   | privateVis
-  | sharedVis (users : List Nat) (worlds : List Nat) (groups : List Nat)
+  | sharedVis (users : List Nat) (machines : List Nat) (groups : List Nat)
   | publicVis
 
 inductive Viewer where
   | anonymous
-  | authenticated (usrId : Nat) (verifiedWorlds : List Nat) (memberGroups : List Nat)
+  | authenticated (usrId : Nat) (verifiedMachines : List Nat) (memberGroups : List Nat)
 
 inductive Liveness where
   | offline
@@ -203,22 +203,22 @@ theorem downgrade_to_private_revokes_during_grace (owner t now : Nat) (vw mg : L
     fun u h => and_false_left _ _ (natEq_false_of_ne u owner h)⟩
 #print axioms downgrade_to_private_revokes_during_grace
 
--- 反例 1: 自己申告の claimedWorlds を検証済み world として扱う誤実装。
-def canViewTrustingClaims (owner : Nat) (claimedWorlds : List Nat) : Visibility → Viewer → Bool
+-- 反例 1: 自己申告の claimedMachines を検証済み machine として扱う誤実装。
+def canViewTrustingClaims (owner : Nat) (claimedMachines : List Nat) : Visibility → Viewer → Bool
   | .publicVis, _ => true
   | .privateVis, .anonymous => false
   | .privateVis, .authenticated u _ _ => natEq u owner
   | .sharedVis _ _ _, .anonymous => false
   | .sharedVis us ws gs, .authenticated u _ mg =>
-      natEq u owner || (natMem u us || (anyMem ws claimedWorlds || anyMem gs mg))
+      natEq u owner || (natMem u us || (anyMem ws claimedMachines || anyMem gs mg))
 
-theorem naive_claimed_worlds_leak_shared (owner u w : Nat) (hne : u ≠ owner) :
+theorem naive_claimed_machines_leak_shared (owner u w : Nat) (hne : u ≠ owner) :
     canViewTrustingClaims owner [w] (.sharedVis [] [w] []) (.authenticated u [] []) = true ∧
       canView owner (.sharedVis [] [w] []) (.authenticated u [] []) = false :=
   ⟨or_true_right _ _ (or_true_right _ _ (or_true_left _ _
       (or_true_left _ _ (or_true_left _ _ (natEq_refl w))))),
     or_false_intro _ _ (natEq_false_of_ne u owner hne) rfl⟩
-#print axioms naive_claimed_worlds_leak_shared
+#print axioms naive_claimed_machines_leak_shared
 
 -- 反例 2: 切断時点の可視性を猶予中キャッシュし、読み取りで現在の可視性を見ない誤実装。
 def visibleOnlineCached (owner : Nat) (cachedVis currentVis : Visibility) (st : Liveness)

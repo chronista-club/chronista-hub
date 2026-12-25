@@ -30,7 +30,7 @@ pub struct RoomMessage {
 pub struct MessageInput {
     pub body: String,
     pub target: Option<String>,
-    pub as_world: Option<String>,
+    pub as_machine: Option<String>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -68,9 +68,9 @@ const FIELDS: &str = "msg_id AS msgId, room_id AS roomId, seq,
  IF deleted_at = NONE { NULL } ELSE { <string> deleted_at } AS deletedAt";
 // 公開 standard Room は読取系（$public_read = true）だけ誰にでも開く。投稿・削除は従来の membership のまま。
 const ACCESS: &str = "
-LET $world_access = array::len((SELECT VALUE node_id FROM room_world WHERE room_id = $scope AND node_id IN $worlds)) > 0;
+LET $machine_access = array::len((SELECT VALUE node_id FROM room_machine WHERE room_id = $scope AND node_id IN $machines)) > 0;
 LET $public_access = $public_read = true AND ($room.is_public ?? false) = true AND ($room.kind ?? 'standard') = 'standard';
-IF NOT ($active OR $world_access OR $public_access) { THROW 'rooms:forbidden' };
+IF NOT ($active OR $machine_access OR $public_access) { THROW 'rooms:forbidden' };
 ";
 
 /// 読取系か書込系か。公開 Room の匿名・非メンバー読取は `Read` だけで許す。
@@ -138,12 +138,12 @@ impl Storage {
         &self,
         room: &str,
         caller: &Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
     ) -> anyhow::Result<u64> {
         self.mailbox_transaction(
             Mode::Read,
             "RETURN $room.last_seq ?? 0;",
-            json!({"scope":room,"actor":caller.usr_id,"worlds":worlds}),
+            json!({"scope":room,"actor":caller.usr_id,"machines":machines}),
         )
         .await
     }
@@ -152,7 +152,7 @@ impl Storage {
         &self,
         room: &str,
         caller: &Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
         input: &MessageInput,
     ) -> anyhow::Result<RoomMessage> {
         let body = input.body.trim();
@@ -164,21 +164,21 @@ impl Storage {
         {
             return Err(RoomFault::BadRequest.into());
         }
-        let (kind, sender) = match input.as_world.as_deref() {
-            Some(world) if worlds.contains(world) => ("vp-world", world),
+        let (kind, sender) = match input.as_machine.as_deref() {
+            Some(machine) if machines.contains(machine) => ("machine", machine),
             Some(_) => return Err(RoomFault::Forbidden.into()),
             None => ("human", caller.usr_id.as_str()),
         };
         let msg = new_usr_id().replacen("usr_", "msg_", 1);
         let message = self.mailbox_transaction(Mode::Write, &format!("
             IF $kind = 'human' {{ IF NOT ($active) {{ THROW 'rooms:forbidden' }}; }} ELSE {{
-                IF array::len((SELECT VALUE node_id FROM room_world WHERE room_id = $scope AND node_id = $sender AND node_id IN $worlds)) = 0 {{ THROW 'rooms:forbidden' }};
+                IF array::len((SELECT VALUE node_id FROM room_machine WHERE room_id = $scope AND node_id = $sender AND node_id IN $machines)) = 0 {{ THROW 'rooms:forbidden' }};
             }};
             LET $next = ($room.last_seq ?? 0) + 1;
             UPDATE type::record('room', $scope) SET last_seq = $next;
             CREATE type::record('room_message', $msg) CONTENT {{msg_id: $msg, room_id: $scope, seq: $next, sender_kind: $kind, sender_id: $sender, body: $body, target: IF $target = NULL {{ NONE }} ELSE {{ $target }} }};
             RETURN (SELECT {FIELDS} FROM ONLY type::record('room_message', $msg));
-        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"kind":kind,"sender":sender,"msg":msg,"body":body,"target":target})).await?;
+        "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"kind":kind,"sender":sender,"msg":msg,"body":body,"target":target})).await?;
         self.with_sender_handle(message).await
     }
 
@@ -186,7 +186,7 @@ impl Storage {
         &self,
         room: &str,
         caller: &Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
         after_seq: u64,
         limit: usize,
     ) -> anyhow::Result<MessagePage> {
@@ -196,7 +196,7 @@ impl Storage {
         let mut page: MessagePage = self.mailbox_transaction(Mode::Read, &format!("
             LET $messages = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after ORDER BY seq LIMIT $cap);
             RETURN {{ messages: $messages, hasMore: false, lastSeq: $room.last_seq ?? 0 }};
-        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"after":after_seq,"cap":limit+1})).await?;
+        "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"after":after_seq,"cap":limit+1})).await?;
         page.has_more = page.messages.len() > limit;
         page.messages.truncate(limit);
         self.attach_sender_handles(&mut page.messages).await?;
@@ -207,7 +207,7 @@ impl Storage {
         &self,
         room: &str,
         caller: &Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
         msg: &str,
     ) -> anyhow::Result<RoomMessage> {
         // `senderHandle` は解決しない。呼び出し元は削除前の所有者確認と購読の読み直しだけで、
@@ -216,17 +216,17 @@ impl Storage {
             LET $message = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
             IF $message = NONE {{ THROW 'rooms:not_found' }};
             RETURN $message;
-        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"msg":msg})).await
+        "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"msg":msg})).await
     }
 
     pub async fn delete_room_message(
         &self,
         room: &str,
         caller: &Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
         deletion: MessageDeletion<'_>,
     ) -> anyhow::Result<RoomMessage> {
-        if deletion.as_world.is_some_and(|w| !worlds.contains(w)) {
+        if deletion.as_machine.is_some_and(|w| !machines.contains(w)) {
             return Err(RoomFault::Forbidden.into());
         }
         let message = self.mailbox_transaction(Mode::Write, &format!("
@@ -237,14 +237,14 @@ impl Storage {
             UPDATE user SET membership_revision = (membership_revision ?? 0) + 1 WHERE usr_id IN $owners AND account_type = 'organization';
             LET $orgs = (SELECT VALUE org_user FROM org_membership WHERE member_user = $actor AND role IN ['owner','admin','member']);
             LET $owns = array::len(array::filter($owners, |$o| $o = $actor OR $o = $sub OR $o IN $orgs)) > 0;
-            IF $as_world != NULL {{
-                IF $message.sender_kind != 'vp-world' OR $message.sender_id != $as_world OR $as_world NOT IN $worlds {{ THROW 'rooms:forbidden' }};
+            IF $as_machine != NULL {{
+                IF $message.sender_kind != 'machine' OR $message.sender_id != $as_machine OR $as_machine NOT IN $machines {{ THROW 'rooms:forbidden' }};
             }} ELSE {{
-                IF NOT ($manager OR ($message.sender_kind = 'human' AND $message.sender_id = $actor) OR ($message.sender_kind = 'vp-world' AND $owns)) {{ THROW 'rooms:forbidden' }};
+                IF NOT ($manager OR ($message.sender_kind = 'human' AND $message.sender_id = $actor) OR ($message.sender_kind = 'machine' AND $owns)) {{ THROW 'rooms:forbidden' }};
             }};
             UPDATE room_message SET body = '', target = NONE, deleted_at = deleted_at ?? time::now() WHERE room_id = $scope AND msg_id = $msg;
             RETURN (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
-        "), json!({"scope":room,"actor":caller.usr_id,"sub":caller.sub,"worlds":worlds,"msg":deletion.msg_id,"as_world":deletion.as_world,"active_owner":deletion.active_owner})).await?;
+        "), json!({"scope":room,"actor":caller.usr_id,"sub":caller.sub,"machines":machines,"msg":deletion.msg_id,"as_machine":deletion.as_machine,"active_owner":deletion.active_owner})).await?;
         self.with_sender_handle(message).await
     }
 
@@ -252,7 +252,7 @@ impl Storage {
         &self,
         room: &str,
         caller: &Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
         after: Option<u64>,
     ) -> anyhow::Result<MailboxSnapshot> {
         if after.is_some_and(|s| s > i64::MAX as u64) {
@@ -267,7 +267,7 @@ impl Storage {
             LET $messages = IF $after = NULL {{ [] }} ELSE {{ (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after ORDER BY seq LIMIT 200) }};
             LET $cursor = IF $after = NULL {{ $room.last_seq ?? 0 }} ELSE {{ array::last($messages).seq ?? $after }};
             RETURN {{ snapshot: {{ roomId: $scope, lastSeq: $room.last_seq ?? 0, messages: $messages }}, deleted: (SELECT VALUE msg_id FROM room_message WHERE room_id = $scope AND deleted_at != NONE AND seq <= $cursor) }};
-        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"after":after})).await?;
+        "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"after":after})).await?;
         let mut snapshot = MailboxSnapshot {
             deleted_ids: raw.deleted,
             ..raw.snapshot
@@ -280,13 +280,13 @@ impl Storage {
         &self,
         room: &str,
         caller: &Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
         cursor: u64,
         deleted: &BTreeSet<String>,
     ) -> anyhow::Result<Vec<RoomMessage>> {
         let mut messages: Vec<RoomMessage> = self.mailbox_transaction(Mode::Read, &format!("
             RETURN (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND (seq > $cursor OR (deleted_at != NONE AND msg_id NOT IN $deleted)) ORDER BY seq LIMIT 200);
-        "), json!({"scope":room,"actor":caller.usr_id,"worlds":worlds,"cursor":cursor,"deleted":deleted})).await?;
+        "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"cursor":cursor,"deleted":deleted})).await?;
         self.attach_sender_handles(&mut messages).await?;
         Ok(messages)
     }
@@ -300,6 +300,6 @@ impl Storage {
 
 pub struct MessageDeletion<'a> {
     pub msg_id: &'a str,
-    pub as_world: Option<&'a str>,
+    pub as_machine: Option<&'a str>,
     pub active_owner: Option<&'a str>,
 }

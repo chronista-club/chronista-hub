@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, HumanSummary, Invite, Liveness, MeProfile, Organization,
-    PresenceCard, PresenceKind, PresenceSummary, Room, RoomMessage, Visibility, VpWorldSummary,
+    Audience, ClubFieldSummary, HumanSummary, Invite, Liveness, MachineSummary, MeProfile,
+    Organization, PresenceCard, PresenceKind, PresenceSummary, Room, RoomMessage, Visibility,
 };
 use serde::{Deserialize, Serialize};
 
@@ -47,7 +47,7 @@ macro_rules! roster_entry {
 }
 
 roster_entry!(HumanEntry, HumanSummary);
-roster_entry!(WorldEntry, VpWorldSummary);
+roster_entry!(MachineEntry, MachineSummary);
 roster_entry!(FieldEntry, ClubFieldSummary);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,7 +77,7 @@ pub struct LobbySnapshot {
     pub rooms: Vec<Room>,
     pub room_invites: Vec<Invite>,
     pub humans: Vec<HumanEntry>,
-    pub worlds: Vec<WorldEntry>,
+    pub machines: Vec<MachineEntry>,
     pub fields: Vec<FieldEntry>,
     pub my_presence: Option<DesiredPresence>,
     pub active_room: Option<ActiveRoom>,
@@ -117,7 +117,7 @@ pub enum LobbyEvent {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Roster {
     humans: BTreeMap<String, HumanEntry>,
-    worlds: BTreeMap<String, WorldEntry>,
+    machines: BTreeMap<String, MachineEntry>,
     fields: BTreeMap<String, FieldEntry>,
 }
 
@@ -166,9 +166,9 @@ impl Roster {
                 let key = sort_key(None, &id);
                 self.humans.insert(key, entry!(HumanEntry, s));
             }
-            PresenceSummary::VpWorld(s) => {
+            PresenceSummary::Machine(s) => {
                 let key = sort_key(s.name.as_deref(), &id);
-                self.worlds.insert(key, entry!(WorldEntry, s));
+                self.machines.insert(key, entry!(MachineEntry, s));
             }
             PresenceSummary::ClubField(s) => {
                 let key = sort_key(s.title.as_deref(), &id);
@@ -180,7 +180,7 @@ impl Roster {
     pub(crate) fn remove(&mut self, kind: PresenceKind, id: &str) {
         match kind {
             PresenceKind::Human => self.humans.retain(|_, e| e.id != id),
-            PresenceKind::VpWorld => self.worlds.retain(|_, e| e.id != id),
+            PresenceKind::Machine => self.machines.retain(|_, e| e.id != id),
             PresenceKind::ClubField => self.fields.retain(|_, e| e.id != id),
         }
     }
@@ -188,8 +188,8 @@ impl Roster {
     pub(crate) fn humans(&self) -> Vec<HumanEntry> {
         self.humans.values().cloned().collect()
     }
-    pub(crate) fn worlds(&self) -> Vec<WorldEntry> {
-        self.worlds.values().cloned().collect()
+    pub(crate) fn machines(&self) -> Vec<MachineEntry> {
+        self.machines.values().cloned().collect()
     }
     pub(crate) fn fields(&self) -> Vec<FieldEntry> {
         self.fields.values().cloned().collect()
@@ -256,11 +256,11 @@ mod tests {
         }
     }
 
-    fn world(id: &str, name: &str) -> PresenceCard {
+    fn machine(id: &str, name: &str) -> PresenceCard {
         card(
-            PresenceKind::VpWorld,
+            PresenceKind::Machine,
             id,
-            PresenceSummary::VpWorld(VpWorldSummary {
+            PresenceSummary::Machine(MachineSummary {
                 name: Some(name.into()),
                 ..Default::default()
             }),
@@ -282,9 +282,9 @@ mod tests {
     fn roster_classifies_sorts_stably_and_replaces_without_ghosts() {
         let mut roster = Roster::default();
         roster.replace(vec![
-            world("nd_b", "beta"),
+            machine("nd_b", "beta"),
             human("usr_2", "zzz"),
-            world("nd_a", "Alpha"),
+            machine("nd_a", "Alpha"),
             human("usr_1", "aaa"),
             card(
                 PresenceKind::ClubField,
@@ -297,7 +297,7 @@ mod tests {
         ]);
         let ids = |v: Vec<String>| v;
         assert_eq!(
-            ids(roster.worlds().into_iter().map(|w| w.id).collect()),
+            ids(roster.machines().into_iter().map(|w| w.id).collect()),
             vec!["nd_a", "nd_b"]
         );
         assert_eq!(
@@ -309,16 +309,16 @@ mod tests {
         roster.upsert(human("usr_1", "changed status"));
         assert_eq!(roster.humans()[0].id, "usr_1", "update keeps position");
         assert_eq!(roster.humans().len(), 2);
-        roster.upsert(world("nd_a", "zeta"));
+        roster.upsert(machine("nd_a", "zeta"));
         assert_eq!(
-            ids(roster.worlds().into_iter().map(|w| w.id).collect()),
+            ids(roster.machines().into_iter().map(|w| w.id).collect()),
             vec!["nd_b", "nd_a"],
             "renaming re-sorts without duplicating"
         );
-        roster.remove(PresenceKind::VpWorld, "nd_b");
-        assert_eq!(roster.worlds().len(), 1);
+        roster.remove(PresenceKind::Machine, "nd_b");
+        assert_eq!(roster.machines().len(), 1);
         roster.replace(vec![human("usr_3", "x")]);
-        assert!(roster.worlds().is_empty() && roster.fields().is_empty());
+        assert!(roster.machines().is_empty() && roster.fields().is_empty());
         assert_eq!(roster.humans()[0].id, "usr_3");
     }
 

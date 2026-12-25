@@ -46,7 +46,7 @@ Unison protocol `0.11.0` と migration `017` で、WebUI（次段 S3）より先
 - Room は `is_public`（既定 false）と `kind`（`standard` | `direct`）を持つ。`slug` は名義（団体 Room は団体、
   個人 Room は作成者）ごとに一意で、`@handle#slug` で指せる。
 - 公開 standard Room は、未ログインを含む誰でも `ResolveRoom` / `ListMessages` / `SubscribeRoom` で読める。
-  非公開 Room の読取は従来どおり（直接/Org の active メンバー、検証済み在籍 World）。
+  非公開 Room の読取は従来どおり（直接/Org の active メンバー、検証済み在籍 Machine）。
 - 投稿・削除は公開でも従来どおりメンバーだけ。`JoinPublicRoom` で招待なしに参加でき、直後から投稿できる。
 - `UpdateRoom` で非公開にした瞬間、未ログイン・非メンバーの購読は `revoked` で閉じる。メンバーの購読は続く。
 - `direct` Room は公開にも slug にもできない。
@@ -59,7 +59,7 @@ Unison protocol `0.11.0` と migration `017` で、WebUI（次段 S3）より先
 
 - Follow は相手の `allow_follow` が要る（新規のみ）。Unfollow はいつでもできる。自分自身は不可。
 - `OpenDirectContact` は相手の `allow_direct_contact` が要る（閉じると新規・再開とも拒否、既存の窓口は残る）。
-  個人宛ては 2 人、団体宛ては開いた人 + 団体の active メンバーだけが読み書きできる。招待・World 追加は拒否。
+  個人宛ては 2 人、団体宛ては開いた人 + 団体の active メンバーだけが読み書きできる。招待・Machine 追加は拒否。
   同じ 2 者の窓口は 1 つ（冪等）。返る Room は既存の `rooms.SendMessage` / `SubscribeRoom` とロビーアプリでそのまま使える。
 
 ### 導出 Activity Stream

@@ -4,6 +4,21 @@
 
 ## [Unreleased]
 
+`world` 語彙を外し、VP の接続先を **Machine** に統一（VP Blueprint `mem_1CiNFUVpbbDWNQUouB1BRy` の `@handle → (#place) → Machine`、`mem_1CiNvuzwJF54uGC9H3WfBA`）。旧語彙の互換は持たない。
+
+### Changed
+
+- Unison protocol **`0.15.0`**（breaking、DB migration `019_machine_vocabulary.surql`）:
+  - `presence`: `kind` は `human` / `machine` / `club-field`（`vp-world` を廃止）。サマリーは `MachineSummary`、`hasWorldAgent` → `hasMachineAgent`。`audience` は `{ users, machines, groups }`（`worlds` を廃止）。
+  - `rooms`: `AddWorld` / `RemoveWorld` → `AddMachine`（returns `MachineAdded`）/ `RemoveMachine`、`GetRoom.worlds` → `machines`、`SendMessage` / `DeleteMessage` の `as_world` → `as_machine`、`senderKind` は `human` / `machine`。
+  - `nodes`: `Register` / `Discover` / `Unregister` の構造と `relay` は不変（稼働中の VP がそのまま繋がる）。`audience` の key だけ `worlds` → `machines`。
+- REST: `POST /v1/rooms/{room_id}/machines`・`DELETE /v1/rooms/{room_id}/machines/{node_id}`（旧 `/worlds` を廃止）。`/v1/presence` の `kind` も `machine`。
+- DB（migration 019、forward-only・冪等）: `hub_resource.audience.worlds` → `audience.machines`、`room_world` → `room_machine`（行を写す。旧 table は監査・手動復旧の材料として残すが読まない）、`room_message.sender_kind` `'vp-world'` → `'machine'`（ASSERT を `['human', 'machine']` に締める）。
+- 配備は「019 を当ててから新バイナリ」の順（`AUTO_MIGRATE_ENABLED=true` なら起動時に済む）。新バイナリは `audience.worlds` の残る行を読めない。旧バイナリへの rollback は想定しない。
+- 未認証 REST の `VP_NODE_REST_GUARD` は旧 `type = 'vp-world'` 行を隠すため `'vp-world'` を含めたまま。
+- SDK（`PresenceKind::Machine` / `MachineSummary` / `SenderKind::Machine` / `add_machine` / `remove_machine` / `as_machine`）、lobby core（`MachineEntry` / `LobbySnapshot.machines` / `audience_machines`）、lobby FFI（`AppleMachineEntry` / `AppleSenderKind::Machine`）、iPhone / visionOS・Mac / Windows・Web の表示（`Machines (N)` / `Machine Agent`、宛先 `agent@machine`）を同じ語彙に。
+- 形式検証（`formal/quint`・`formal/lean`）の名前も同じ語彙に。
+
 creo-ui 0.38.0（6 family × Light / Dark = 12 テーマ）へ更新し、3 面のテーマ切替を `downEdge` 右端へ一本化（`mem_1CiNvUrjEbsFP52twKyQFc`）。
 
 ### Changed

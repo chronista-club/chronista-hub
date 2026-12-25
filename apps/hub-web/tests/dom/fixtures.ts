@@ -173,10 +173,10 @@ export function door(patch: Partial<FrontDoor> = {}): FrontDoor {
 		isFollowing: null,
 		presence: [
 			{
-				kind: "vp-world",
+				kind: "machine",
 				id: "nd_w1",
 				owner: "usr_anycreative",
-				summary: { name: "Studio World" },
+				summary: { name: "Studio Machine" },
 				liveness: "connected",
 			},
 			{

@@ -79,7 +79,7 @@ while let Ok(event) = events.recv().await {
 | `connection` | `Disconnected` / `Connecting` / `Connected` / `Reconnecting { attempt }` |
 | `me` | `MeProfile`（handle 未取得なら `handle: None`） |
 | `orgs` / `org_invites` / `rooms` / `room_invites` | 所属と自分宛ての招待 |
-| `humans` / `worlds` / `fields` | 気配の 3 セクション（並びは更新で揺れない） |
+| `humans` / `machines` / `fields` | 気配の 3 セクション（並びは更新で揺れない） |
 | `my_presence` | 利用者が望む自分の扉（`None` は閉じた状態） |
 | `active_room` | 選択中 Room の `messages`（seq 昇順・重複なし）、`last_seq`、`read_seq`、`subscribed` |
 
@@ -112,7 +112,7 @@ engine.mark_active_room_read(sent.seq).await?;
 ```
 
 招待された側は `refresh()` で `org_invites` / `room_invites` を取り込み、`accept_org_invite` / `accept_room_invite` を呼ぶ。
-World の追加/除外は `add_world` / `remove_world`（World の所有者または代理権が必要）。
+Machine の追加/除外は `add_machine` / `remove_machine`（Machine の所有者または代理権が必要）。
 
 ## ライフサイクル
 

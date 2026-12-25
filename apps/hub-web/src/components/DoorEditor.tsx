@@ -21,7 +21,7 @@ const TOGGLES: { key: keyof Toggles; label: string; hint: string }[] = [
 	{
 		key: "showPresence",
 		label: "オンライン状況を表示",
-		hint: "稼働中の World・Field・ユーザー",
+		hint: "稼働中の Machine・Field・ユーザー",
 	},
 	{
 		key: "showActivity",

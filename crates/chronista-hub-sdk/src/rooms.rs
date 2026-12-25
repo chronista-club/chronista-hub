@@ -148,7 +148,7 @@ pub struct RoomDetail {
     #[serde(flatten)]
     pub room: Room,
     pub members: Vec<Member>,
-    pub worlds: Vec<String>,
+    pub machines: Vec<String>,
     pub invites: Vec<Invite>,
 }
 
@@ -156,8 +156,8 @@ pub struct RoomDetail {
 pub enum SenderKind {
     #[serde(rename = "human")]
     Human,
-    #[serde(rename = "vp-world")]
-    VpWorld,
+    #[serde(rename = "machine")]
+    Machine,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -173,7 +173,7 @@ pub struct RoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
-    /// Display-only `@handle` of a human sender (protocol 0.14.0). `None` for World senders,
+    /// Display-only `@handle` of a human sender (protocol 0.14.0). `None` for Machine senders,
     /// handle-less users and older servers; `sender_id` stays the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_handle: Option<String>,
@@ -390,19 +390,19 @@ impl HttpRoomsClient {
         )
         .await
     }
-    pub async fn add_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+    pub async fn add_machine(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
         self.request::<Value>(
             Method::POST,
-            &["v1", "rooms", room, "worlds"],
+            &["v1", "rooms", room, "machines"],
             Some(json!({"nodeId":node_id})),
         )
         .await
         .map(|_| ())
     }
-    pub async fn remove_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+    pub async fn remove_machine(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
         self.request(
             Method::DELETE,
-            &["v1", "rooms", room, "worlds", node_id],
+            &["v1", "rooms", room, "machines", node_id],
             None,
         )
         .await
@@ -656,12 +656,12 @@ impl UnisonRoomsSession {
         self.acknowledge("RemoveRoomMember", json!({"room_id":room,"user":user}))
             .await
     }
-    pub async fn add_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
-        self.acknowledge("AddWorld", json!({"room_id":room,"node_id":node_id}))
+    pub async fn add_machine(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+        self.acknowledge("AddMachine", json!({"room_id":room,"node_id":node_id}))
             .await
     }
-    pub async fn remove_world(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
-        self.acknowledge("RemoveWorld", json!({"room_id":room,"node_id":node_id}))
+    pub async fn remove_machine(&self, room: &str, node_id: &str) -> Result<(), SdkError> {
+        self.acknowledge("RemoveMachine", json!({"room_id":room,"node_id":node_id}))
             .await
     }
     pub async fn send_message(
@@ -669,11 +669,11 @@ impl UnisonRoomsSession {
         room: &str,
         body: &str,
         target: Option<&str>,
-        as_world: Option<&str>,
+        as_machine: Option<&str>,
     ) -> Result<RoomMessage, SdkError> {
         self.request(
             "SendMessage",
-            json!({"room_id":room,"body":body,"target":target,"as_world":as_world}),
+            json!({"room_id":room,"body":body,"target":target,"as_machine":as_machine}),
         )
         .await
     }
@@ -693,11 +693,11 @@ impl UnisonRoomsSession {
         &self,
         room: &str,
         msg_id: &str,
-        as_world: Option<&str>,
+        as_machine: Option<&str>,
     ) -> Result<RoomMessage, SdkError> {
         self.request(
             "DeleteMessage",
-            json!({"room_id":room,"msg_id":msg_id,"as_world":as_world}),
+            json!({"room_id":room,"msg_id":msg_id,"as_machine":as_machine}),
         )
         .await
     }

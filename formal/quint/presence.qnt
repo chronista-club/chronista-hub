@@ -5,25 +5,25 @@ module presence {
   const IMMEDIATE_LEAVE_CLEAR: bool
   const GRACE_ON_DISCONNECT: bool
   const LIVE_AUTHZ_ON_READ: bool
-  const REQUIRE_VERIFIED_WORLD: bool
+  const REQUIRE_VERIFIED_MACHINE: bool
 
-  type Policy = { vis: str, users: Set[str], worlds: Set[str] }
+  type Policy = { vis: str, users: Set[str], machines: Set[str] }
 
   pure val OWNER = "alice"
   pure val VIEWERS = Set("alice", "bob", "carol", "anon")
   pure val CONNECTED_VIEWERS = Set("bob", "carol")
-  pure val WORLDS = Set("nd_bob", "nd_carol")
-  pure val WORLD_OWNER = Map("nd_bob" -> "bob", "nd_carol" -> "carol")
+  pure val MACHINES = Set("nd_bob", "nd_carol")
+  pure val MACHINE_OWNER = Map("nd_bob" -> "bob", "nd_carol" -> "carol")
   pure val GRACE = 3
   pure val MAX_SESSIONS = 2
   pure val MAX_TIME = 12
   pure val NO_NAMES: Set[str] = Set()
 
-  pure val PRIVATE_P: Policy = { vis: "private", users: NO_NAMES, worlds: NO_NAMES }
-  pure val PUBLIC_P: Policy = { vis: "public", users: NO_NAMES, worlds: NO_NAMES }
-  pure val SHARED_USERS_P: Policy = { vis: "shared", users: Set("bob"), worlds: NO_NAMES }
-  pure val SHARED_WORLD_P: Policy = { vis: "shared", users: NO_NAMES, worlds: Set("nd_bob") }
-  pure val POLICIES = Set(PRIVATE_P, PUBLIC_P, SHARED_USERS_P, SHARED_WORLD_P)
+  pure val PRIVATE_P: Policy = { vis: "private", users: NO_NAMES, machines: NO_NAMES }
+  pure val PUBLIC_P: Policy = { vis: "public", users: NO_NAMES, machines: NO_NAMES }
+  pure val SHARED_USERS_P: Policy = { vis: "shared", users: Set("bob"), machines: NO_NAMES }
+  pure val SHARED_MACHINE_P: Policy = { vis: "shared", users: NO_NAMES, machines: Set("nd_bob") }
+  pure val POLICIES = Set(PRIVATE_P, PUBLIC_P, SHARED_USERS_P, SHARED_MACHINE_P)
 
   var policy: Policy
   var sessions: int
@@ -43,22 +43,22 @@ module presence {
     else if (v == "anon") false
     else if (v == OWNER) true
     else if (p.vis == "private") false
-    else p.users.contains(v) or p.worlds.intersect(vw).size() > 0
+    else p.users.contains(v) or p.machines.intersect(vw).size() > 0
 
   val effectiveOnline: bool =
     liveness == "connected" or (liveness == "grace" and now < graceUntil)
 
-  def allWorlds(v: str): Set[str] = verified.get(v).union(claimed.get(v))
+  def allMachines(v: str): Set[str] = verified.get(v).union(claimed.get(v))
 
-  def readWorlds(v: str): Set[str] =
-    if (REQUIRE_VERIFIED_WORLD) verified.get(v) else allWorlds(v)
+  def readMachines(v: str): Set[str] =
+    if (REQUIRE_VERIFIED_MACHINE) verified.get(v) else allMachines(v)
 
   val readPolicy: Policy =
     if (LIVE_AUTHZ_ON_READ or liveness != "grace") policy else cached
 
-  def readVisible(v: str): bool = effectiveOnline and matches(readPolicy, v, readWorlds(v))
+  def readVisible(v: str): bool = effectiveOnline and matches(readPolicy, v, readMachines(v))
 
-  action keepWorlds = all { verified' = verified, claimed' = claimed }
+  action keepMachines = all { verified' = verified, claimed' = claimed }
 
   action init = all {
     policy' = PRIVATE_P,
@@ -81,7 +81,7 @@ module presence {
     graceUntil' = graceUntil,
     now' = now,
     cached' = cached,
-    keepWorlds,
+    keepMachines,
     lastAction' = "Upsert",
     noFlapUntil' = noFlapUntil,
   }
@@ -95,7 +95,7 @@ module presence {
     graceUntil' = graceUntil,
     now' = now,
     cached' = cached,
-    keepWorlds,
+    keepMachines,
     lastAction' = "ReconnectWithinGrace",
     noFlapUntil' = noFlapUntil,
   }
@@ -111,7 +111,7 @@ module presence {
       graceUntil' = if (last) now + GRACE else graceUntil,
       now' = now,
       cached' = if (last) policy else cached,
-      keepWorlds,
+      keepMachines,
       lastAction' = "AbruptDisconnect",
       noFlapUntil' = if (noFlapUntil > now + GRACE) noFlapUntil else now + GRACE,
     },
@@ -125,7 +125,7 @@ module presence {
     graceUntil' = now + GRACE,
     now' = now,
     cached' = policy,
-    keepWorlds,
+    keepMachines,
     lastAction' = "ExplicitLeave",
     noFlapUntil' = 0,
   }
@@ -137,7 +137,7 @@ module presence {
     graceUntil' = graceUntil,
     now' = now,
     cached' = cached,
-    keepWorlds,
+    keepMachines,
     lastAction' = "ChangeVisibility",
     noFlapUntil' = noFlapUntil,
   }
@@ -150,29 +150,29 @@ module presence {
     graceUntil' = graceUntil,
     now' = now + 1,
     cached' = cached,
-    keepWorlds,
+    keepMachines,
     lastAction' = "Tick",
     noFlapUntil' = noFlapUntil,
   }
 
   // 正規オーナーの登録だけが verified に入る。他人の node_id は自己申告（claimed）止まり。
-  action RegisterVerifiedWorld(v: str, w: str): bool = all {
+  action RegisterVerifiedMachine(v: str, w: str): bool = all {
     policy' = policy,
     sessions' = sessions,
     liveness' = liveness,
     graceUntil' = graceUntil,
     now' = now,
     cached' = cached,
-    verified' = if (WORLD_OWNER.get(w) == v) verified.setBy(v, ws => ws.union(Set(w))) else verified,
-    claimed' = if (WORLD_OWNER.get(w) == v) claimed else claimed.setBy(v, ws => ws.union(Set(w))),
-    lastAction' = "RegisterVerifiedWorld",
+    verified' = if (MACHINE_OWNER.get(w) == v) verified.setBy(v, ws => ws.union(Set(w))) else verified,
+    claimed' = if (MACHINE_OWNER.get(w) == v) claimed else claimed.setBy(v, ws => ws.union(Set(w))),
+    lastAction' = "RegisterVerifiedMachine",
     noFlapUntil' = noFlapUntil,
   }
 
   action step = {
     nondet p = POLICIES.oneOf()
     nondet v = CONNECTED_VIEWERS.oneOf()
-    nondet w = WORLDS.oneOf()
+    nondet w = MACHINES.oneOf()
     any {
       Upsert(p),
       ReconnectWithinGrace,
@@ -180,7 +180,7 @@ module presence {
       ExplicitLeave,
       ChangeVisibility(p),
       Tick,
-      RegisterVerifiedWorld(v, w),
+      RegisterVerifiedMachine(v, w),
     }
   }
 
@@ -191,9 +191,9 @@ module presence {
     now < noFlapUntil implies effectiveOnline
 
   val inv_downgrade_revokes_immediately: bool =
-    VIEWERS.forall(v => readVisible(v) implies matches(policy, v, allWorlds(v)))
+    VIEWERS.forall(v => readVisible(v) implies matches(policy, v, allMachines(v)))
 
-  val inv_no_unverified_world_spoof: bool =
+  val inv_no_unverified_machine_spoof: bool =
     VIEWERS.forall(v => readVisible(v) implies
       (matches(policy, v, verified.get(v)) or matches(cached, v, verified.get(v))))
 
@@ -201,7 +201,7 @@ module presence {
     inv_explicit_leave_immediately_offline,
     inv_no_flap_within_grace,
     inv_downgrade_revokes_immediately,
-    inv_no_unverified_world_spoof,
+    inv_no_unverified_machine_spoof,
   }
 
   run explicitLeaveTest = init
@@ -248,18 +248,18 @@ module presence {
       readVisible("alice") == GRACE_ON_DISCONNECT,
     })
 
-  run unverifiedWorldSpoofTest = init
-    .then(Upsert(SHARED_WORLD_P))
-    .then(RegisterVerifiedWorld("carol", "nd_bob"))
+  run unverifiedMachineSpoofTest = init
+    .then(Upsert(SHARED_MACHINE_P))
+    .then(RegisterVerifiedMachine("carol", "nd_bob"))
     .expect(and {
-      readVisible("carol") == not(REQUIRE_VERIFIED_WORLD),
+      readVisible("carol") == not(REQUIRE_VERIFIED_MACHINE),
       claimed.get("carol") == Set("nd_bob"),
       verified.get("carol") == NO_NAMES,
     })
 
-  run verifiedWorldGrantsTest = init
-    .then(Upsert(SHARED_WORLD_P))
-    .then(RegisterVerifiedWorld("bob", "nd_bob"))
+  run verifiedMachineGrantsTest = init
+    .then(Upsert(SHARED_MACHINE_P))
+    .then(RegisterVerifiedMachine("bob", "nd_bob"))
     .expect(and { readVisible("bob"), not(readVisible("carol")), not(readVisible("anon")) })
 
   run sharedUsersAudienceTest = init
@@ -277,7 +277,7 @@ module presenceCurrent {
     IMMEDIATE_LEAVE_CLEAR = true,
     GRACE_ON_DISCONNECT = true,
     LIVE_AUTHZ_ON_READ = true,
-    REQUIRE_VERIFIED_WORLD = true
+    REQUIRE_VERIFIED_MACHINE = true
   ).*
 }
 
@@ -286,7 +286,7 @@ module leaveEntersGrace {
     IMMEDIATE_LEAVE_CLEAR = false,
     GRACE_ON_DISCONNECT = true,
     LIVE_AUTHZ_ON_READ = true,
-    REQUIRE_VERIFIED_WORLD = true
+    REQUIRE_VERIFIED_MACHINE = true
   ).*
 }
 
@@ -295,7 +295,7 @@ module noGraceOnDisconnect {
     IMMEDIATE_LEAVE_CLEAR = true,
     GRACE_ON_DISCONNECT = false,
     LIVE_AUTHZ_ON_READ = true,
-    REQUIRE_VERIFIED_WORLD = true
+    REQUIRE_VERIFIED_MACHINE = true
   ).*
 }
 
@@ -304,15 +304,15 @@ module cachedAuthzOnRead {
     IMMEDIATE_LEAVE_CLEAR = true,
     GRACE_ON_DISCONNECT = true,
     LIVE_AUTHZ_ON_READ = false,
-    REQUIRE_VERIFIED_WORLD = true
+    REQUIRE_VERIFIED_MACHINE = true
   ).*
 }
 
-module trustClaimedWorld {
+module trustClaimedMachine {
   import presence(
     IMMEDIATE_LEAVE_CLEAR = true,
     GRACE_ON_DISCONNECT = true,
     LIVE_AUTHZ_ON_READ = true,
-    REQUIRE_VERIFIED_WORLD = false
+    REQUIRE_VERIFIED_MACHINE = false
   ).*
 }

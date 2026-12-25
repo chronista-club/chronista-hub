@@ -184,7 +184,7 @@ async fn account_channel_reads_and_claims_initial_handle_only_once() {
 }
 
 #[tokio::test]
-async fn rooms_channel_manages_orgs_rooms_and_worlds_symmetrically_with_http() {
+async fn rooms_channel_manages_orgs_rooms_and_machines_symmetrically_with_http() {
     let hub = live("unison_rooms_admin").await;
     let alice = hub.client(Some("alice")).await;
     let bob = hub.client(Some("bob")).await;
@@ -290,7 +290,7 @@ async fn rooms_channel_manages_orgs_rooms_and_worlds_symmetrically_with_http() {
     assert_eq!(detail["roomId"], room_id.as_str());
     assert_eq!(detail["orgUser"], org["usrId"]);
     assert!(detail["members"].is_array() && detail["invites"].is_array());
-    assert_eq!(detail["worlds"], json!([]));
+    assert_eq!(detail["machines"], json!([]));
     assert_eq!(
         err(&c, "GetRoom", json!({ "room_id": room_id })).await,
         "forbidden"
@@ -364,7 +364,7 @@ async fn rooms_channel_manages_orgs_rooms_and_worlds_symmetrically_with_http() {
         "forbidden"
     );
 
-    // Worlds: the owner of a verified node enrolls it; a verified World alone may read the detail.
+    // Machines: the owner of a verified node enrolls it; a verified Machine alone may read the detail.
     let nodes = bob.open_channel("nodes").await.unwrap();
     ok(
         &nodes,
@@ -374,14 +374,14 @@ async fn rooms_channel_manages_orgs_rooms_and_worlds_symmetrically_with_http() {
     .await;
     err(
         &b,
-        "AddWorld",
+        "AddMachine",
         json!({ "room_id": room_id, "node_id": "bad id" }),
     )
     .await;
     assert_eq!(
         err(
             &c,
-            "AddWorld",
+            "AddMachine",
             json!({ "room_id": room_id, "node_id": "nd_bob_lobby" })
         )
         .await,
@@ -390,14 +390,14 @@ async fn rooms_channel_manages_orgs_rooms_and_worlds_symmetrically_with_http() {
     assert_eq!(
         ok(
             &b,
-            "AddWorld",
+            "AddMachine",
             json!({ "room_id": room_id, "node_id": "nd_bob_lobby" })
         )
         .await,
         json!({ "nodeId": "nd_bob_lobby" })
     );
     assert_eq!(
-        ok(&a, "GetRoom", json!({ "room_id": room_id })).await["worlds"],
+        ok(&a, "GetRoom", json!({ "room_id": room_id })).await["machines"],
         json!(["nd_bob_lobby"])
     );
     assert_eq!(
@@ -409,12 +409,12 @@ async fn rooms_channel_manages_orgs_rooms_and_worlds_symmetrically_with_http() {
         .await,
         json!({ "removed": true })
     );
-    let via_world = ok(&b, "GetRoom", json!({ "room_id": room_id })).await;
-    assert_eq!(via_world["worlds"], json!(["nd_bob_lobby"]));
+    let via_machine = ok(&b, "GetRoom", json!({ "room_id": room_id })).await;
+    assert_eq!(via_machine["machines"], json!(["nd_bob_lobby"]));
     assert_eq!(
         ok(
             &a,
-            "RemoveWorld",
+            "RemoveMachine",
             json!({ "room_id": room_id, "node_id": "nd_bob_lobby" })
         )
         .await,

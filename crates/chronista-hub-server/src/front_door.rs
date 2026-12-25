@@ -97,7 +97,7 @@ pub async fn get_front_door(
     storage: &Storage,
     hub: &PresenceHub,
     caller: Option<&Caller>,
-    verified_worlds: &BTreeSet<String>,
+    verified_machines: &BTreeSet<String>,
     q: FrontDoorQuery<'_>,
 ) -> anyhow::Result<Value> {
     // トグルに関係なく入力は検証する（OFF の玄関で不正値が素通りしないように）。
@@ -114,7 +114,7 @@ pub async fn get_front_door(
     };
     let presence = if settings.show_presence {
         let mut viewer = match caller {
-            Some(c) => c.viewer(verified_worlds.clone()),
+            Some(c) => c.viewer(verified_machines.clone()),
             None => ViewerContext::anonymous(),
         };
         crate::presence::refresh_viewer_groups(storage, &mut viewer).await?;

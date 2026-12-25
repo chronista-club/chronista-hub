@@ -101,8 +101,8 @@ struct RoomChatView: View {
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
 
-                if msg.senderKind == .vpWorld {
-                    CreoBadge("World", variant: .info, size: .s)
+                if msg.senderKind == .machine {
+                    CreoBadge("Machine", variant: .info, size: .s)
                 }
 
                 Text(senderDisplay(for: msg))
@@ -152,9 +152,9 @@ struct RoomChatView: View {
     private var composerBar: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
             HStack(spacing: CreoUITokens.spacingXs) {
-                targetChip(label: "→ agent@world", active: store.targetAgentWorld) {
-                    store.targetAgentWorld.toggle()
-                    if store.targetAgentWorld {
+                targetChip(label: "→ Machine Agent", active: store.targetAgentMachine) {
+                    store.targetAgentMachine.toggle()
+                    if store.targetAgentMachine {
                         store.showCustomTarget = false
                     }
                 }
@@ -162,7 +162,7 @@ struct RoomChatView: View {
                 targetChip(label: "宛先指定…", active: store.showCustomTarget) {
                     store.showCustomTarget.toggle()
                     if store.showCustomTarget {
-                        store.targetAgentWorld = false
+                        store.targetAgentMachine = false
                     }
                 }
 

@@ -5,10 +5,10 @@
  * - Login start, waiting state, cancel, and auth error display
  * - Initial `@handle` claim over Unison (`claimInitialHandle`) and `/settings` launcher
  * - Door selector (`private` / `shared` with group chips / `public` / `off`)
- * - 3-section ambient presence roster (`People`, `Worlds`, `Fields`) + `connected` vs `grace` + reduced-motion CSS
+ * - 3-section ambient presence roster (`People`, `Machines`, `Fields`) + `connected` vs `grace` + reduced-motion CSS
  * - Pending `orgInvites` & `roomInvites` 1-click accept + room unread badge
- * - Room selection, automatic `markRead`, message send with `target: "agent@world"`,
- *   delete -> tombstone replacement, Room drawer World enrollment, and `RoomRevoked` transition
+ * - Room selection, automatic `markRead`, message send with `target: "agent@machine"`,
+ *   delete -> tombstone replacement, Room drawer Machine enrollment, and `RoomRevoked` transition
  * - `createWryBridge()` `window.ipc` <-> `window.__LOBBY_PUSH__` roundtrip
  * - downEdge ThemeMenu: palette trigger, 3 appearance modes x 6 styles, `system` following the OS
  *   (`prefers-color-scheme`), Escape / outside-tap close, and no theme select left in the top bar
@@ -374,20 +374,20 @@ export async function runDomTests() {
                 summary: { app: "vp", statusText: "離席" },
               },
             ],
-            worlds: [
+            machines: [
               {
-                id: "nd_world_1",
+                id: "nd_machine_1",
                 owner: "usr_alice",
                 visibility: "shared",
-                audience: { users: [], worlds: [], groups: ["rm_1"] },
+                audience: { users: [], machines: [], groups: ["rm_1"] },
                 liveness: "grace",
                 graceUntil: 160,
                 updatedAt: 100,
                 summary: {
-                  name: "Mac Studio World",
+                  name: "Mac Studio Machine",
                   activeLanes: 3,
                   lanes: ["a", "b", "c"],
-                  hasWorldAgent: true,
+                  hasMachineAgent: true,
                   endpoints: [],
                 },
               },
@@ -423,15 +423,15 @@ export async function runDomTests() {
         // 3. Verify 3-section ambient presence & connected vs grace dots
         const aliceDot = document.querySelector('[data-testid="human-usr_alice"] .presence-dot');
         const bobDot = document.querySelector('[data-testid="human-usr_bob"] .presence-dot');
-        const worldRow = document.querySelector('[data-testid="world-nd_world_1"]');
+        const machineRow = document.querySelector('[data-testid="machine-nd_machine_1"]');
         const fieldRow = document.querySelector('[data-testid="field-cf_stage_1"]');
         assert(aliceDot?.getAttribute("data-liveness") === "connected", "Alice connected dot");
         assert(bobDot?.getAttribute("data-liveness") === "grace", "Bob grace dot");
         assert(
-          worldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "grace" &&
-            worldRow.textContent?.includes("3 lanes") &&
-            worldRow.textContent?.includes("agent@world"),
-          "World row shows grace liveness, lane count, and agent@world badge",
+          machineRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "grace" &&
+            machineRow.textContent?.includes("3 lanes") &&
+            machineRow.textContent?.includes("Machine Agent"),
+          "Machine row shows grace liveness, lane count, and Machine Agent badge",
         );
         assert(
           fieldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "connected" &&
@@ -469,7 +469,7 @@ export async function runDomTests() {
             myPresence: {
               summary: { statusText: "静かに作業中", app: null },
               visibility: "shared",
-              audience: { users: [], worlds: [], groups: ["rm_1"] },
+              audience: { users: [], machines: [], groups: ["rm_1"] },
             },
           },
         });
@@ -617,7 +617,7 @@ export async function runDomTests() {
         await tick();
         assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card closes on second chip click");
 
-        // 6. Select Room -> automatic markRead -> sendMessage with target "agent@world" -> tombstone -> drawer -> RoomRevoked
+        // 6. Select Room -> automatic markRead -> sendMessage with target "agent@machine" -> tombstone -> drawer -> RoomRevoked
         click('[data-testid="room-item-rm_1"]');
         await tick();
         assert(
@@ -637,7 +637,7 @@ export async function runDomTests() {
               { memberUser: "usr_carol", role: "member", joinedAt: "2026-12-09T00:00:00Z", memberHandle: "carol" },
               { memberUser: "usr_nameless", role: "member", joinedAt: "2026-12-09T00:00:00Z" },
             ],
-            worlds: [],
+            machines: [],
             invites: [],
           },
           snapshot: {
@@ -665,8 +665,8 @@ export async function runDomTests() {
                   msgId: "msg_2",
                   roomId: "rm_1",
                   seq: 2,
-                  senderKind: "vp-world",
-                  senderId: "nd_world_1",
+                  senderKind: "machine",
+                  senderId: "nd_machine_1",
                   body: "CI 通過しました",
                   target: null,
                   deleted: false,
@@ -683,18 +683,18 @@ export async function runDomTests() {
           "Opening room with delivered messages automatically calls markRead(rm_1, 2)",
         );
         assert(
-          document.querySelector('[data-testid="msg-seq-2"]')?.getAttribute("data-sender-kind") === "vp-world",
-          "VP World message rendered with vp-world sender kind",
+          document.querySelector('[data-testid="msg-seq-2"]')?.getAttribute("data-sender-kind") === "machine",
+          "Machine message rendered with machine sender kind",
         );
 
         // 発言者は senderHandle → 自分 → メンバー → ID の順（usr_XXX を生で出さない）
         const senderOf = (seq: number) =>
           document.querySelector('[data-testid="msg-sender-' + seq + '"]')?.textContent?.trim();
         assert(senderOf(1) === "@bob", "Human sender shows @senderHandle: " + senderOf(1));
-        assert(senderOf(2) === "nd_world_1", "World sender is not treated as a human: " + senderOf(2));
+        assert(senderOf(2) === "nd_machine_1", "Machine sender is not treated as a human: " + senderOf(2));
 
-        // Toggle target agent@world and send message
-        click('[data-testid="target-agent-world"]');
+        // Toggle target agent@machine and send message
+        click('[data-testid="target-agent-machine"]');
         setInput(
           document.querySelector('[data-testid="message-input"]') as HTMLTextAreaElement,
           "テストを走らせて",
@@ -706,8 +706,8 @@ export async function runDomTests() {
           sentCmd?.cmd === "sendMessage" &&
             sentCmd?.roomId === "rm_1" &&
             sentCmd?.body === "テストを走らせて" &&
-            sentCmd?.target === "agent@world",
-          "sendMessage includes target: agent@world",
+            sentCmd?.target === "agent@machine",
+          "sendMessage includes target: agent@machine",
         );
 
         // Deliver seq 3 with target and verify markRead advances to 3 without remounting textarea or scroll container
@@ -730,7 +730,7 @@ export async function runDomTests() {
                   senderKind: "human",
                   senderId: "usr_alice",
                   body: "テストを走らせて",
-                  target: "agent@world",
+                  target: "agent@machine",
                   deleted: false,
                   createdAt: "2026-12-09T01:02:00Z",
                   deletedAt: null,
@@ -751,7 +751,7 @@ export async function runDomTests() {
           "room-messages scroll container DOM node identity preserved across HostPush::State",
         );
         assert(
-          document.querySelector('[data-testid="msg-target-3"]')?.textContent?.includes("agent@world"),
+          document.querySelector('[data-testid="msg-target-3"]')?.textContent?.includes("agent@machine"),
           "Target chip rendered on message #3",
         );
         assert(
@@ -787,7 +787,7 @@ export async function runDomTests() {
         assert(!msg3.textContent?.includes("テストを走らせて"), "Deleted body purged");
         assert(!document.querySelector('[data-testid="msg-target-3"]'), "Deleted target chip purged");
 
-        // Room details drawer -> quick enroll VP World & leave-room error guard
+        // Room details drawer -> quick enroll Machine & leave-room error guard
         click('[data-testid="room-drawer-toggle"]');
         await tick();
         assert(!!document.querySelector('[data-testid="room-drawer"]'), "Room drawer opened");
@@ -796,11 +796,11 @@ export async function runDomTests() {
         assert(memberText("usr_alice") === "@mito", "Member list: self falls back to me.handle");
         assert(memberText("usr_carol") === "@carol", "Member list: memberHandle shown");
         assert(memberText("usr_nameless") === "usr_nameless", "Member list: id fallback without handle");
-        click('[data-testid="quick-enroll-nd_world_1"]');
+        click('[data-testid="quick-enroll-nd_machine_1"]');
         await tick();
         assert(
-          commands.at(-1)?.cmd === "addWorld" && commands.at(-1)?.nodeId === "nd_world_1",
-          "Quick enroll VP World sent addWorld",
+          commands.at(-1)?.cmd === "addMachine" && commands.at(-1)?.nodeId === "nd_machine_1",
+          "Quick enroll Machine sent addMachine",
         );
 
         // Regression (c): leave-room-btn keeps drawer open and does not deselect room on failure

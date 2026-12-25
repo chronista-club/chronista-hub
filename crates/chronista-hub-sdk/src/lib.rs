@@ -40,8 +40,8 @@ impl std::error::Error for SdkError {}
 pub enum PresenceKind {
     #[serde(rename = "human")]
     Human,
-    #[serde(rename = "vp-world")]
-    VpWorld,
+    #[serde(rename = "machine")]
+    Machine,
     #[serde(rename = "club-field")]
     ClubField,
 }
@@ -50,7 +50,7 @@ impl PresenceKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             PresenceKind::Human => "human",
-            PresenceKind::VpWorld => "vp-world",
+            PresenceKind::Machine => "machine",
             PresenceKind::ClubField => "club-field",
         }
     }
@@ -69,7 +69,7 @@ pub struct Audience {
     #[serde(default)]
     pub users: Vec<String>,
     #[serde(default)]
-    pub worlds: Vec<String>,
+    pub machines: Vec<String>,
     #[serde(default)]
     pub groups: Vec<String>,
 }
@@ -85,7 +85,7 @@ pub struct HumanSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct VpWorldSummary {
+pub struct MachineSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -93,7 +93,7 @@ pub struct VpWorldSummary {
     #[serde(default)]
     pub lanes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub has_world_agent: Option<bool>,
+    pub has_machine_agent: Option<bool>,
     #[serde(default)]
     pub endpoints: Vec<String>,
 }
@@ -114,7 +114,7 @@ pub struct ClubFieldSummary {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PresenceSummary {
     Human(HumanSummary),
-    VpWorld(VpWorldSummary),
+    Machine(MachineSummary),
     ClubField(ClubFieldSummary),
 }
 
@@ -122,7 +122,7 @@ impl PresenceSummary {
     fn to_value(&self) -> Result<Value, SdkError> {
         let res = match self {
             PresenceSummary::Human(h) => serde_json::to_value(h),
-            PresenceSummary::VpWorld(w) => serde_json::to_value(w),
+            PresenceSummary::Machine(w) => serde_json::to_value(w),
             PresenceSummary::ClubField(c) => serde_json::to_value(c),
         };
         res.map_err(|e| SdkError::Protocol(format!("serialize summary: {e}")))
@@ -134,8 +134,8 @@ impl PresenceSummary {
             PresenceKind::Human => serde_json::from_value(value)
                 .map(PresenceSummary::Human)
                 .map_err(parse_err),
-            PresenceKind::VpWorld => serde_json::from_value(value)
-                .map(PresenceSummary::VpWorld)
+            PresenceKind::Machine => serde_json::from_value(value)
+                .map(PresenceSummary::Machine)
                 .map_err(parse_err),
             PresenceKind::ClubField => serde_json::from_value(value)
                 .map(PresenceSummary::ClubField)
@@ -256,14 +256,14 @@ impl PresenceUpsertRequest {
         }
     }
 
-    pub fn vp_world(id: impl Into<String>, summary: VpWorldSummary) -> Self {
+    pub fn machine(id: impl Into<String>, summary: MachineSummary) -> Self {
         Self {
-            kind: PresenceKind::VpWorld,
+            kind: PresenceKind::Machine,
             id: Some(id.into()),
             owner: None,
             visibility: Visibility::Private,
             audience: None,
-            summary: PresenceSummary::VpWorld(summary),
+            summary: PresenceSummary::Machine(summary),
         }
     }
 
