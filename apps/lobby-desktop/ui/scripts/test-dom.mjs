@@ -414,6 +414,104 @@ export async function runDomTests() {
           "acceptRoomInvite sent",
         );
 
+        // 5b. @org 管理カード: メンバー一覧・招待中一覧（取消）・権限で出し分け・日本語エラー
+        click('[data-testid="org-chip-chronista"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "getOrgDetail" && commands.at(-1)?.handle === "chronista",
+          "Opening @org card fetches getOrgDetail",
+        );
+        assert(
+          !!document.querySelector('[data-testid="org-invite-form"]'),
+          "Owner sees invite form from snapshot.orgs role before detail arrives",
+        );
+        assert(
+          !!document.querySelector('[data-testid="org-members-loading"]'),
+          "Members list shows loading until orgDetails arrives",
+        );
+        await pushState({
+          orgDetails: {
+            chronista: {
+              ...state.snapshot.orgs[0]!,
+              members: [
+                { memberUser: "usr_alice", role: "owner", joinedAt: "t" },
+                { memberUser: "usr_dan", role: "admin", joinedAt: "t", memberHandle: "dan" },
+              ],
+              invites: [
+                {
+                  orgUser: "usr_org1",
+                  roomId: null,
+                  inviteeUser: "usr_bob",
+                  inviterUser: "usr_alice",
+                  role: "member",
+                  createdAt: "t",
+                  orgHandle: "chronista",
+                  inviteeHandle: "bob",
+                },
+              ],
+            },
+          },
+        });
+        const orgMemberRow = (id: string) =>
+          document.querySelector('[data-testid="org-member-' + id + '"]')?.textContent ?? "";
+        assert(
+          orgMemberRow("usr_alice").includes("@mito") && orgMemberRow("usr_alice").includes("owner"),
+          "Org member: self resolved to @me.handle with role badge: " + orgMemberRow("usr_alice"),
+        );
+        assert(
+          orgMemberRow("usr_dan").includes("@dan") && orgMemberRow("usr_dan").includes("admin"),
+          "Org member: memberHandle with role badge: " + orgMemberRow("usr_dan"),
+        );
+        const pendingRow = document.querySelector('[data-testid="org-pending-usr_bob"]')?.textContent ?? "";
+        assert(pendingRow.includes("@bob") && !pendingRow.includes("usr_bob"), "Pending invite shows @handle: " + pendingRow);
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            orgs: state.snapshot.orgs.map((o) => ({ ...o, role: "admin" })),
+          },
+        });
+        click('[data-testid="cancel-org-invite-usr_bob"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "cancelOrgInvite" &&
+            commands.at(-1)?.handle === "chronista" &&
+            commands.at(-1)?.user === "usr_bob",
+          "Admin cancel sends cancelOrgInvite(orgHandle, inviteeUser)",
+        );
+
+        for (const fn of listeners) {
+          fn({ kind: "commandResult", requestId: "req_x", cmd: "inviteOrgMember", ok: false, error: "hub: conflict" });
+        }
+        await tick();
+        const conflictNotice = document.querySelector('[data-testid="lobby-notice"]')?.textContent ?? "";
+        assert(
+          conflictNotice.includes("すでにメンバー、または招待済みです") && !conflictNotice.includes("hub: conflict"),
+          "Invite conflict is shown in plain Japanese: " + conflictNotice,
+        );
+
+        // member 権限: 招待フォーム・取消ボタンを出さない（一覧は見える）
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            orgs: state.snapshot.orgs.map((o) => ({ ...o, role: "member" })),
+          },
+        });
+        assert(!document.querySelector('[data-testid="org-invite-form"]'), "Member does not see invite form");
+        assert(!document.querySelector('[data-testid="cancel-org-invite-usr_bob"]'), "Member does not see cancel button");
+        assert(orgMemberRow("usr_dan").includes("@dan"), "Member still sees member list");
+        // Org から外れた（一覧から消えた）らカードも閉じ、戻ってきても勝手に開かない
+        const orgsBeforeRemoval = state.snapshot.orgs.map((o) => ({ ...o, role: "owner" }));
+        await pushState({ snapshot: { ...state.snapshot, orgs: [] }, orgDetails: {} });
+        assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card closes when org leaves snapshot.orgs");
+        await pushState({ snapshot: { ...state.snapshot, orgs: orgsBeforeRemoval } });
+        assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card stays closed after org returns");
+        click('[data-testid="org-chip-chronista"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="org-manage-card"]'), "Org card reopens on chip click");
+        click('[data-testid="org-chip-chronista"]');
+        await tick();
+        assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card closes on second chip click");
+
         // 6. Select Room -> automatic markRead -> sendMessage with target "agent@world" -> tombstone -> drawer -> RoomRevoked
         click('[data-testid="room-item-rm_1"]');
         await tick();
@@ -697,12 +795,13 @@ export async function runDomTests() {
           postMessage(raw: string) {
             const msg = JSON.parse(raw);
             ipcSent.push(msg);
+            const failing = msg.cmd === "inviteOrgMember";
             queueMicrotask(() => {
               window.__LOBBY_PUSH__?.({
                 kind: "commandResult",
                 requestId: msg.requestId,
-                ok: true,
-                error: null,
+                ok: !failing,
+                error: failing ? "hub: conflict" : null,
               });
             });
           },
@@ -712,6 +811,16 @@ export async function runDomTests() {
         assert(ipcSent[0]?.cmd === "ready", "createWryBridge sends ready on init");
         const outcome = await wryBridge.send({ cmd: "refresh" });
         assert(outcome.ok && ipcSent.at(-1)?.cmd === "refresh", "createWryBridge resolves commandResult");
+        const seenResults: any[] = [];
+        wryBridge.subscribe((push) => {
+          if (push.kind === "commandResult") seenResults.push(push);
+        });
+        const failed = await wryBridge.send({ cmd: "inviteOrgMember", handle: "chronista", user: "bob", role: "member" });
+        assert(!failed.ok && failed.error === "hub: conflict", "createWryBridge resolves failed commandResult");
+        assert(
+          seenResults.at(-1)?.cmd === "inviteOrgMember",
+          "createWryBridge annotates commandResult with the originating cmd",
+        );
       }
     `,
     resolveDir: ROOT,

@@ -208,6 +208,8 @@ export type HostPush =
       requestId: string;
       ok: boolean;
       error: string | null;
+      /** UI 側で補う（host は送らない）。エラー文言の文脈を決めるのに使う。 */
+      cmd?: UiCommandPayload["cmd"];
     };
 
 export type UiCommandPayload =
@@ -307,6 +309,75 @@ export function inviteLabel(inv: Invite): string {
   return inv.roomName || inv.roomId || "";
 }
 
+/** 管理カードの「招待中」一覧の相手（`inviteeHandle` → ID）。取消コマンドは ID を使う。 */
+export function inviteeLabel(inv: Invite): string {
+  return atHandle(inv.inviteeHandle) ?? inv.inviteeUser;
+}
+
+/** Org の招待・取消を出してよい役割か（`owner` / `admin`）。 */
+export function canManageOrg(role: string | null | undefined): boolean {
+  return role === "owner" || role === "admin";
+}
+
+/**
+ * 失敗したコマンドの文脈。同じ `conflict` でも、招待なら「既メンバー・招待済み」、
+ * Org 作成なら handle 重複なので、文脈なしに言い換えない。
+ */
+export type HubErrorContext = "invite" | "membership" | "general";
+
+export function errorContextFor(
+  cmd: UiCommandPayload["cmd"] | undefined,
+): HubErrorContext {
+  switch (cmd) {
+    case "inviteOrgMember":
+    case "inviteRoomMember":
+      return "invite";
+    case "acceptOrgInvite":
+    case "cancelOrgInvite":
+    case "removeOrgMember":
+    case "acceptRoomInvite":
+    case "cancelRoomInvite":
+    case "removeRoomMember":
+      return "membership";
+    default:
+      return "general";
+  }
+}
+
+const HUB_FORBIDDEN = "この操作を行う権限がありません";
+const HUB_NOT_FOUND = "対象のグループまたは招待が見つかりません";
+
+/**
+ * Hub の拒否（`hub: conflict` など、サーバーの `RoomFault` の表記）を日本語にする。
+ * 知らないメッセージは手がかりを消さないよう素通しする。Apple 側 `HubErrorText` と同じ表。
+ */
+export function describeHubError(
+  raw: string,
+  context: HubErrorContext,
+): string {
+  const trimmed = raw.trim();
+  const m = /^hub:\s*(.+)$/i.exec(trimmed);
+  if (!m) return trimmed;
+  const code = m[1]!.trim().toLowerCase().replace(/_/g, " ");
+  switch (code) {
+    case "forbidden":
+      return HUB_FORBIDDEN;
+    case "not found":
+      return context === "general" ? trimmed : HUB_NOT_FOUND;
+    case "conflict":
+      if (context === "invite") return "すでにメンバー、または招待済みです";
+      if (context === "membership") return "現在の状態ではこの操作を行えません";
+      return trimmed;
+    case "invalid request":
+    case "bad request":
+      return context === "invite"
+        ? "指定したユーザーが見つかりません（@handle を確認してください）"
+        : trimmed;
+    default:
+      return trimmed;
+  }
+}
+
 export function createEmptySnapshot(): LobbySnapshot {
   return {
     connection: { state: "disconnected" },
@@ -357,17 +428,22 @@ export function createWryBridge(initial?: Partial<LobbyHostState>): LobbyBridge 
   };
   let seq = 0;
   const listeners = new Set<(push: HostPush) => void>();
-  const pending = new Map<string, (outcome: CommandOutcome) => void>();
+  const pending = new Map<
+    string,
+    { cmd: UiCommandPayload["cmd"]; resolve: (outcome: CommandOutcome) => void }
+  >();
 
-  const deliver = (push: HostPush) => {
-    if (!push || typeof push !== "object") return;
+  const deliver = (incoming: HostPush) => {
+    if (!incoming || typeof incoming !== "object") return;
+    let push = incoming;
     if (push.kind === "state") {
       current = push.state;
     } else if (push.kind === "commandResult") {
-      const resolve = pending.get(push.requestId);
-      if (resolve) {
+      const entry = pending.get(push.requestId);
+      if (entry) {
         pending.delete(push.requestId);
-        resolve({ ok: push.ok, error: push.error });
+        push = { ...push, cmd: push.cmd ?? entry.cmd };
+        entry.resolve({ ok: push.ok, error: push.error });
       }
     }
     for (const listener of listeners) {
@@ -394,7 +470,7 @@ export function createWryBridge(initial?: Partial<LobbyHostState>): LobbyBridge 
       return Promise.resolve({ ok: true, error: null });
     }
     return new Promise<CommandOutcome>((resolve) => {
-      pending.set(requestId, resolve);
+      pending.set(requestId, { cmd: command.cmd, resolve });
       window.ipc!.postMessage(JSON.stringify(envelope));
     });
   };

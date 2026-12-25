@@ -43,6 +43,11 @@ enum HubDisplayNames {
         return inv.roomId ?? ""
     }
 
+    /// 管理カードの「招待中」一覧の相手（`inviteeHandle`、無ければ ID）。取消コマンドは ID を使う。
+    static func invitee(_ inv: AppleInvite) -> String {
+        at(inv.inviteeHandle) ?? inv.inviteeUser
+    }
+
     /// 招待元（handle があるときだけ控えめに併記する）。
     static func inviter(_ inv: AppleInvite) -> String? {
         at(inv.inviterHandle)

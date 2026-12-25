@@ -43,7 +43,8 @@ final class HubDisplayNamesTests: XCTestCase {
         roomId: String? = nil,
         orgHandle: String? = nil,
         roomName: String? = nil,
-        inviterHandle: String? = nil
+        inviterHandle: String? = nil,
+        inviteeHandle: String? = nil
     ) -> AppleInvite {
         AppleInvite(
             orgUser: orgUser,
@@ -55,7 +56,7 @@ final class HubDisplayNamesTests: XCTestCase {
             orgHandle: orgHandle,
             roomName: roomName,
             inviterHandle: inviterHandle,
-            inviteeHandle: nil
+            inviteeHandle: inviteeHandle
         )
     }
 
@@ -110,5 +111,12 @@ final class HubDisplayNamesTests: XCTestCase {
     func testInviteTrayFallsBackToIdsOnOlderServers() {
         XCTAssertEqual(HubDisplayNames.orgInvite(invite(orgUser: "usr_org")), "usr_org")
         XCTAssertEqual(HubDisplayNames.roomInvite(invite(roomId: "rm_1", roomName: "")), "rm_1")
+    }
+
+    func testInviteePrefersHandleThenId() {
+        // 管理カードの「招待中」一覧。相手の ID は取消コマンドにだけ使う。
+        XCTAssertEqual(HubDisplayNames.invitee(invite(orgUser: "usr_org", inviteeHandle: "bob")), "@bob")
+        XCTAssertEqual(HubDisplayNames.invitee(invite(orgUser: "usr_org", inviteeHandle: "")), "usr_me")
+        XCTAssertEqual(HubDisplayNames.invitee(invite(orgUser: "usr_org")), "usr_me")
     }
 }

@@ -539,8 +539,12 @@ public final class HubStore: ObservableObject {
         return error.localizedDescription
     }
 
-    private func reportError(_ error: Error) {
-        notice = HubNotice(tone: .error, text: Self.errorMessage(for: error))
+    /// `context` は失敗したコマンドの文脈。`hub: conflict` などを文脈に合う日本語にする（`HubErrorText`）。
+    private func reportError(_ error: Error, context: HubErrorText.Context = .general) {
+        notice = HubNotice(
+            tone: .error,
+            text: HubErrorText.describe(Self.errorMessage(for: error), context: context)
+        )
     }
 
     // MARK: - Lifecycle & Auth Actions
@@ -955,7 +959,12 @@ public final class HubStore: ObservableObject {
         } else {
             activeOrgManage = handle
             Task {
-                try? await controller.getOrgDetail(handle: handle)
+                do {
+                    try await controller.getOrgDetail(handle: handle)
+                } catch {
+                    // 黙って捨てると管理カードが「読み込み中…」のまま理由が分からない。
+                    reportError(error)
+                }
             }
         }
     }
@@ -968,7 +977,27 @@ public final class HubStore: ObservableObject {
                 try await controller.inviteOrgMember(handle: orgHandle, user: user, role: "member")
                 orgInviteUserDraft = ""
             } catch {
-                reportError(error)
+                reportError(error, context: .invite)
+            }
+        }
+    }
+
+    /// 管理カードの Org 一覧での役割（`snapshot.orgs`）。詳細の取得を待たずに決まるので、フォームがチラつかない。
+    public func orgRole(_ orgHandle: String) -> String? {
+        snapshot.orgs.first(where: { $0.handle == orgHandle })?.role
+    }
+
+    public func canManageOrg(_ orgHandle: String) -> Bool {
+        HubOrgRoles.canManage(orgRole(orgHandle))
+    }
+
+    /// 管理者が出した招待を取り消す。`user` は ID（表示の @handle ではない）。成功後の詳細は controller が取り直す。
+    public func cancelOrgInvite(orgHandle: String, user: String) {
+        Task {
+            do {
+                try await controller.cancelOrgInvite(handle: orgHandle, user: user)
+            } catch {
+                reportError(error, context: .membership)
             }
         }
     }
@@ -978,7 +1007,7 @@ public final class HubStore: ObservableObject {
             do {
                 try await controller.acceptOrgInvite(handle: handle)
             } catch {
-                reportError(error)
+                reportError(error, context: .membership)
             }
         }
     }
@@ -991,7 +1020,7 @@ public final class HubStore: ObservableObject {
             do {
                 try await controller.cancelOrgInvite(handle: handle, user: user)
             } catch {
-                reportError(error)
+                reportError(error, context: .membership)
             }
         }
     }
@@ -1019,7 +1048,7 @@ public final class HubStore: ObservableObject {
             do {
                 try await controller.acceptRoomInvite(roomId: roomId)
             } catch {
-                reportError(error)
+                reportError(error, context: .membership)
             }
         }
     }
@@ -1032,7 +1061,7 @@ public final class HubStore: ObservableObject {
             do {
                 try await controller.cancelRoomInvite(roomId: roomId, user: user)
             } catch {
-                reportError(error)
+                reportError(error, context: .membership)
             }
         }
     }
@@ -1096,7 +1125,7 @@ public final class HubStore: ObservableObject {
                 try await controller.inviteRoomMember(roomId: roomId, user: user)
                 roomInviteDraft = ""
             } catch {
-                reportError(error)
+                reportError(error, context: .invite)
             }
         }
     }
@@ -1136,7 +1165,7 @@ public final class HubStore: ObservableObject {
             try? await controller.selectRoom(roomId: nil)
             return true
         } catch {
-            reportError(error)
+            reportError(error, context: .membership)
             return false
         }
     }
