@@ -202,11 +202,11 @@ resource-base {
         field "users"  list max-items=32 {
             element ref target="user" key-field="usr_id" description="入力は usr_ / @handle、 保存は usr_id"
         }
-        field "worlds" list max-items=32 {
+        field "machines" list max-items=32 {
             element string description="vp-node.node_id。 その node を接続でオーナー検証した viewer だけが該当 (自己申告は不可)"
         }
         field "groups" list max-items=32 {
-            element string description="Org usr_id / @handle または Room rm_ ID。 active membership または Room に所属する検証済み World の接続だけが該当。 Room 指定は共有設定者自身のアクセス権を要求"
+            element string description="Org usr_id / @handle または Room rm_ ID。 active membership または Room に所属する検証済み Machine の接続だけが該当。 Room 指定は共有設定者自身のアクセス権を要求"
         }
     }
     field "created_at"  timestamp required=#true
@@ -251,10 +251,10 @@ api {
         endpoint "PUT /presence"                               auth="user-jwt"
         endpoint "DELETE /presence/{kind}/{id}"                auth="user-jwt"
         endpoint "GET /presence"                               auth="user-jwt-or-public" {
-            param "kind" enum-values= "human" "vp-world" "club-field"
+            param "kind" enum-values= "human" "machine" "club-field"
         }
         endpoint "GET /presence/events"                        auth="user-jwt-or-public" transport="sse" {
-            param "kind" enum-values= "human" "vp-world" "club-field"
+            param "kind" enum-values= "human" "machine" "club-field"
             event "snapshot"
             event "upserted"
             event "removed" description="{ kind, id } だけ。 サマリーは載せない"
@@ -273,17 +273,17 @@ api {
     rooms {
         endpoint "POST /rooms" auth="user-jwt" description="name 1..100 文字。 optional org には active membership 必須"
         endpoint "GET /rooms" auth="user-jwt" description="アクセス可能な Room と本人宛て pending invites"
-        endpoint "GET /rooms/{room_id}" auth="user-jwt" description="直接/Org active member のみ。 members/worlds/invites"
+        endpoint "GET /rooms/{room_id}" auth="user-jwt" description="直接/Org active member のみ。 members/machines/invites"
         endpoint "POST /rooms/{room_id}/messages" auth="user-jwt" description="body 1..4000 Unicode scalar values、任意target 1..128 制御文字不可。201 RoomMessage、atomic seq"
         endpoint "GET /rooms/{room_id}/messages" auth="user-jwt" description="after_seq=0、limit=100 (1..200)。seq > after_seq 昇順。messages/hasMore/lastSeq"
-        endpoint "DELETE /rooms/{room_id}/messages/{msg_id}" auth="user-jwt" description="本人/World所有者代理/Room管理者。body/target消去、seq保持、冪等tombstone"
+        endpoint "DELETE /rooms/{room_id}/messages/{msg_id}" auth="user-jwt" description="本人/Machine所有者代理/Room管理者。body/target消去、seq保持、冪等tombstone"
         endpoint "GET /rooms/{room_id}/events" auth="user-jwt" description="snapshot、message、message_deleted。現在アクセス喪失時revokedを送り終了"
         endpoint "POST /rooms/{room_id}/invites" auth="user-jwt" description="active member による個人招待"
         endpoint "POST /rooms/{room_id}/invites/accept" auth="user-jwt" description="本人承認"
         endpoint "DELETE /rooms/{room_id}/invites/{user}" auth="user-jwt" description="本人辞退または直接 owner 取消"
         endpoint "DELETE /rooms/{room_id}/members/{user}" auth="user-jwt" description="本人退出または owner/Org admin 除名。 最後の owner が単独なら Room 削除"
-        endpoint "POST /rooms/{room_id}/worlds" auth="user-jwt" description="Room owner または active Org member、かつ World 所有者の代理権必須"
-        endpoint "DELETE /rooms/{room_id}/worlds/{node_id}" auth="user-jwt" description="Room 管理者または World 所有者"
+        endpoint "POST /rooms/{room_id}/machines" auth="user-jwt" description="Room owner または active Org member、かつ Machine 所有者の代理権必須"
+        endpoint "DELETE /rooms/{room_id}/machines/{node_id}" auth="user-jwt" description="Room 管理者または Machine 所有者"
         membership-change "Presence 購読者の groups を再取得し removed を配信。 未承認招待は権限なし"
     }
 
@@ -872,7 +872,7 @@ presence {
     card {
         field "kind"       enum required=#true {
             value "human"
-            value "vp-world"
+            value "machine"
             value "club-field"
         }
         field "id"         string required=#true pattern=#"^[A-Za-z0-9_.:-]{1,128}$"# description="human は本人の usr_id"
@@ -887,11 +887,11 @@ presence {
         field "app"        string max-length=256
         field "statusText" string max-length=256
     }
-    summary kind="vp-world" {
+    summary kind="machine" {
         field "name"          string max-length=256
         field "activeLanes"   int
         field "lanes"         list max-items=32 { element string max-length=256; }
-        field "hasWorldAgent" bool
+        field "hasMachineAgent" bool
         field "endpoints"     list max-items=32 { element string max-length=256; }
     }
     summary kind="club-field" {
@@ -900,7 +900,8 @@ presence {
         field "performer" string max-length=256
         field "endpoint"  string max-length=256
     }
-    unison-channel "presence" protocol-version="0.11.0" {
+    // 0.15.0 (breaking、 migration 019): Machine 語彙へ統一 — kind "machine"、 summary hasMachineAgent、 audience.machines (CHANGELOG 参照)
+    unison-channel "presence" protocol-version="0.15.0" {
         request "Upsert"
         request "Leave"
         request "List"
@@ -910,7 +911,7 @@ presence {
 
 room-mailbox {
     sequence "per-room-contiguous" start=1
-    storage "room_message" migration="016_room_mailbox.surql"
+    storage "room_message" migration="016_room_mailbox.surql,019_machine_vocabulary.surql"
     deletion "tombstone" preserves="seq,senderKind,senderId,createdAt" clears="body,target"
     catch-up "after_seq" comparison=">" order="ascending"
     display-names protocol-version="0.14.0" additive=#true migration=#false description="ID は正本のまま。表示用の名前を optional で添え、引けなければ key ごと省く。行ごとに問い合わせない一括解決（購読の新着は解決済みの値を引き継ぐ）" {
@@ -919,13 +920,14 @@ room-mailbox {
         room-invite "roomName,inviterHandle,inviteeHandle" room-name-from="room.name"
         member "memberHandle"
     }
-    unison-channel "rooms" protocol-version="0.14.0" auth="user-jwt" {
+    unison-channel "rooms" protocol-version="0.15.0" auth="user-jwt" {
+        // 0.15.0 (breaking、 migration 019_machine_vocabulary.surql): Machine 語彙へ統一 — AddMachine / RemoveMachine、 as_machine、 GetRoom.machines、 senderKind "machine"、 table room_machine (CHANGELOG 参照)
         // 0.14.0 (spec 02): RoomMessage に senderHandle、invites / members に表示用 handle・roomName（additive・optional）
         // 0.11.0 (spec 04): ResolveRoom / ListMessages / SubscribeRoom は公開 standard Room なら未ログインでも読める（guest-read）
-        request "ListRooms" description="Human membership + verified World enrollment; rooms/invites"
-        request "SendMessage" description="room_id/body/target?/as_world?。Worldはverified+在籍、Humanはactive membership"
+        request "ListRooms" description="Human membership + verified Machine enrollment; rooms/invites"
+        request "SendMessage" description="room_id/body/target?/as_machine?。Machineはverified+在籍、Humanはactive membership"
         request "ListMessages" auth="guest-read" description="room_id/after_seq?/limit?。messages/hasMore/lastSeq。公開 standard Room は未ログインも可"
-        request "DeleteMessage" description="room_id/msg_id/as_world?。現在アクセス+送信者本人または管理者"
+        request "DeleteMessage" description="room_id/msg_id/as_machine?。現在アクセス+送信者本人または管理者"
         request "SubscribeRoom" auth="guest-read" description="room_id/after_seq?。公開 standard Room は未ログインも可（非公開化で revoked）。最大200件snapshot応答、残りcatch-upと新着message/message_deleted Event、権限失効revokedで終了"
         // 0.10.0: HTTP /v1/orgs/*・/v1/rooms/* と同じ認可・検証・トランザクション（spec 03）。membership 変更は購読を再評価させる
         request "CreateOrg" description="handle/display_name?。個人 handle 必須・所有上限 3・display_name 100 文字。Organization(role=owner)"
@@ -939,13 +941,13 @@ room-mailbox {
         request "UpdateRoom" description="room_id/name?/slug?(null で外す)/is_public?。Room owner か Org owner/admin（団体 Room の公開化・slug 付与は団体 owner/admin だけ）。非公開化で Guest・非メンバーの購読は revoked。direct は公開・slug 不可"
         request "ResolveRoom" auth="guest-read" description="room_id か handle+slug（@handle#slug）。公開 standard は誰にでも、他は読める人だけ（見えなければ not found）。ownerHandle 付き"
         request "JoinPublicRoom" description="room_id か handle+slug。公開 standard Room に招待なしで member として冪等参加。管理者に外された人（room_ban）は forbidden"
-        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 World。members/invites/worlds"
+        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 Machine。members/invites/machines"
         request "InviteRoomMember" description="room_id/user。inviteeUser。room_ban 中の相手は管理者だけが招待でき、承認で解除。direct は招待不可"
         request "AcceptRoomInvite" description="room_id。accepted"
         request "CancelRoomInvite" description="room_id/user。cancelled"
         request "RemoveRoomMember" description="room_id/user。removed。管理者による除名は room_ban に記録（本人の退出は記録しない）"
-        request "AddWorld" description="room_id/node_id(nd_)。Room 側権限と World 所有/代理権。nodeId"
-        request "RemoveWorld" description="room_id/node_id。removed"
+        request "AddMachine" description="room_id/node_id(nd_)。Room 側権限と Machine 所有/代理権。nodeId"
+        request "RemoveMachine" description="room_id/node_id。removed"
     }
 }
 

@@ -179,8 +179,8 @@ describe("room events", () => {
     // 旧サーバー（senderHandle 無し）・handle 未取得は従来どおり短い ID
     expect(senderLabel(m("human", "usr_bob1234"), "usr_me")).toBe("…1234");
     expect(senderLabel(m("human", "usr_bob1234", ""), "usr_me")).toBe("…1234");
-    // World の発言は人として解決しない（Hub の senderKind は "vp-world"）
-    expect(senderLabel(m("vp-world", "nd_world"), "usr_me")).toBe("World");
+    // Machine の発言は人として解決しない（Hub の senderKind は "machine"）
+    expect(senderLabel(m("machine", "nd_machine"), "usr_me")).toBe("Machine");
   });
 });
 

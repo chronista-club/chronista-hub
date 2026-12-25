@@ -58,8 +58,8 @@ MAILBOX_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJtYWlsYm94LWUyZSJ9.sig'
 AUTH="Authorization: Bearer $MAILBOX_JWT"
 ROOM=$(curl -fs -X POST "http://127.0.0.1:$PORT/v1/rooms" -H "$AUTH" -H 'Content-Type: application/json' -d '{"name":"Restart mailbox"}' | jq -er '.roomId')
 MAILBOX="http://127.0.0.1:$PORT/v1/rooms/$ROOM/messages"
-MSG=$(curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"erase","target":"agent@world"}' | jq -er '.msgId')
-curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"offline delivery","target":"agent@world"}' | jq -e '.seq == 2'
+MSG=$(curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"erase","target":"agent@machine"}' | jq -er '.msgId')
+curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"offline delivery","target":"agent@machine"}' | jq -e '.seq == 2'
 curl -fs -X DELETE "$MAILBOX/$MSG" -H "$AUTH" | jq -e '.deleted and .body == null and .target == null'
 
 kill $PID1; wait $PID1 2>/dev/null || true
@@ -73,7 +73,7 @@ wait_health
 echo "==> GET /v1/tree/@mito (after restart — must still contain atlas_e2e)"
 AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$AFTER"
 curl -fs "$MAILBOX?after_seq=0&limit=1" -H "$AUTH" | jq -e '.lastSeq == 2 and .hasMore and .messages[0].seq == 1 and .messages[0].deleted and .messages[0].body == null and .messages[0].target == null'
-curl -fs "$MAILBOX?after_seq=1" -H "$AUTH" | jq -e '.lastSeq == 2 and (.hasMore | not) and .messages[0].body == "offline delivery" and .messages[0].target == "agent@world"'
+curl -fs "$MAILBOX?after_seq=1" -H "$AUTH" | jq -e '.lastSeq == 2 and (.hasMore | not) and .messages[0].body == "offline delivery" and .messages[0].target == "agent@machine"'
 curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"after restart"}' | jq -e '.seq == 3'
 
 echo "==> Web 面: Creo UI シェルと同一オリジン資産"

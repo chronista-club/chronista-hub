@@ -103,7 +103,7 @@ impl LiveHub {
 }
 
 #[tokio::test]
-async fn organization_room_world_mailbox_roundtrip_and_revocation() -> Result<()> {
+async fn organization_room_machine_mailbox_roundtrip_and_revocation() -> Result<()> {
     let hub = LiveHub::spawn(PresenceConfig::default()).await?;
     let alice_id = hub.storage.ensure_user("alice").await?.usr_id;
     hub.storage.claim_handle(&alice_id, "alice").await?;
@@ -121,33 +121,33 @@ async fn organization_room_world_mailbox_roundtrip_and_revocation() -> Result<()
     bob.accept_organization_invite("sdk-team").await?;
     let room = alice.create_room("Mailbox", Some("sdk-team")).await?;
     assert_eq!(bob.list_rooms().await?.rooms.len(), 1);
-    let world = ProtocolClient::insecure_localhost()?;
-    world
+    let machine = ProtocolClient::insecure_localhost()?;
+    machine
         .connect_with_credential(&hub.unison_addr, user_jwt("bob").as_bytes())
         .await?;
-    let nodes: UnisonChannel = world.open_channel("nodes").await?;
+    let nodes: UnisonChannel = machine.open_channel("nodes").await?;
     let registered: Value = nodes
         .request(
             "Register",
-            &json!({"node_id":"nd_sdk_bob","handle":"sdk-bob-world"}),
+            &json!({"node_id":"nd_sdk_bob","handle":"sdk-bob-machine"}),
         )
         .await?;
     assert!(registered.get("error").is_none(), "{registered}");
-    bob.add_world(&room.room_id, "nd_sdk_bob").await?;
+    bob.add_machine(&room.room_id, "nd_sdk_bob").await?;
     let detail = alice.room(&room.room_id).await?;
-    assert_eq!(detail.worlds, vec!["nd_sdk_bob"]);
+    assert_eq!(detail.machines, vec!["nd_sdk_bob"]);
     bob.remove_organization_member("sdk-team", "me").await?;
     assert!(bob.list_messages(&room.room_id, 0, 100).await.is_err());
     let missed = alice
-        .send_message(&room.room_id, "while asleep", Some("agent@world"))
+        .send_message(&room.room_id, "while asleep", Some("agent@machine"))
         .await?;
     assert_eq!(missed.sender_handle.as_deref(), Some("alice"));
-    let session = UnisonRoomsSession::open(&world).await?;
+    let session = UnisonRoomsSession::open(&machine).await?;
     assert_eq!(session.list_rooms().await?.rooms.len(), 1);
     let recovered = session.list_messages(&room.room_id, 0, 100).await?;
     assert_eq!(recovered.messages, vec![missed.clone()]);
     let (snapshot, mut updates) =
-        UnisonRoomSubscription::subscribe(&world, &room.room_id, Some(missed.seq)).await?;
+        UnisonRoomSubscription::subscribe(&machine, &room.room_id, Some(missed.seq)).await?;
     assert!(snapshot.messages.is_empty());
     let mut human_events = alice.subscribe(&room.room_id, None).await?;
     assert!(matches!(
@@ -157,11 +157,11 @@ async fn organization_room_world_mailbox_roundtrip_and_revocation() -> Result<()
     let response = session
         .send_message(&room.room_id, "awake", None, Some("nd_sdk_bob"))
         .await?;
-    assert_eq!(response.sender_kind, SenderKind::VpWorld);
+    assert_eq!(response.sender_kind, SenderKind::Machine);
     assert_eq!(response.sender_id, "nd_sdk_bob");
     assert_eq!(
         response.sender_handle, None,
-        "World senders carry no handle"
+        "Machine senders carry no handle"
     );
     assert!(
         matches!(timeout(WAIT, human_events.next_event()).await??, Some(RoomStreamEvent::Message(m)) if *m == response)
@@ -185,7 +185,7 @@ async fn organization_room_world_mailbox_roundtrip_and_revocation() -> Result<()
     assert!(
         matches!(timeout(WAIT, updates.next_event()).await??, Some(RoomStreamEvent::MessageDeleted(m)) if *m == tombstone)
     );
-    alice.remove_world(&room.room_id, "nd_sdk_bob").await?;
+    alice.remove_machine(&room.room_id, "nd_sdk_bob").await?;
     assert!(
         matches!(timeout(WAIT, updates.next_event()).await??, Some(RoomStreamEvent::Revoked { room_id }) if room_id == room.room_id)
     );

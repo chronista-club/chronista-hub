@@ -1,6 +1,6 @@
 # formal/quint — Presence 状態機械モデル
 
-`presence.qnt` は Presence エントリ 1 件（owner = `alice`）の接続ライフサイクル（接続・不意の切断・猶予・明示退出・時刻進行）と、読み取り時の認可（公開範囲の変更・world の検証）を状態機械として書き、4 つの設計規則を 1 つずつ外した比較モードで、対応する不変条件だけが反例（`Invariant violated`）になることを確かめる。Related: `mem_1ChqHRE7ozQNHJTrHMJsk3`。
+`presence.qnt` は Presence エントリ 1 件（owner = `alice`）の接続ライフサイクル（接続・不意の切断・猶予・明示退出・時刻進行）と、読み取り時の認可（公開範囲の変更・machine の検証）を状態機械として書き、4 つの設計規則を 1 つずつ外した比較モードで、対応する不変条件だけが反例（`Invariant violated`）になることを確かめる。Related: `mem_1ChqHRE7ozQNHJTrHMJsk3`。
 
 ## 実行コマンドと合格条件
 
@@ -16,13 +16,13 @@ bun formal/quint/check.ts
 
 ### 期待表
 
-| モード | 外した規則 | `inv_explicit_leave_immediately_offline` | `inv_no_flap_within_grace` | `inv_downgrade_revokes_immediately` | `inv_no_unverified_world_spoof` | `allInvariants` |
+| モード | 外した規則 | `inv_explicit_leave_immediately_offline` | `inv_no_flap_within_grace` | `inv_downgrade_revokes_immediately` | `inv_no_unverified_machine_spoof` | `allInvariants` |
 |---|---|---|---|---|---|---|
 | `presenceCurrent` | なし | ok | ok | ok | ok | ok |
 | `leaveEntersGrace` | `IMMEDIATE_LEAVE_CLEAR` | **ng** | ok | ok | ok | **ng** |
 | `noGraceOnDisconnect` | `GRACE_ON_DISCONNECT` | ok | **ng** | ok | ok | **ng** |
 | `cachedAuthzOnRead` | `LIVE_AUTHZ_ON_READ` | ok | ok | **ng** | ok | **ng** |
-| `trustClaimedWorld` | `REQUIRE_VERIFIED_WORLD` | ok | ok | ok | **ng** | **ng** |
+| `trustClaimedMachine` | `REQUIRE_VERIFIED_MACHINE` | ok | ok | ok | **ng** | **ng** |
 
 ### 設計規則と不変条件
 
@@ -31,7 +31,7 @@ bun formal/quint/check.ts
 | `IMMEDIATE_LEAVE_CLEAR` | `inv_explicit_leave_immediately_offline` | 明示退出の直後は猶予に入らず `effectiveOnline = false` |
 | `GRACE_ON_DISCONNECT` | `inv_no_flap_within_grace` | 不意の切断から猶予満了まで、明示退出が無ければ `effectiveOnline` が途切れない（ghost 変数 `noFlapUntil` で約束を記録） |
 | `LIVE_AUTHZ_ON_READ` | `inv_downgrade_revokes_immediately` | 猶予中でも、見えているのは現在の `policy` で認可される viewer だけ（切断時点の `cached` を読まない） |
-| `REQUIRE_VERIFIED_WORLD` | `inv_no_unverified_world_spoof` | 見えているなら、オーナーが設定した `policy`（または `cached`）を **検証済み world だけ** で評価して説明できる |
+| `REQUIRE_VERIFIED_MACHINE` | `inv_no_unverified_machine_spoof` | 見えているなら、オーナーが設定した `policy`（または `cached`）を **検証済み machine だけ** で評価して説明できる |
 
 ## 実装との対応表
 
@@ -43,13 +43,13 @@ bun formal/quint/check.ts
 | `ExplicitLeave` | HTTP `DELETE /v1/presence/{kind}/{id}`、Unison `presence.Leave` / `nodes.Unregister`（`PresenceHub::leave` がエントリを即削除） |
 | `ChangeVisibility` | 公開範囲を変えた `PresenceHub::upsert`（エントリの `visibility` / `audience` を上書き。購読者には再評価で `removed` が飛ぶ） |
 | `Tick` | 実時間。`Entry::liveness_at(now)` が `now < grace_until` を毎回評価し、`PresenceHub::sweep` と購読側の期限タイマーが期限切れを `removed` として流す |
-| `RegisterVerifiedWorld` | Unison `nodes.Register`（認証済みで登録に成功した接続）／`presence.Upsert`（`vp-node` 行のオーナー本人）が接続ごとの `verified_worlds` に `node_id` を記録。HTTP には対応する経路が無い |
+| `RegisterVerifiedMachine` | Unison `nodes.Register`（認証済みで登録に成功した接続）／`presence.Upsert`（`vp-node` 行のオーナー本人）が接続ごとの `verified_machines` に `node_id` を記録。HTTP には対応する経路が無い |
 | `matches` | `presence.rs::can_view_presence`（Lean の `canView` と同じ分岐順） |
 | `readVisible` | `PresenceHub::list_visible` と購読の再評価（`PresenceSubscription`） |
 
 ## 保証の範囲と信頼境界
 
-- モデルはエントリ 1 件・viewer 4 人・world 2 つ・猶予 3 tick・セッション最大 2 の有限構成をランダムシミュレーション（`quint run`）で探索する。網羅的なモデル検査（Apalache / TLC）ではなく、反例が見つからないことは有限サンプル内の証拠に留まる。
+- モデルはエントリ 1 件・viewer 4 人・machine 2 つ・猶予 3 tick・セッション最大 2 の有限構成をランダムシミュレーション（`quint run`）で探索する。網羅的なモデル検査（Apalache / TLC）ではなく、反例が見つからないことは有限サンプル内の証拠に留まる。
 - groups（団体 membership）による共有はこのモデルでは扱わず、Lean の `shared_exact_audience` が純粋関数として保証する。
 - 複数エントリ間の干渉、`(kind, id)` のオーナー乗っ取り防止、DB 永続化（`hub_resource`）、ネットワーク上の順序・再送は捨象している。オーナー防御は Rust のテスト（`crates/chronista-hub-server/tests/presence.rs`）で確かめる。
 - HTTP lease は「lease 期限 = セッション終了時刻」として `AbruptDisconnect` に写している（`docs/design/01-presence-hub.md` の lease 規則）。
@@ -63,11 +63,11 @@ Presence / Room 合計 10 モード、65 シナリオ、50 不変条件検査を
 |---|---|---|
 | `roomsCurrent` | なし | なし |
 | `inviteGrantsAccess` | `REQUIRE_INVITE_ACCEPT` | `inv_no_access_without_accept` |
-| `enrollForeignWorld` | `ENFORCE_WORLD_OWNER_ON_ENROLL` | `inv_only_owner_enrolls_world` |
+| `enrollForeignMachine` | `ENFORCE_MACHINE_OWNER_ON_ENROLL` | `inv_only_owner_enrolls_machine` |
 | `staleMembership` | `IMMEDIATE_REVOKE_ON_LEAVE` | `inv_removed_member_loses_access` |
 | `unlimitedOrgCreation` | `ENFORCE_ORG_CAP_AND_HANDLE` | `inv_org_creation_respects_cap_and_handle` |
 
-全比較モードで `allInvariants` も ng。全モード共通の 4 シナリオは承認・退出・World 除外・
+全比較モードで `allInvariants` も ng。全モード共通の 4 シナリオは承認・退出・Machine 除外・
 3 個目の Org 作成を確かめる。前提フラグでなく、実際の所属・アクセス結果・追加 actor・
 所有数が不変条件の検査対象。`accepted` は承認済みだった履歴を記録する ghost で、
 未承認者への初回アクセスと、承認済みだった人の失効漏れを別々に検査する。
@@ -79,14 +79,14 @@ Presence / Room 合計 10 モード、65 シナリオ、50 不変条件検査を
 |---|---|
 | `CreateOrganization` | `storage/rooms.rs::Storage::create_organization`（個人行の競合検出と上限検査） |
 | `Invite` / `Accept` / `LeaveOrRemove` | `Storage::invite_member` / `accept_invite` / `remove_member` |
-| `EnrollWorld` / `RemoveWorld` | `Storage::change_room_world` |
+| `EnrollMachine` / `RemoveMachine` | `Storage::change_room_machine` |
 | `cachedAccess` と即時更新 | `presence.rs::PresenceHub::bump_memberships` / `refresh_memberships`、`app.rs::presence_events`、`unison_server.rs::serve_presence` |
 
 
 退出後は最新 membership の再解決で失効し、招待の受信だけで権限は増えない。
 
-信頼境界: 3 人・2 種の場・2 World・所有数最大 4 の有限モデルを乱数探索する。
-World の owner 代理権は固定 ownership に抽象化する。招待取消・owner 最後の 1 人・
+信頼境界: 3 人・2 種の場・2 Machine・所有数最大 4 の有限モデルを乱数探索する。
+Machine の owner 代理権は固定 ownership に抽象化する。招待取消・owner 最後の 1 人・
 DB 同時書き込み・通信順序・メールボックスの seq は対象外。これらのうち PR 2-1 の境界は
 Rust 統合テスト、seq は下の mailbox モデルで扱う。純粋な Room アクセスの和は Lean が扱う。
 
@@ -118,16 +118,16 @@ Rust 統合テスト、seq は下の mailbox モデルで扱う。純粋な Room
 本文を返した履歴を拒否する。フラグそのものを不変条件の判定に使わない。
 
 9 シナリオは分割回収、未来の cursor、並列採番、sleep 中の 2 件回収、cursor 復帰で重複なし、削除 seq 保持、
-Human 退出/除名、World 除外、接続の World 検証喪失を具体的に通す。
+Human 退出/除名、Machine 除外、接続の Machine 検証喪失を具体的に通す。
 
 | モデル | `crates/chronista-hub-server/src/` の実装 |
 |---|---|
 | `Prepare` / `Append` / `CommitPrepared` | `storage/mailbox.rs::Storage::send_room_message` / `mailbox_transaction` の Room/Org 行直列化、認可再検査、採番と CREATE の同一トランザクション |
 | `Fetch` / `cursor` | `Storage::list_room_messages` / `mailbox_snapshot` の `seq > after_seq` 昇順読取、`mailbox.rs::RoomSubscription::next_event` の復帰 cursor |
 | `Delete` / `visible` | `Storage::delete_room_message` の DB body/target 消去、`storage/mailbox.rs::FIELDS` の tombstone JSON 変換 |
-| `Subscribe` / `Deliver` / `LeaveOrRemove` / `ExcludeWorld` / `LoseVerification` | `mailbox.rs::RoomSubscription::next_event` / `refresh_event` の購読再認可と `unison_server.rs::serve_rooms` の接続変更通知 |
+| `Subscribe` / `Deliver` / `LeaveOrRemove` / `ExcludeMachine` / `LoseVerification` | `mailbox.rs::RoomSubscription::next_event` / `refresh_event` の購読再認可と `unison_server.rs::serve_rooms` の接続変更通知 |
 
-信頼境界: Room 2 個・各 4 メッセージまで・1 viewer と 1 World の有限構成で、
+信頼境界: Room 2 個・各 4 メッセージまで・1 viewer と 1 Machine の有限構成で、
 3000 samples × 20 steps の乱数探索を行う。全状態の網羅検証ではない。
 投稿者は常に認可済みの別 actor として抽象化し、購読 viewer の権限変更と並行投稿を扱う。
 投稿・削除主体の純粋認可は Lean、DB isolation/retry と実 HTTP/SSE/Unison の配送順序は
@@ -265,6 +265,6 @@ viewer 4 人（未ログインの `guest` を含む）で、公開 Room の購�
 | `SendMessage` | `Storage::send_room_message`（`$public_read = false`、Human は `$active`） |
 | `ToggleDirect` / `OpenDirectContact` | Unison `frontdoor.UpdateFrontDoor`（`allow_direct_contact`）/ `frontdoor.OpenDirectContact` → `Storage::open_direct_contact` |
 
-保証範囲: Room 1 つ・有限の viewer をランダムシミュレーションで探索する。Org 経由の membership、World、
+保証範囲: Room 1 つ・有限の viewer をランダムシミュレーションで探索する。Org 経由の membership、Machine、
 複数 Room 間の干渉、DB のトランザクション分離は捨象し、Rust の統合テスト（`crates/chronista-hub-sdk/tests/public_hub_sdk.rs`、
 `crates/chronista-hub-server/tests/front_door.rs`）で確かめる。純粋な認可の和は Lean の `PublicHubCore` が扱う。

@@ -156,7 +156,7 @@ impl Hub {
         )
         .await;
     }
-    async fn world(&self, node: &str, owner: &str) {
+    async fn machine(&self, node: &str, owner: &str) {
         self.st
             .register_node_as(NodeRegistration {
                 node_id: Some(node),
@@ -184,14 +184,14 @@ async fn mailbox_orders_parallel_posts_and_recovers_offline_pages() {
             "POST",
             &url,
             "alice",
-            json!({"body":format!(" message {n} "),"target":"agent@world"}),
+            json!({"body":format!(" message {n} "),"target":"agent@machine"}),
         )
     });
     let mut seqs = Vec::new();
     for (status, msg) in futures_util::future::join_all(posts).await {
         assert_eq!(status, StatusCode::CREATED, "{msg}");
         seqs.push(msg["seq"].as_u64().unwrap());
-        assert_eq!(msg["target"], "agent@world");
+        assert_eq!(msg["target"], "agent@machine");
     }
     seqs.sort();
     assert_eq!(seqs, (1..=12).collect::<Vec<_>>());
@@ -297,7 +297,7 @@ async fn mailbox_auth_validation_and_tombstone_erasure() {
             "POST",
             &url,
             "alice",
-            json!({"body":" secret ","target":" agent@world "}),
+            json!({"body":" secret ","target":" agent@machine "}),
             StatusCode::CREATED,
         )
         .await;
@@ -432,7 +432,7 @@ async fn mailbox_sse_delivers_then_revokes_without_further_posts() {
 }
 
 #[tokio::test]
-async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
+async fn verified_machine_recovers_sends_and_revokes_on_exclusion() {
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::ProtocolClient;
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -440,12 +440,12 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     h.org("studio").await;
     h.member("/v1/orgs/studio", "bob").await;
     let bob = h.st.ensure_user("bob").await.unwrap().usr_id;
-    h.world("nd_bob", &bob).await;
+    h.machine("nd_bob", &bob).await;
     let room = h.room(Some("studio")).await;
     let base = format!("/v1/rooms/{room}");
     h.expect(
         "POST",
-        &format!("{base}/worlds"),
+        &format!("{base}/machines"),
         "bob",
         json!({"nodeId":"nd_bob"}),
         StatusCode::CREATED,
@@ -464,7 +464,7 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
             "POST",
             &format!("{base}/messages"),
             "alice",
-            json!({"body":"while asleep","target":"agent@world"}),
+            json!({"body":"while asleep","target":"agent@machine"}),
             StatusCode::CREATED,
         )
         .await;
@@ -488,7 +488,7 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     let denied: Value = rooms
         .request(
             "SendMessage",
-            &json!({"room_id":room,"body":"spoof","as_world":"nd_bob"}),
+            &json!({"room_id":room,"body":"spoof","as_machine":"nd_bob"}),
         )
         .await
         .unwrap();
@@ -497,7 +497,7 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     let registered: Value = nodes
         .request(
             "Register",
-            &json!({"node_id":"nd_bob","handle":"bob-world"}),
+            &json!({"node_id":"nd_bob","handle":"bob-machine"}),
         )
         .await
         .unwrap();
@@ -518,17 +518,17 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     let sent: Value = rooms
         .request(
             "SendMessage",
-            &json!({"room_id":room,"body":"awake","as_world":"nd_bob"}),
+            &json!({"room_id":room,"body":"awake","as_machine":"nd_bob"}),
         )
         .await
         .unwrap();
-    assert_eq!(sent["senderKind"], "vp-world", "{sent}");
+    assert_eq!(sent["senderKind"], "machine", "{sent}");
     assert_eq!(sent["senderId"], "nd_bob");
-    for world in [None, Some("nd_alice")] {
+    for machine in [None, Some("nd_alice")] {
         let denied: Value = rooms
             .request(
                 "SendMessage",
-                &json!({"room_id":room,"body":"spoof","as_world":world}),
+                &json!({"room_id":room,"body":"spoof","as_machine":machine}),
             )
             .await
             .unwrap();
@@ -537,7 +537,7 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     let deleted: Value = rooms
         .request(
             "DeleteMessage",
-            &json!({"room_id":room,"msg_id":sent["msgId"],"as_world":"nd_bob"}),
+            &json!({"room_id":room,"msg_id":sent["msgId"],"as_machine":"nd_bob"}),
         )
         .await
         .unwrap();
@@ -562,7 +562,7 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     let denied: Value = rooms
         .request(
             "SendMessage",
-            &json!({"room_id":room,"body":"verification gone","as_world":"nd_bob"}),
+            &json!({"room_id":room,"body":"verification gone","as_machine":"nd_bob"}),
         )
         .await
         .unwrap();
@@ -570,7 +570,7 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     let registered: Value = nodes
         .request(
             "Register",
-            &json!({"node_id":"nd_bob","handle":"bob-world"}),
+            &json!({"node_id":"nd_bob","handle":"bob-machine"}),
         )
         .await
         .unwrap();
@@ -584,7 +584,7 @@ async fn verified_world_recovers_sends_and_revokes_on_exclusion() {
     assert_eq!(snapshot["messages"], json!([]));
     h.expect(
         "DELETE",
-        &format!("{base}/worlds/nd_bob"),
+        &format!("{base}/machines/nd_bob"),
         "alice",
         Value::Null,
         StatusCode::NO_CONTENT,
@@ -856,7 +856,7 @@ async fn mailbox_migration_is_idempotent_with_existing_messages() {
 }
 
 #[tokio::test]
-async fn http_world_owner_can_delete_but_another_member_cannot() {
+async fn http_machine_owner_can_delete_but_another_member_cannot() {
     use chronista_hub_server::{presence::resolve_caller, storage::MessageInput};
     use std::collections::BTreeSet;
     let h = hub().await;
@@ -864,12 +864,12 @@ async fn http_world_owner_can_delete_but_another_member_cannot() {
     h.member("/v1/orgs/studio", "bob").await;
     h.member("/v1/orgs/studio", "carol").await;
     let bob = resolve_caller(&h.st, "bob").await.unwrap();
-    h.world("nd_bob", &bob.usr_id).await;
+    h.machine("nd_bob", &bob.usr_id).await;
     let room = h.room(Some("studio")).await;
     let base = format!("/v1/rooms/{room}");
     h.expect(
         "POST",
-        &format!("{base}/worlds"),
+        &format!("{base}/machines"),
         "bob",
         json!({"nodeId":"nd_bob"}),
         StatusCode::CREATED,
@@ -881,9 +881,9 @@ async fn http_world_owner_can_delete_but_another_member_cannot() {
             &bob,
             &BTreeSet::from(["nd_bob".into()]),
             &MessageInput {
-                body: "from world".into(),
-                target: Some("agent@world".into()),
-                as_world: Some("nd_bob".into()),
+                body: "from machine".into(),
+                target: Some("agent@machine".into()),
+                as_machine: Some("nd_bob".into()),
             },
         )
         .await
@@ -895,7 +895,7 @@ async fn http_world_owner_can_delete_but_another_member_cannot() {
         .expect("DELETE", &url, "bob", Value::Null, StatusCode::OK)
         .await;
     assert_eq!(deleted["deleted"], true);
-    assert_eq!(deleted["senderKind"], "vp-world");
+    assert_eq!(deleted["senderKind"], "machine");
     assert_eq!(deleted["seq"], 1);
     assert!(deleted["body"].is_null() && deleted["target"].is_null());
 }
@@ -1135,7 +1135,7 @@ async fn bounded_snapshot_streams_large_backlog_without_skipping() {
     server.shutdown().await.unwrap();
 }
 
-/// 送信者の `@handle` は表示用に添えるだけ。`senderId` は正本のまま、World 送信には付かない。
+/// 送信者の `@handle` は表示用に添えるだけ。`senderId` は正本のまま、Machine 送信には付かない。
 #[tokio::test]
 async fn messages_carry_sender_handle_on_every_read_path() {
     let h = hub().await;
@@ -1221,19 +1221,19 @@ async fn messages_carry_sender_handle_on_every_read_path() {
     assert!(live.contains(r#""senderHandle":"alice""#), "{live}");
 }
 
-/// handle が引けない発言（World・handle 未取得）は key ごと省く。公開 Room の非メンバー読取にも handle は付く。
+/// handle が引けない発言（Machine・handle 未取得）は key ごと省く。公開 Room の非メンバー読取にも handle は付く。
 #[tokio::test]
 async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads() {
     let h = hub().await;
     h.org("studio").await;
     h.member("/v1/orgs/studio", "bob").await;
     let bob = h.st.ensure_user("bob").await.unwrap().usr_id;
-    h.world("nd_bob", &bob).await;
+    h.machine("nd_bob", &bob).await;
     let room = h.room(Some("studio")).await;
     let base = format!("/v1/rooms/{room}");
     h.expect(
         "POST",
-        &format!("{base}/worlds"),
+        &format!("{base}/machines"),
         "bob",
         json!({"nodeId":"nd_bob"}),
         StatusCode::CREATED,
@@ -1269,7 +1269,7 @@ async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads(
     assert_eq!(silent["senderId"], nameless.as_str());
     assert!(silent.get("senderHandle").is_none(), "{silent}");
 
-    // World の発言（Unison の as_world）には付かない。
+    // Machine の発言（Unison の as_machine）には付かない。
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::ProtocolClient;
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -1293,21 +1293,21 @@ async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads(
     let registered: Value = nodes
         .request(
             "Register",
-            &json!({"node_id":"nd_bob","handle":"bob-world"}),
+            &json!({"node_id":"nd_bob","handle":"bob-machine"}),
         )
         .await
         .unwrap();
     assert!(registered.get("error").is_none(), "{registered}");
     let rooms = client.open_channel("rooms").await.unwrap();
-    let world: Value = rooms
+    let machine: Value = rooms
         .request(
             "SendMessage",
-            &json!({"room_id":room,"body":"from world","as_world":"nd_bob"}),
+            &json!({"room_id":room,"body":"from machine","as_machine":"nd_bob"}),
         )
         .await
         .unwrap();
-    assert_eq!(world["senderKind"], "vp-world", "{world}");
-    assert!(world.get("senderHandle").is_none(), "{world}");
+    assert_eq!(machine["senderKind"], "machine", "{machine}");
+    assert!(machine.get("senderHandle").is_none(), "{machine}");
     let human: Value = rooms
         .request("SendMessage", &json!({"room_id":room,"body":"from bob"}))
         .await

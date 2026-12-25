@@ -14,11 +14,11 @@ export type ConnectionStatus =
 
 export type Visibility = "public" | "shared" | "private";
 export type Liveness = "connected" | "grace";
-export type SenderKind = "human" | "vp-world";
+export type SenderKind = "human" | "machine";
 
 export interface Audience {
   users: string[];
-  worlds: string[];
+  machines: string[];
   groups: string[];
 }
 
@@ -27,11 +27,11 @@ export interface HumanSummary {
   statusText?: string | null;
 }
 
-export interface VpWorldSummary {
+export interface MachineSummary {
   name?: string | null;
   activeLanes?: number | null;
   lanes: string[];
-  hasWorldAgent?: boolean | null;
+  hasMachineAgent?: boolean | null;
   endpoints: string[];
 }
 
@@ -54,7 +54,7 @@ export interface RosterEntry<TSummary> {
 }
 
 export type HumanEntry = RosterEntry<HumanSummary>;
-export type WorldEntry = RosterEntry<VpWorldSummary>;
+export type MachineEntry = RosterEntry<MachineSummary>;
 export type FieldEntry = RosterEntry<ClubFieldSummary>;
 
 export interface DesiredPresence {
@@ -124,7 +124,7 @@ export interface Room {
 
 export interface RoomDetail extends Room {
   members: Member[];
-  worlds: string[];
+  machines: string[];
   invites: Invite[];
 }
 
@@ -139,7 +139,7 @@ export interface RoomMessage {
   deleted: boolean;
   createdAt: string;
   deletedAt: string | null;
-  /** protocol 0.14.0: 人の発言の表示用 handle（World・handle 無し・旧サーバーは省略）。`senderId` が正本。 */
+  /** protocol 0.14.0: 人の発言の表示用 handle（Machine・handle 無し・旧サーバーは省略）。`senderId` が正本。 */
   senderHandle?: string | null;
 }
 
@@ -159,7 +159,7 @@ export interface LobbySnapshot {
   rooms: Room[];
   roomInvites: Invite[];
   humans: HumanEntry[];
-  worlds: WorldEntry[];
+  machines: MachineEntry[];
   fields: FieldEntry[];
   myPresence: DesiredPresence | null;
   activeRoom: ActiveRoom | null;
@@ -229,7 +229,7 @@ export type UiCommandPayload =
       visibility: Visibility;
       audienceGroups?: string[];
       audienceUsers?: string[];
-      audienceWorlds?: string[];
+      audienceMachines?: string[];
     }
   | { cmd: "clearMyPresence" }
   | { cmd: "createOrg"; handle: string; displayName: string | null }
@@ -244,8 +244,8 @@ export type UiCommandPayload =
   | { cmd: "acceptRoomInvite"; roomId: string }
   | { cmd: "cancelRoomInvite"; roomId: string; user: string }
   | { cmd: "removeRoomMember"; roomId: string; user: string }
-  | { cmd: "addWorld"; roomId: string; nodeId: string }
-  | { cmd: "removeWorld"; roomId: string; nodeId: string }
+  | { cmd: "addMachine"; roomId: string; nodeId: string }
+  | { cmd: "removeMachine"; roomId: string; nodeId: string }
   | { cmd: "selectRoom"; roomId: string | null }
   | { cmd: "markRead"; roomId: string; seq: number }
   | {
@@ -387,7 +387,7 @@ export function createEmptySnapshot(): LobbySnapshot {
     rooms: [],
     roomInvites: [],
     humans: [],
-    worlds: [],
+    machines: [],
     fields: [],
     myPresence: null,
     activeRoom: null,

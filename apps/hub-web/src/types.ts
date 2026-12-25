@@ -36,7 +36,7 @@ export interface ActivityItem {
 }
 
 export interface PresenceCard {
-  kind: "human" | "vp-world" | "club-field" | string;
+  kind: "human" | "machine" | "club-field" | string;
   id: string;
   owner: string;
   summary: Record<string, unknown>;

@@ -55,7 +55,7 @@ principal 無しを受け、それ以外は従来どおり user を要求する�
 - `kind` / `is_public` は既存行のある SCHEMAFULL table への追加なので `option<>` 型 + DEFAULT + backfill
   （SurrealDB 4 は非 option の追加に `MIGRATE EXISTING ROWS` を求め、3.3.4 はその構文を持たない）。
   読む側は `is_public ?? false` / `kind ?? 'standard'`。`direct` の公開は field ASSERT でも拒否する。
-- `direct` Room には `invite_member`（Room scope）と `change_room_world`（enroll）が `forbidden` を返す。
+- `direct` Room には `invite_member`（Room scope）と `change_room_machine`（enroll）が `forbidden` を返す。
   当事者は「開いた人 + 相手（個人）/ 団体の active メンバー（`org_user`）」に固定される（Lean `directParty`）。
 
 ## 直列化
@@ -81,8 +81,8 @@ principal 無しを受け、それ以外は従来どおり user を要求する�
 
 `front_door::get_front_door` は ON のセクションだけ読みに行き、`front_door_json` が OFF のセクションを
 キーごと省く（Lean `render_exact`）。Presence は `PresenceHub::list_visible(viewer)` から
-`owner == usr_id` のカードだけ（viewer は Guest なら匿名、ログイン中は接続の検証済み World も含む）。
-Human カードの owner は個人なので、団体の玄関に出るのは団体名義の `vp-world` / `club-field` カードだけ
+`owner == usr_id` のカードだけ（viewer は Guest なら匿名、ログイン中は接続の検証済み Machine も含む）。
+Human カードの owner は個人なので、団体の玄関に出るのは団体名義の `machine` / `club-field` カードだけ
 （メンバー個人の気配を団体の玄関へ集約するかは S3 で決める）。
 
 ## migration 017 の冪等性

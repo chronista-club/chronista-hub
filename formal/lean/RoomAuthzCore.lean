@@ -10,7 +10,7 @@ inductive RoomScope where
   | independent | orgScoped (orgId : Nat)
 
 inductive Viewer where
-  | anonymous | authenticated (usrId : Nat) (verifiedWorlds : List Nat)
+  | anonymous | authenticated (usrId : Nat) (verifiedMachines : List Nat)
 
 def isActive : MemberState → Bool
   | .none => false
@@ -25,22 +25,22 @@ def canAccessRoom : RoomScope → (Nat → MemberState) → List Nat →
   | .orgScoped _, rm, ws, om, .authenticated u vw =>
     isActive (rm u) || isActive (om u) || anyMem ws vw
 
-def canEnrollWorld (worldOwner : Nat) (canActForOwner : Nat → Nat → Bool)
+def canEnrollMachine (machineOwner : Nat) (canActForOwner : Nat → Nat → Bool)
     (canManageRoom : Nat → Bool) (actor : Nat) : Bool :=
-  canManageRoom actor && canActForOwner actor worldOwner
+  canManageRoom actor && canActForOwner actor machineOwner
 
 theorem anonymous_never_accesses_room (s : RoomScope) (rm om : Nat → MemberState)
     (ws : List Nat) : canAccessRoom s rm ws om .anonymous = false := rfl
 #print axioms anonymous_never_accesses_room
 
-theorem disjoint_worlds (ws vw : List Nat)
+theorem disjoint_machines (ws vw : List Nat)
     (h : ∀ w, w ∈ ws → w ∈ vw → False) : anyMem ws vw = false := by
   cases he : anyMem ws vw with
   | false => rfl
   | true =>
     obtain ⟨w, hw, hv⟩ := (anyMem_iff vw ws).mp he
     exact False.elim (h w hw hv)
-#print axioms disjoint_worlds
+#print axioms disjoint_machines
 
 theorem invited_does_not_grant_room_access (rm om : Nat → MemberState) (u : Nat)
     (ws vw : List Nat) (hm : rm u = .invited)
@@ -48,7 +48,7 @@ theorem invited_does_not_grant_room_access (rm om : Nat → MemberState) (u : Na
     canAccessRoom .independent rm ws om (.authenticated u vw) = false := by
   change (isActive (rm u) || false || anyMem ws vw) = false
   rw [hm]
-  exact disjoint_worlds ws vw hw
+  exact disjoint_machines ws vw hw
 #print axioms invited_does_not_grant_room_access
 
 theorem leave_immediately_revokes_independent_room (before after om : Nat → MemberState)
@@ -62,7 +62,7 @@ theorem leave_immediately_revokes_independent_room (before after om : Nat → Me
     rfl
   · change (isActive (after u) || false || anyMem ws vw) = false
     rw [ha]
-    exact disjoint_worlds ws vw hw
+    exact disjoint_machines ws vw hw
 #print axioms leave_immediately_revokes_independent_room
 
 theorem org_removal_revokes_org_scoped_room (rm before after : Nat → MemberState)
@@ -77,22 +77,22 @@ theorem org_removal_revokes_org_scoped_room (rm before after : Nat → MemberSta
     rfl
   · change (isActive (rm u) || isActive (after u) || anyMem ws vw) = false
     rw [hr, ha]
-    exact disjoint_worlds ws vw hw
+    exact disjoint_machines ws vw hw
 #print axioms org_removal_revokes_org_scoped_room
 
-theorem verified_world_grants_enrolled_room_access (s : RoomScope) (rm om : Nat → MemberState)
+theorem verified_machine_grants_enrolled_room_access (s : RoomScope) (rm om : Nat → MemberState)
     (u w : Nat) (ws vw : List Nat) (hw : w ∈ ws) (hv : w ∈ vw) :
     canAccessRoom s rm ws om (.authenticated u vw) = true := by
   cases s <;> exact or_true_right _ _ ((anyMem_iff vw ws).mpr ⟨w, hw, hv⟩)
-#print axioms verified_world_grants_enrolled_room_access
+#print axioms verified_machine_grants_enrolled_room_access
 
-theorem foreign_world_cannot_be_enrolled (owner actor : Nat)
+theorem foreign_machine_cannot_be_enrolled (owner actor : Nat)
     (act : Nat → Nat → Bool) (manage : Nat → Bool) (h : act actor owner = false) :
-    canEnrollWorld owner act manage actor = false := by
-  unfold canEnrollWorld
+    canEnrollMachine owner act manage actor = false := by
+  unfold canEnrollMachine
   rw [h]
   cases manage actor <;> rfl
-#print axioms foreign_world_cannot_be_enrolled
+#print axioms foreign_machine_cannot_be_enrolled
 
 def accessIncludingInvited : MemberState → Bool
   | .none => false
@@ -107,9 +107,9 @@ theorem naive_invite_leaks_before_accept :
 
 def enrollWithoutOwnership (manage : Nat → Bool) (actor : Nat) : Bool := manage actor
 
-theorem naive_enroll_steals_foreign_world :
+theorem naive_enroll_steals_foreign_machine :
     enrollWithoutOwnership (fun _ => true) 1 = true ∧
-    canEnrollWorld 2 (fun a o => natEq a o) (fun _ => true) 1 = false := ⟨rfl, rfl⟩
-#print axioms naive_enroll_steals_foreign_world
+    canEnrollMachine 2 (fun a o => natEq a o) (fun _ => true) 1 = false := ⟨rfl, rfl⟩
+#print axioms naive_enroll_steals_foreign_machine
 
 end RoomAuthzCore

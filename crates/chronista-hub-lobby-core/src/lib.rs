@@ -16,12 +16,12 @@ pub use engine::{LobbyConfig, LobbyEngine, LobbyError, ReconnectPolicy};
 pub use persist::StoreError;
 pub use snapshot::{
     ActiveRoom, ConnectionStatus, DesiredPresence, FieldEntry, HumanEntry, LobbyEvent,
-    LobbySnapshot, WorldEntry,
+    LobbySnapshot, MachineEntry,
 };
 
 pub use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, HumanSummary, Invite, Liveness, MeProfile, Organization,
-    OrganizationDetail, ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind, Visibility,
-    VpWorldSummary,
+    Audience, ClubFieldSummary, HumanSummary, Invite, Liveness, MachineSummary, MeProfile,
+    Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind,
+    Visibility,
 };
 pub use unison::network::TrustAnchors;

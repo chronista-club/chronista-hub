@@ -10,7 +10,7 @@ struct SidebarView: View {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
                 statusCard
                 peopleSection
-                worldsSection
+                machinesSection
                 fieldsSection
                 organizationsAndRoomsSection
             }
@@ -214,26 +214,26 @@ struct SidebarView: View {
         }
     }
 
-    private var worldsSection: some View {
+    private var machinesSection: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-            Text("Worlds (\(store.snapshot.worlds.count))")
+            Text("Machines (\(store.snapshot.machines.count))")
                 .creoText(.bodyEmphasis)
                 .foregroundStyle(theme.textSecondary)
 
-            if store.snapshot.worlds.isEmpty {
-                Text("稼働中の World はありません")
+            if store.snapshot.machines.isEmpty {
+                Text("稼働中の Machine はありません")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
             } else {
-                ForEach(store.snapshot.worlds, id: \.id) { world in
-                    let laneCount = Int(world.activeLanes ?? UInt32(world.lanes.count))
+                ForEach(store.snapshot.machines, id: \.id) { machine in
+                    let laneCount = Int(machine.activeLanes ?? UInt32(machine.lanes.count))
                     HStack(spacing: CreoUITokens.spacingS) {
-                        PresenceDotView(liveness: world.liveness, visibility: world.visibility)
+                        PresenceDotView(liveness: machine.liveness, visibility: machine.visibility)
                         VStack(alignment: .leading, spacing: 2) {
-                            Text(world.name ?? world.id)
+                            Text(machine.name ?? machine.id)
                                 .creoText(.bodyHelper)
                                 .foregroundStyle(theme.textPrimary)
-                            Text(world.id)
+                            Text(machine.id)
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textTertiary)
                         }
@@ -242,8 +242,8 @@ struct SidebarView: View {
                             if laneCount > 0 {
                                 CreoBadge("\(laneCount) lanes", variant: .neutral, size: .s)
                             }
-                            if world.hasWorldAgent == true {
-                                CreoBadge("agent@world", variant: .brand, size: .s)
+                            if machine.hasMachineAgent == true {
+                                CreoBadge("Machine Agent", variant: .brand, size: .s)
                             }
                         }
                     }
@@ -573,7 +573,7 @@ struct SidebarView: View {
     }
 }
 
-/// Horizontal wrapping layout for Org / Audience / World quick-action chips.
+/// Horizontal wrapping layout for Org / Audience / Machine quick-action chips.
 struct FlowChipsView<Content: View>: View {
     @ViewBuilder let content: Content
 

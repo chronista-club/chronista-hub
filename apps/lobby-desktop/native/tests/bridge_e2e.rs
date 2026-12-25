@@ -387,7 +387,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
                 visibility: Visibility::Public,
                 audience_groups: vec![],
                 audience_users: vec![],
-                audience_worlds: vec![],
+                audience_machines: vec![],
             },
         )
         .await?;
@@ -500,7 +500,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
             UiCommand::SendMessage {
                 room_id: room_id.clone(),
                 body: "おはよう".into(),
-                target: Some("agent@world".into()),
+                target: Some("agent@machine".into()),
             },
         )
         .await?;
@@ -514,7 +514,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         .await?;
     let delivered = &st.snapshot.active_room.as_ref().unwrap().messages[0];
     assert_eq!(delivered.body.as_deref(), Some("おはよう"));
-    assert_eq!(delivered.target.as_deref(), Some("agent@world"));
+    assert_eq!(delivered.target.as_deref(), Some("agent@machine"));
     let seq = delivered.seq;
 
     drain

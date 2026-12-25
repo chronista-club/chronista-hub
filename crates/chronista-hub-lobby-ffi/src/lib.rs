@@ -19,9 +19,9 @@ pub use types::{
     AppleActiveRoom, AppleAudience, AppleAuthStatus, AppleAuthView, AppleConnectionState,
     AppleDesiredPresence, AppleFfiError, AppleFieldEntry, AppleHostEvent, AppleHostState,
     AppleHubInfo, AppleHubListener, AppleHumanEntry, AppleInvite, AppleLiveness, AppleLoginStart,
-    AppleMeProfile, AppleMember, AppleOrganization, AppleOrganizationDetail, AppleReservedHandle,
-    AppleRoom, AppleRoomDetail, AppleRoomMessage, AppleRoomProgress, AppleSenderKind,
-    AppleSnapshot, AppleVisibility, AppleWorldEntry,
+    AppleMachineEntry, AppleMeProfile, AppleMember, AppleOrganization, AppleOrganizationDetail,
+    AppleReservedHandle, AppleRoom, AppleRoomDetail, AppleRoomMessage, AppleRoomProgress,
+    AppleSenderKind, AppleSnapshot, AppleVisibility,
 };
 
 uniffi::setup_scaffolding!();

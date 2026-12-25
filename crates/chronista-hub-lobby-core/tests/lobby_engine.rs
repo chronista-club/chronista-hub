@@ -173,7 +173,7 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
     assert_eq!(bob.snapshot().rooms, vec![room.clone()]);
     assert_eq!(alice.organization("lobby-team").await?.members.len(), 2);
 
-    // 3. Presence in three sections: Human (doors), World (Bob's VP node), Field (Alice's stage).
+    // 3. Presence in three sections: Human (doors), Machine (Bob's VP node), Field (Alice's stage).
     alice
         .set_my_presence(
             HumanSummary {
@@ -202,15 +202,15 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
             .is_err(),
         "shared needs an audience"
     );
-    let world = ProtocolClient::insecure_localhost()?;
-    world
+    let machine = ProtocolClient::insecure_localhost()?;
+    machine
         .connect_with_credential(&addr, user_jwt("bob-sub").as_bytes())
         .await?;
-    let nodes: UnisonChannel = world.open_channel("nodes").await?;
+    let nodes: UnisonChannel = machine.open_channel("nodes").await?;
     let registered: Value = nodes
         .request(
             "Register",
-            &json!({"node_id":"nd_bob_world","handle":"bob-world","name":"Bob World"}),
+            &json!({"node_id":"nd_bob_machine","handle":"bob-machine","name":"Bob Machine"}),
         )
         .await?;
     ensure!(registered.get("error").is_none(), "{registered}");
@@ -234,7 +234,7 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
     let b = until(&bob, "bob sees all three sections", |s| {
         s.humans.iter().any(|h| h.id == alice_me.usr_id)
             && s.humans.iter().any(|h| h.id == bob_me.usr_id)
-            && s.worlds.iter().any(|w| w.id == "nd_bob_world")
+            && s.machines.iter().any(|w| w.id == "nd_bob_machine")
             && s.fields.iter().any(|f| f.id == "fld_stage")
     })
     .await?;
@@ -243,17 +243,17 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
         alice_card.summary.status_text.as_deref(),
         Some("in the lobby")
     );
-    assert_eq!(b.worlds[0].summary.name.as_deref(), Some("Bob World"));
+    assert_eq!(b.machines[0].summary.name.as_deref(), Some("Bob Machine"));
     until(&alice, "alice sees bob and the field", |s| {
         s.humans.iter().any(|h| h.id == bob_me.usr_id)
             && s.fields.iter().any(|f| f.id == "fld_stage")
-            && s.worlds.is_empty()
+            && s.machines.is_empty()
     })
     .await?;
-    bob.add_world(&room.room_id, "nd_bob_world").await?;
+    bob.add_machine(&room.room_id, "nd_bob_machine").await?;
     assert_eq!(
-        alice.room_detail(&room.room_id).await?.worlds,
-        vec!["nd_bob_world"]
+        alice.room_detail(&room.room_id).await?.machines,
+        vec!["nd_bob_machine"]
     );
 
     // 4. Room chat: live delivery, read cursor, tombstone replacement.
@@ -261,7 +261,7 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
     bob.select_room(Some(&room.room_id)).await?;
     let hello = alice.send_message(&room.room_id, "hello", None).await?;
     let second = alice
-        .send_message(&room.room_id, "second", Some("agent@world"))
+        .send_message(&room.room_id, "second", Some("agent@machine"))
         .await?;
     event(
         &mut bob_events,
@@ -341,7 +341,7 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
             &MessageInput {
                 body: "while the hub restarted".into(),
                 target: None,
-                as_world: None,
+                as_machine: None,
             },
         )
         .await?;
@@ -443,7 +443,7 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
         bob.select_room(Some(&room.room_id)).await,
         Err(chronista_hub_lobby_core::LobbyError::RoomRevoked { .. })
     ));
-    // The world is still enrolled, but Bob's human connection never verified it.
+    // The machine is still enrolled, but Bob's human connection never verified it.
     assert!(bob.room_detail(&room.room_id).await.is_err());
 
     alice.shutdown().await?;

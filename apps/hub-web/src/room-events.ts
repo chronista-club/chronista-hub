@@ -9,16 +9,16 @@ export interface RoomMessage {
   deleted: boolean;
   createdAt: string;
   deletedAt: string | null;
-  /** protocol 0.14.0: 人の発言の表示用 handle（World・handle 無し・旧 Hub は省略）。`senderId` が正本。 */
+  /** protocol 0.14.0: 人の発言の表示用 handle（Machine・handle 無し・旧 Hub は省略）。`senderId` が正本。 */
   senderHandle?: string | null;
 }
 
 /**
  * 送り手の表示。自分は「あなた」、人は Hub が添えた `@handle`、
- * handle が無い（旧 Hub・未取得）ときだけ短い ID に落とす。World の発言は人として解決しない。
+ * handle が無い（旧 Hub・未取得）ときだけ短い ID に落とす。Machine の発言は人として解決しない。
  */
 export function senderLabel(m: RoomMessage, myId: string | undefined): string {
-  if (m.senderKind !== "human") return "World";
+  if (m.senderKind !== "human") return "Machine";
   if (myId && m.senderId === myId) return "あなた";
   if (m.senderHandle) return `@${m.senderHandle}`;
   return `…${m.senderId.slice(-4)}`;

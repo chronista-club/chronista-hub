@@ -16,7 +16,7 @@ use crate::event_log::EventLog;
 use crate::model::{AppEntry, AppStatus, Visibility, canonical_handle, validate_envelope};
 use crate::presence::{
     PresenceError, PresenceHub, PresenceKind, PresenceRequest, Session, ViewerContext,
-    check_vp_world_owner, resolve_caller, resolve_upsert,
+    check_machine_owner, resolve_caller, resolve_upsert,
 };
 use crate::product_token::ProductTokenStore;
 use crate::storage::{Storage, TreeReadOptions};
@@ -1113,7 +1113,7 @@ fn presence_error(e: PresenceError) -> Response {
     (status, Json(json!({ "error": e.to_string() }))).into_response()
 }
 
-// HTTP ではクエリやヘッダの node_id を verified_worlds に入れない（自己申告は world 共有の根拠にならない）。
+// HTTP ではクエリやヘッダの node_id を verified_machines に入れない（自己申告は machine 共有の根拠にならない）。
 async fn presence_viewer(
     st: &AppState,
     headers: &HeaderMap,
@@ -1139,7 +1139,7 @@ fn presence_kind_filter(q: &PresenceQuery) -> Result<Option<PresenceKind>, Box<R
         None => Ok(None),
         Some(k) => PresenceKind::parse(k).map(Some).ok_or_else(|| {
             Box::new(presence_error(PresenceError::BadRequest(
-                "kind must be 'human', 'vp-world' or 'club-field'".into(),
+                "kind must be 'human', 'machine' or 'club-field'".into(),
             )))
         }),
     }
@@ -1175,7 +1175,7 @@ async fn put_presence(
         Ok(i) => i,
         Err(e) => return Ok(presence_error(e)),
     };
-    if let Err(e) = check_vp_world_owner(&st.storage, &caller, &input).await? {
+    if let Err(e) = check_machine_owner(&st.storage, &caller, &input).await? {
         return Ok(presence_error(e));
     }
     match ps.hub.upsert(input, Session::Lease) {
@@ -1196,7 +1196,7 @@ async fn delete_presence(
     };
     let Some(kind) = PresenceKind::parse(&kind) else {
         return Ok(presence_error(PresenceError::BadRequest(
-            "kind must be 'human', 'vp-world' or 'club-field'".into(),
+            "kind must be 'human', 'machine' or 'club-field'".into(),
         )));
     };
     let caller = resolve_caller(&st.storage, &sub).await?;

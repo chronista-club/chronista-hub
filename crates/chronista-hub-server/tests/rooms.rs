@@ -154,7 +154,7 @@ impl Hub {
         )
         .await;
     }
-    async fn world(&self, node: &str, owner: &str) {
+    async fn machine(&self, node: &str, owner: &str) {
         self.st
             .register_node_as(NodeRegistration {
                 node_id: Some(node),
@@ -481,17 +481,17 @@ async fn org_room_access_follows_active_membership_and_room_name_is_validated() 
 }
 
 #[tokio::test]
-async fn room_world_requires_both_room_authority_and_known_ownership() {
+async fn room_machine_requires_both_room_authority_and_known_ownership() {
     let h = hub().await;
     let alice = h.user("alice").await;
     let bob = h.user("bob").await;
     let rm = h.room(None).await;
-    let worlds = format!("/v1/rooms/{rm}/worlds");
-    h.world("nd_alice", &alice).await;
-    h.world("nd_bob", &bob).await;
+    let machines = format!("/v1/rooms/{rm}/machines");
+    h.machine("nd_alice", &alice).await;
+    h.machine("nd_bob", &bob).await;
     h.expect(
         "POST",
-        &worlds,
+        &machines,
         "bob",
         json!({"nodeId":"nd_bob"}),
         StatusCode::FORBIDDEN,
@@ -500,7 +500,7 @@ async fn room_world_requires_both_room_authority_and_known_ownership() {
     for id in ["nd_unknown", "nd_bob"] {
         h.expect(
             "POST",
-            &worlds,
+            &machines,
             "alice",
             json!({"nodeId":id}),
             StatusCode::FORBIDDEN,
@@ -509,7 +509,7 @@ async fn room_world_requires_both_room_authority_and_known_ownership() {
     }
     h.expect(
         "POST",
-        &worlds,
+        &machines,
         "alice",
         json!({"nodeId":"nd_alice"}),
         StatusCode::CREATED,
@@ -517,7 +517,7 @@ async fn room_world_requires_both_room_authority_and_known_ownership() {
     .await;
     h.expect(
         "DELETE",
-        &format!("{worlds}/nd_alice"),
+        &format!("{machines}/nd_alice"),
         "bob",
         Value::Null,
         StatusCode::FORBIDDEN,
@@ -525,7 +525,7 @@ async fn room_world_requires_both_room_authority_and_known_ownership() {
     .await;
     h.expect(
         "DELETE",
-        &format!("{worlds}/nd_alice"),
+        &format!("{machines}/nd_alice"),
         "alice",
         Value::Null,
         StatusCode::NO_CONTENT,
@@ -655,15 +655,15 @@ async fn org_invite_can_be_declined_and_concurrent_accept_is_single_membership()
 }
 
 #[tokio::test]
-async fn org_removal_retracts_room_presence_and_org_owned_world_can_be_enrolled() {
+async fn org_removal_retracts_room_presence_and_org_owned_machine_can_be_enrolled() {
     let h = hub().await;
     let org = h.org("team").await;
     h.member("/v1/orgs/team", "bob").await;
     let rm = h.room(Some("@team")).await;
-    h.world("nd_team", org["usrId"].as_str().unwrap()).await;
+    h.machine("nd_team", org["usrId"].as_str().unwrap()).await;
     h.expect(
         "POST",
-        &format!("/v1/rooms/{rm}/worlds"),
+        &format!("/v1/rooms/{rm}/machines"),
         "bob",
         json!({"nodeId":"nd_team"}),
         StatusCode::CREATED,
@@ -710,7 +710,7 @@ async fn org_removal_retracts_room_presence_and_org_owned_world_can_be_enrolled(
     assert!(String::from_utf8_lossy(&frame).contains("removed"));
     h.expect(
         "POST",
-        &format!("/v1/rooms/{rm}/worlds"),
+        &format!("/v1/rooms/{rm}/machines"),
         "bob",
         json!({"nodeId":"nd_team"}),
         StatusCode::FORBIDDEN,
@@ -768,7 +768,7 @@ async fn membership_refresh_between_sse_frames_keeps_all_pending_removals() {
 }
 
 #[tokio::test]
-async fn unison_verified_world_updates_room_groups_and_removal_retracts_subscription()
+async fn unison_verified_machine_updates_room_groups_and_removal_retracts_subscription()
 -> anyhow::Result<()> {
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::{ProtocolClient, network::channel::UnisonChannel};
@@ -778,11 +778,11 @@ async fn unison_verified_world_updates_room_groups_and_removal_retracts_subscrip
     h.member("/v1/orgs/team", "bob").await;
     let bob_id = h.st.get_user_by_sub("bob").await?.unwrap().usr_id;
     let rm = h.room(Some("@team")).await;
-    h.world("nd_bob", &bob_id).await;
-    let world_url = format!("/v1/rooms/{rm}/worlds");
+    h.machine("nd_bob", &bob_id).await;
+    let machine_url = format!("/v1/rooms/{rm}/machines");
     h.expect(
         "POST",
-        &world_url,
+        &machine_url,
         "bob",
         json!({"nodeId":"nd_bob"}),
         StatusCode::CREATED,
@@ -873,12 +873,12 @@ async fn unison_verified_world_updates_room_groups_and_removal_retracts_subscrip
         .await?;
     assert!(
         shared.get("error").is_none(),
-        "verified World permits Room audience: {shared}"
+        "verified Machine permits Room audience: {shared}"
     );
     let _ = tokio::time::timeout(Duration::from_secs(5), presence.recv()).await??;
     h.expect(
         "DELETE",
-        &format!("{world_url}/nd_bob"),
+        &format!("{machine_url}/nd_bob"),
         "bob",
         Value::Null,
         StatusCode::NO_CONTENT,
@@ -900,7 +900,7 @@ async fn unison_verified_world_updates_room_groups_and_removal_retracts_subscrip
     h.member("/v1/orgs/team", "bob").await;
     h.expect(
         "POST",
-        &world_url,
+        &machine_url,
         "bob",
         json!({"nodeId":"nd_bob"}),
         StatusCode::CREATED,
@@ -996,16 +996,16 @@ async fn guest_cannot_enter_org_room_and_migration_is_idempotent_with_rows() {
 }
 
 #[tokio::test]
-async fn active_world_and_legacy_owner_can_be_enrolled_but_ownerless_cannot() {
+async fn active_machine_and_legacy_owner_can_be_enrolled_but_ownerless_cannot() {
     let h = hub().await;
     h.user("alice").await;
     let rm = h.room(None).await;
-    let url = format!("/v1/rooms/{rm}/worlds");
+    let url = format!("/v1/rooms/{rm}/machines");
     h.expect(
         "PUT",
         "/v1/presence",
         "alice",
-        json!({"kind":"vp-world","id":"nd_ephemeral"}),
+        json!({"kind":"machine","id":"nd_ephemeral"}),
         StatusCode::OK,
     )
     .await;
@@ -1017,7 +1017,7 @@ async fn active_world_and_legacy_owner_can_be_enrolled_but_ownerless_cannot() {
         StatusCode::CREATED,
     )
     .await;
-    h.world("nd_legacy", "alice").await;
+    h.machine("nd_legacy", "alice").await;
     h.expect(
         "POST",
         &url,

@@ -184,7 +184,7 @@ final class HubStoreTests: XCTestCase {
             statusText: "集中作業中",
             app: "ChronistaHub",
             visibility: .shared,
-            audience: AppleAudience(users: [], worlds: [], groups: ["usr_org_1"])
+            audience: AppleAudience(users: [], machines: [], groups: ["usr_org_1"])
         )
 
         var state1 = store.hostState
@@ -230,7 +230,7 @@ final class HubStoreTests: XCTestCase {
             statusText: "集中作業中",
             app: "ChronistaHub",
             visibility: .shared,
-            audience: AppleAudience(users: [], worlds: [], groups: ["rm_1"])
+            audience: AppleAudience(users: [], machines: [], groups: ["rm_1"])
         )
         store.applyHostState(updatedPresencePush)
         XCTAssertNil(store.doorPickerMode)
