@@ -11,28 +11,63 @@ final class HubStoreTests: XCTestCase {
         return dir
     }
 
-    func testAllEightCreoThemesMapAndFallbackToOldSchoolDark() {
+    func testEighteenFamilyModeThemesMatchTheFfiAllowListAndFallBackToOldSchoolDark() {
         let allIds = allowedAppleThemes()
-        XCTAssertEqual(allIds.count, 8)
+        XCTAssertEqual(allIds.count, 18)
 
-        for id in [
-            "oldschool-dark",
-            "oldschool-light",
-            "mint-dark",
-            "mint-light",
-            "sora-dark",
-            "sora-light",
-            "contrast-dark",
-            "contrast-light"
-        ] {
-            let opt = HubThemeCatalog.option(for: id)
-            XCTAssertEqual(opt.id, id)
-            XCTAssertEqual(opt.creoTheme.id, id)
+        var expected: [String] = []
+        for family in ["oldschool", "mint", "sora", "contrast", "tale", "ichimi"] {
+            for mode in ["dark", "light", "system"] {
+                expected.append("\(family)-\(mode)")
+            }
+        }
+        XCTAssertEqual(Set(allIds), Set(expected))
+
+        for id in expected {
+            let selection = HubThemeCatalog.selection(for: id)
+            XCTAssertEqual(selection.id, id)
         }
 
-        let fallback = HubThemeCatalog.option(for: "nonexistent-theme")
+        let fallback = HubThemeCatalog.selection(for: "nonexistent-theme")
         XCTAssertEqual(fallback.id, "oldschool-dark")
-        XCTAssertEqual(fallback.creoTheme, CreoTheme.oldschoolDark)
+        XCTAssertEqual(fallback, HubThemeSelection(family: .oldschool, mode: .dark))
+        XCTAssertEqual(HubThemeCatalog.selection(for: "ichimi-auto").id, HubThemeCatalog.defaultThemeId)
+    }
+
+    func testThemeFamiliesFollowCreoUiOrderAndNames() {
+        XCTAssertEqual(HubThemeFamily.allCases.map(\.rawValue),
+                       ["oldschool", "mint", "sora", "contrast", "tale", "ichimi"])
+        XCTAssertEqual(HubThemeFamily.allCases.map(\.label),
+                       ["Old School", "Creo", "Sora", "Contrast", "Tale", "Ichimi"])
+        for family in HubThemeFamily.allCases {
+            XCTAssertEqual(family.creoFamily.rawValue, family.rawValue)
+        }
+        XCTAssertEqual(HubThemeMode.allCases, [.system, .light, .dark])
+        XCTAssertEqual(HubThemeMode.allCases.map(\.label), ["システム", "ライト", "ダーク"])
+    }
+
+    func testSystemModeFollowsColorSchemeAndFixedModesPinIt() {
+        let system = HubThemeCatalog.selection(for: "tale-system")
+        XCTAssertEqual(system.label, "Tale · System")
+        XCTAssertNil(system.preferredColorScheme, "system must not force a color scheme")
+        XCTAssertEqual(HubThemeCatalog.resolvedCreoTheme(for: "tale-system", colorScheme: .light), .taleLight)
+        XCTAssertEqual(HubThemeCatalog.resolvedCreoTheme(for: "tale-system", colorScheme: .dark), .taleDark)
+
+        let light = HubThemeCatalog.selection(for: "sora-light")
+        XCTAssertEqual(light.preferredColorScheme, .light)
+        XCTAssertEqual(light.fixedCreoTheme, .soraLight)
+        XCTAssertEqual(HubThemeCatalog.resolvedCreoTheme(for: "sora-light", colorScheme: .dark), .soraLight)
+
+        let dark = HubThemeCatalog.selection(for: "ichimi-dark")
+        XCTAssertEqual(dark.preferredColorScheme, .dark)
+        XCTAssertEqual(dark.fixedCreoTheme, .ichimiDark)
+        XCTAssertEqual(dark.label, "Ichimi · Dark")
+    }
+
+    func testSelectionKeepsTheOtherAxisWhenChangingOne() {
+        let base = HubThemeSelection(family: .sora, mode: .light)
+        XCTAssertEqual(base.with(mode: .system).id, "sora-system")
+        XCTAssertEqual(base.with(family: .tale).id, "tale-light")
     }
 
     func testExternalUrlValidationRejectsDangerousSchemesOverUniFFI() {
@@ -64,7 +99,7 @@ final class HubStoreTests: XCTestCase {
 
         let store = try HubStore(config: cfg)
         XCTAssertEqual(store.hostState.auth.status, .loggedOut)
-        XCTAssertEqual(store.currentCreoTheme, CreoTheme.oldschoolDark)
+        XCTAssertEqual(store.currentThemeSelection, HubThemeSelection(family: .oldschool, mode: .dark))
 
         // Connection status flat-tool Japanese copy check
         XCTAssertEqual(HubStore.connectionLabel(.connected), "接続中")

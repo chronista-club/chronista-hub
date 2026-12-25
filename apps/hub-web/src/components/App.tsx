@@ -1,9 +1,10 @@
 import { CUButton } from "@chronista-club/creo-ui/controls";
 import { CUEdgeShell, CUPageShell } from "@chronista-club/creo-ui/shells";
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Match, onSettled, Show, Switch } from "solid-js";
+import { ThemeMenu } from "../../../lobby-desktop/ui/src/components/ThemeMenu";
 import { appRemoteUrl } from "../config";
 import type { Session } from "../session";
-import { LOBBY_THEMES, loadTheme, saveTheme } from "../theme";
+import { applyDocumentTheme, loadTheme, observeSystemLightMode, saveTheme, systemPrefersLight } from "../theme";
 import { FrontDoorPage } from "./FrontDoorPage";
 import { PersonaPage } from "./PersonaPage";
 import { SettingsPage } from "./SettingsPage";
@@ -23,7 +24,6 @@ function connectionLabel(status: ReturnType<Session["status"]>): string {
 
 function UpEdgeBar(props: { session: Session }) {
 	const s = props.session;
-	const [theme, setTheme] = createSignal(loadTheme(s.prefs));
 	const remoteApps = createMemo(() =>
 		(s.cfg.apps ?? [])
 			.map((a) => ({ appId: a.appId, name: a.name, url: appRemoteUrl(a) }))
@@ -70,19 +70,6 @@ function UpEdgeBar(props: { session: Session }) {
 							</For>
 						</select>
 					</Show>
-
-					<select
-						class="creo-input hub-theme"
-						data-size="s"
-						aria-label="テーマ"
-						data-testid="theme"
-						value={theme()}
-						onChange={(e) => setTheme(saveTheme(s.prefs, e.currentTarget.value))}
-					>
-						<For each={LOBBY_THEMES}>
-							{(t) => <option value={t.id}>{t.label}</option>}
-						</For>
-					</select>
 
 					<CUButton variant="ghost" size="s" href="/settings">
 						設定
@@ -142,12 +129,41 @@ function UpEdgeBar(props: { session: Session }) {
 	);
 }
 
+/**
+ * 画面下端。右端にテーマ切替（`[palette] スタイル · モード`）を置く。
+ * `システム` のときは OS の外観変化を購読し、`<html data-theme>` を解決済みの `{family}-{light|dark}` に保つ。
+ */
+function DownEdgeBar(props: { session: Session }) {
+	const s = props.session;
+	const [theme, setTheme] = createSignal(loadTheme(s.prefs));
+	const [prefersLight, setPrefersLight] = createSignal(systemPrefersLight());
+	onSettled(() => observeSystemLightMode(setPrefersLight));
+	createEffect(
+		() => ({ t: theme(), light: prefersLight() }),
+		({ t, light }) => {
+			applyDocumentTheme(t, light);
+		},
+	);
+
+	return (
+		<footer class="hub-down-edge" data-testid="down-edge">
+			<ThemeMenu theme={theme()} onSelect={(t) => setTheme(saveTheme(s.prefs, t))} />
+		</footer>
+	);
+}
+
 /** Web 面（`/`・`/remote`・`/start`・`/settings`・`/persona`・`/@{handle}`）を `CUEdgeShell` 上の単一アプリで描画する。 */
 export function App(props: { session: Session }) {
 	const s = props.session;
 	const route = s.cfg.route;
 	return (
-		<CUEdgeShell class="hub-edge-shell" upEdge={<UpEdgeBar session={s} />}>
+		<CUEdgeShell
+			class="hub-edge-shell"
+			upEdge={<UpEdgeBar session={s} />}
+			downEdge={<DownEdgeBar session={s} />}
+			upEdgeSpan="full"
+			downEdgeSpan="full"
+		>
 			<CUPageShell noAnimation class="hub-main">
 				<Switch
 					fallback={

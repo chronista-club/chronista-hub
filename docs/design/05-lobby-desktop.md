@@ -41,7 +41,7 @@ flowchart LR
 
 ## UI とアクセシビリティ
 
-- テーマは `@chronista-club/creo-ui` の CSS カスタムプロパティを使い、既定を `oldschool-dark` とする（`oldschool-light` / `mint-dark` / `sora-dark` / `contrast-dark` に切替可）。
+- テーマは `@chronista-club/creo-ui` の CSS カスタムプロパティを使い、保存値は `{family}-{mode}`（6 スタイル × システム / ライト / ダークの 18 値、既定 `oldschool-dark`）。`data-theme` には解決済みの `{family}-{light|dark}` を置き、`システム` は `prefers-color-scheme` の変化に追従する。切替は下端 `downEdge` フッター右端の `ThemeMenu`（Web 面と共有）に一本化し、トップバーには置かない。
 - 気配インジケータ（`.presence-dot`）は `liveness === "connected"` を常時点灯、`liveness === "grace"` を緩やかな明滅で描き分ける。`@media (prefers-reduced-motion: reduce)` 環境ではアニメーションを止め、`grace` を中空リング（枠線のみ）にして動きなしで識別できるようにする。
 - `Audience.groups` には Hub サーバーの `ViewerContext.groups` と同じ識別子（Organization は `org.usrId`、Room は `room.roomId`）を入れる。
 - アクティブ Room の表示中は、受信済みメッセージの最大 `seq` が `readSeq` を上回った時点で自動的に `markRead` を送る。

@@ -10,6 +10,8 @@
  * - Room selection, automatic `markRead`, message send with `target: "agent@world"`,
  *   delete -> tombstone replacement, Room drawer World enrollment, and `RoomRevoked` transition
  * - `createWryBridge()` `window.ipc` <-> `window.__LOBBY_PUSH__` roundtrip
+ * - downEdge ThemeMenu: palette trigger, 3 appearance modes x 6 styles, `system` following the OS
+ *   (`prefers-color-scheme`), Escape / outside-tap close, and no theme select left in the top bar
  */
 import { build } from "esbuild";
 import { Window } from "happy-dom";
@@ -98,6 +100,21 @@ export async function runDomTests() {
           },
         };
 
+        // Controllable OS appearance for the "system" mode (starts dark).
+        const osListeners = new Set<(ev: { matches: boolean }) => void>();
+        const osQuery = {
+          matches: false,
+          media: "(prefers-color-scheme: light)",
+          addEventListener: (_: string, l: (ev: { matches: boolean }) => void) => osListeners.add(l),
+          removeEventListener: (_: string, l: (ev: { matches: boolean }) => void) => osListeners.delete(l),
+        };
+        (window as any).matchMedia = () => osQuery;
+        const flipOs = async (light: boolean) => {
+          osQuery.matches = light;
+          for (const l of [...osListeners]) l({ matches: light });
+          await tick();
+        };
+
         const root = document.getElementById("root")!;
         const dispose = render(() => <LobbySurface bridge={bridge} />, root);
         await tick();
@@ -125,20 +142,108 @@ export async function runDomTests() {
           "Auth error displayed",
         );
 
-        // Theme switch
-        const themeSelect = document.querySelector('[data-testid="theme-select"]') as HTMLSelectElement;
-        themeSelect.value = "sora-dark";
-        themeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        // Theme switch — lives in the downEdge (right end), not in the top bar
+        const surfaceTheme = () =>
+          document.querySelector('[data-testid="lobby-surface"]')?.getAttribute("data-theme");
+        const htmlTheme = () => document.documentElement.dataset.theme;
+        assert(!document.querySelector('[data-testid="theme-select"]'), "No theme select in the top bar");
+        assert(!document.querySelector(".lobby-topbar select"), "Top bar has no select at all");
+        const downEdge = document.querySelector('[data-region="downEdge"]');
+        assert(downEdge, "downEdge footer rendered");
+        const trigger = downEdge.querySelector('[data-testid="theme-trigger"]') as HTMLButtonElement | null;
+        assert(trigger, "Theme trigger inside the downEdge");
+        assert(downEdge.lastElementChild?.contains(trigger), "Trigger at the right end of the downEdge");
+        assert(trigger.querySelector('svg[viewBox="0 0 256 256"] path'), "Phosphor palette icon");
+        assert(!document.querySelector("#root [style]"), "No inline style attributes");
+        assert(
+          document.querySelector('[data-testid="theme-label"]')?.textContent === "Old School · Dark",
+          "Default style + mode label",
+        );
+        assert(!document.querySelector('[data-testid="theme-popover"]'), "Popover closed initially");
+
+        click('[data-testid="theme-trigger"]');
+        await tick();
+        const popover = document.querySelector('[data-testid="theme-popover"]');
+        assert(popover?.getAttribute("role") === "dialog", "Popover opens as a dialog");
+        assert(trigger.getAttribute("aria-expanded") === "true", "Trigger reports expanded");
+        assert(document.querySelectorAll('[data-testid^="theme-mode-"]').length === 3, "3 appearance modes");
+        assert(document.querySelectorAll('[data-testid^="theme-family-"]').length === 6, "6 styles");
+        assert(
+          [...document.querySelectorAll('[data-testid^="theme-family-"]')].map((b) => b.textContent?.replace("✓", "")).join(",") ===
+            "Old School,Creo,Sora,Contrast,Tale,Ichimi",
+          "Style names in creo-ui order",
+        );
+
+        click('[data-testid="theme-family-sora"]');
         await tick();
         assert(
           commands.at(-1)?.cmd === "setTheme" && commands.at(-1)?.theme === "sora-dark",
-          "setTheme sent",
+          "setTheme sent for the style (mode kept)",
         );
         await pushState({ theme: "sora-dark" });
+        assert(surfaceTheme() === "sora-dark", "Surface theme attribute updated");
+        assert(htmlTheme() === "sora-dark", "Document theme updated (non-embedded)");
         assert(
-          document.querySelector('[data-testid="lobby-surface"]')?.getAttribute("data-theme") === "sora-dark",
-          "Surface theme attribute updated",
+          document.querySelector('[data-testid="theme-family-sora"]')?.getAttribute("aria-checked") === "true",
+          "Selected style checked",
         );
+
+        click('[data-testid="theme-mode-system"]');
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-system", "setTheme sent for system mode (style kept)");
+        await pushState({ theme: "sora-system" });
+        assert(surfaceTheme() === "sora-dark", "system resolves to the OS (dark)");
+        assert(
+          document.querySelector('[data-testid="theme-label"]')?.textContent === "Sora · System",
+          "Label shows system mode",
+        );
+        await flipOs(true);
+        assert(surfaceTheme() === "sora-light" && htmlTheme() === "sora-light", "Follows the OS to light");
+        await flipOs(false);
+        assert(surfaceTheme() === "sora-dark", "Follows the OS back to dark");
+
+        await pushState({ theme: "sora-light" });
+        await flipOs(false);
+        assert(surfaceTheme() === "sora-light", "Fixed light ignores the OS");
+
+        // radiogroup keyboard: roving tabindex + arrows select (wrapping)
+        assert(
+          document.querySelector('[data-testid="theme-family-sora"]')?.getAttribute("tabindex") === "0" &&
+            document.querySelector('[data-testid="theme-family-mint"]')?.getAttribute("tabindex") === "-1",
+          "Roving tabindex on the checked style",
+        );
+        document
+          .querySelector('[data-testid="theme-family-sora"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "contrast-light", "ArrowDown selects the next style");
+        assert(
+          document.activeElement?.getAttribute("data-testid") === "theme-family-contrast",
+          "Focus follows the arrow selection",
+        );
+        document
+          .querySelector('[data-testid="theme-mode-light"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-system", "ArrowLeft selects the previous mode");
+        await pushState({ theme: "sora-system" });
+        document
+          .querySelector('[data-testid="theme-mode-system"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-dark", "Arrows wrap around");
+        await pushState({ theme: "sora-light" });
+
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await tick();
+        assert(!document.querySelector('[data-testid="theme-popover"]'), "Escape closes the popover");
+        click('[data-testid="theme-trigger"]');
+        await tick();
+        document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        await tick();
+        assert(!document.querySelector('[data-testid="theme-popover"]'), "Outside tap closes the popover");
+
+        await pushState({ theme: "sora-dark" });
 
         // 2. Logged in without @handle -> claimInitialHandle
         await pushState({

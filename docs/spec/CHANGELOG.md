@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+creo-ui 0.38.0（6 family × Light / Dark = 12 テーマ）へ更新し、3 面のテーマ切替を `downEdge` 右端へ一本化（`mem_1CiNvUrjEbsFP52twKyQFc`）。
+
+### Changed
+
+- テーマの保存値を `{family}-{mode}` の 18 値に拡張（family = `oldschool` / `mint` / `sora` / `contrast` / `tale` / `ichimi`、mode = `system` / `light` / `dark`）。既定 `oldschool-dark` と既存の保存値はそのまま有効。lobby FFI `normalize_apple_theme` / `allowed_apple_themes` のシグネチャは不変、許可リストだけが増える。
+- iPhone / visionOS・Mac / Windows・Web のテーマ切替を、ヘッダーから画面下端 `downEdge` 右端の `[palette] スタイル · モード` に移した。`system` は OS の外観（SwiftUI `colorScheme` / `prefers-color-scheme`）に追従する。iPhone のルームチャット表示中は `downEdge` を畳む。
+- Web 面（[spec 05](./05-hub-web.md)）は inline style を持たないまま（CSP `style-src 'self'`）。
+- `@chronista-club/lobby-ui` を埋め込む側は、`./styles.css` に加えて `./theme-menu.css`（新しい export）も読み込む。`LobbySurface` が下端に `ThemeMenu` を描くため。
+
 チャット・招待トレイの `usr_XXX` 生表示をやめ、`@handle` を優先表記（[spec 02](./02-rooms-and-mailbox.md)、`mem_1CiL7WrEJFEJYfaMYeZa8v`）。
 
 ### Added

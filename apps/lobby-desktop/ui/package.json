@@ -8,7 +8,9 @@
     ".": "./src/index.ts",
     "./bridge": "./src/bridge.ts",
     "./LobbySurface": "./src/components/LobbySurface.tsx",
-    "./styles.css": "./src/index.css"
+    "./ThemeMenu": "./src/components/ThemeMenu.tsx",
+    "./styles.css": "./src/index.css",
+    "./theme-menu.css": "./src/theme-menu.css"
   },
   "scripts": {
     "typecheck": "tsc --noEmit",
@@ -17,7 +19,7 @@
     "watch": "bun scripts/build.mjs --watch"
   },
   "dependencies": {
-    "@chronista-club/creo-ui": "^0.32.0",
+    "@chronista-club/creo-ui": "^0.38.0",
     "@solidjs/web": "^2.0.4",
     "solid-js": "^2.0.4"
   },

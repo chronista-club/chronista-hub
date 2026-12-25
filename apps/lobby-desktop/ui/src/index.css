@@ -82,6 +82,18 @@ body,
   flex-wrap: wrap;
 }
 
+/* downEdge — bottom bar; ThemeMenu (theme-menu.css) sits at the right end. */
+.lobby-down-edge {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 0.5rem;
+  padding: 0.25rem 0.75rem;
+  border-top: 1px solid var(--color-surface-border-subtle);
+  background: var(--color-surface-bg-subtle);
+  flex-shrink: 0;
+}
+
 .lobby-notice {
   display: flex;
   align-items: center;

@@ -4,6 +4,7 @@ import {
   createSignal,
   For,
   onCleanup,
+  onSettled,
   Show,
 } from "solid-js";
 import type {
@@ -32,9 +33,12 @@ import {
 } from "../bridge";
 import {
   applyDocumentTheme,
-  LOBBY_THEMES,
   normalizeTheme,
+  observeSystemLightMode,
+  resolveEffectiveTheme,
+  systemPrefersLight,
 } from "../theme";
+import { ThemeMenu } from "./ThemeMenu";
 
 export interface LobbySurfaceProps {
   bridge: LobbyBridge;
@@ -138,12 +142,20 @@ export function LobbySurface(props: LobbySurfaceProps) {
   });
   onCleanup(unsub);
 
+  /** Persisted `{family}-{mode}` (mode may be `system`). */
   const theme = createMemo(() => normalizeTheme(hostState().theme));
+  /** OS appearance, tracked live so `system` follows light/dark switches. */
+  const [prefersLight, setPrefersLight] = createSignal(systemPrefersLight());
+  onSettled(() => observeSystemLightMode(setPrefersLight));
+  /** Concrete Creo UI theme (`{family}-{light|dark}`) for `data-theme`. */
+  const resolvedTheme = createMemo(() =>
+    resolveEffectiveTheme(theme(), prefersLight()),
+  );
   createEffect(
-    () => ({ t: theme(), embedded: Boolean(props.embedded) }),
-    ({ t, embedded }) => {
+    () => ({ t: theme(), light: prefersLight(), embedded: Boolean(props.embedded) }),
+    ({ t, light, embedded }) => {
       if (!embedded) {
-        applyDocumentTheme(t);
+        applyDocumentTheme(t, light);
       }
     },
   );
@@ -567,7 +579,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
   return (
     <div
       class={`lobby-surface${props.class ? ` ${props.class}` : ""}`}
-      data-theme={theme()}
+      data-theme={resolvedTheme()}
       data-testid="lobby-surface"
     >
       <header class="lobby-topbar">
@@ -591,27 +603,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
         </div>
 
         <div class="lobby-topbar-actions">
-          <label class="lobby-muted" for="lobby-theme-select">
-            テーマ
-          </label>
-          <select
-            id="lobby-theme-select"
-            class="lobby-select lobby-select-compact"
-            aria-label="テーマ切替"
-            data-testid="theme-select"
-            value={theme()}
-            onChange={(ev) => {
-              void props.bridge.send({
-                cmd: "setTheme",
-                theme: ev.currentTarget.value,
-              });
-            }}
-          >
-            <For each={LOBBY_THEMES}>
-              {(item) => <option value={item.id}>{item.label}</option>}
-            </For>
-          </select>
-
           <Show when={hostState().auth.status === "loggedIn"}>
             <button
               type="button"
@@ -1944,6 +1935,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
           </main>
         </div>
       </Show>
+
+      <footer class="lobby-down-edge" data-region="downEdge" data-testid="down-edge">
+        <ThemeMenu
+          theme={theme()}
+          onSelect={(next) => void props.bridge.send({ cmd: "setTheme", theme: next })}
+        />
+      </footer>
     </div>
   );
 }

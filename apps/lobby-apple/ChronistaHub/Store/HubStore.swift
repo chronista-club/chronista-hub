@@ -282,12 +282,9 @@ public final class HubStore: ObservableObject {
 
     // MARK: - Computed Properties
 
-    public var currentThemeOption: HubThemeOption {
-        HubThemeCatalog.option(for: hostState.theme)
-    }
-
-    public var currentCreoTheme: CreoTheme {
-        currentThemeOption.creoTheme
+    /// 保存値 `{family}-{mode}` を 2 軸に分解したもの (mode = system / light / dark)。
+    public var currentThemeSelection: HubThemeSelection {
+        HubThemeCatalog.selection(for: hostState.theme)
     }
 
     public var snapshot: AppleSnapshot {
@@ -558,6 +555,16 @@ public final class HubStore: ObservableObject {
         dismissWebAuthSession()
         await pendingCancelTask?.value
         await controller.shutdown()
+    }
+
+    /// スタイルだけを変える (外観モードは保つ)。
+    public func setThemeFamily(_ family: HubThemeFamily) {
+        setTheme(currentThemeSelection.with(family: family).id)
+    }
+
+    /// 外観モードだけを変える (スタイルは保つ)。
+    public func setThemeMode(_ mode: HubThemeMode) {
+        setTheme(currentThemeSelection.with(mode: mode).id)
     }
 
     public func setTheme(_ themeId: String) {

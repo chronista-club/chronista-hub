@@ -283,15 +283,16 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
             &bridge,
             "r2",
             UiCommand::SetTheme {
-                theme: "mint-dark".into(),
+                theme: "tale-system".into(),
             },
         )
         .await?;
+    // `system` (OS 追従) is persisted as-is; the WebView resolves it to tale-light / tale-dark.
     let st = drain
-        .wait_state("mint-dark theme", |s| s.theme == "mint-dark")
+        .wait_state("tale-system theme", |s| s.theme == "tale-system")
         .await?;
-    assert_eq!(st.theme, "mint-dark");
-    assert_eq!(UiPrefs::load(&prefs_path).theme, "mint-dark");
+    assert_eq!(st.theme, "tale-system");
+    assert_eq!(UiPrefs::load(&prefs_path).theme, "tale-system");
 
     // 5. StartLogin -> CancelLogin
     drain.send_cmd(&bridge, "r3", UiCommand::StartLogin).await?;

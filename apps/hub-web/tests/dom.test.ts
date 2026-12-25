@@ -5,7 +5,7 @@ test("front door (/@handle#room): guest stream, toggles, XSS, pending follow, ow
   await runDomSuite("front-door.suite.tsx", "https://hub.chronista.club/@anycreative");
 }, 30_000);
 
-test("pages (/, /start, /settings): members, claim + cooldown, theme, reconnect", async () => {
+test("pages (/, /start, /settings): members, claim + cooldown, downEdge theme menu, reconnect", async () => {
   await runDomSuite("pages.suite.tsx", "https://hub.chronista.club/");
 }, 30_000);
 
