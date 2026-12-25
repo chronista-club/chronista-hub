@@ -54,6 +54,10 @@ export interface ThemeMenuProps {
  * `[palette] <Style · Mode>` trigger with an upward popover (appearance mode 3-way + 6 styles).
  * No inline `style` attributes — everything is class + Creo UI tokens (`theme-menu.css`) so it
  * stays valid under the Web surface's `style-src 'self'` CSP.
+ *
+ * Also bundled by `apps/hub-web` (Solid resolved via `scripts/single-solid.mjs`) and COPY'd by the
+ * root `Dockerfile` — a new local import here must be added to both the Dockerfile and
+ * `.github/workflows/build-images.yml` paths.
  */
 export function ThemeMenu(props: ThemeMenuProps) {
   const [open, setOpen] = createSignal(false);

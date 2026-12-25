@@ -3,6 +3,8 @@ import SwiftUI
 
 /// downEdge 右端のテーマ切替。`[palette] スタイル · モード` をタップすると
 /// 「外観モード (システム / ライト / ダーク)」と「テーマ (6 スタイル)」のメニューが開く。
+///
+/// 各セクションは inline `Picker` にして、チェックマークと VoiceOver の「選択済み」を OS 標準で出す。
 struct HubThemeMenu: View {
     @ObservedObject var store: HubStore
     @Environment(\.creoTheme) private var theme
@@ -25,32 +27,25 @@ struct HubThemeMenu: View {
             .accessibilityValue(selection.label)
             .accessibilityHint("外観モードとスタイルを切り替えます")
         } content: {
-            Section("外観モード") {
+            Picker("外観モード", selection: Binding(
+                get: { store.currentThemeSelection.mode },
+                set: { store.setThemeMode($0) }
+            )) {
                 ForEach(HubThemeMode.allCases) { mode in
-                    Button {
-                        store.setThemeMode(mode)
-                    } label: {
-                        if mode == selection.mode {
-                            Label(mode.label, systemImage: "checkmark")
-                        } else {
-                            Text(mode.label)
-                        }
-                    }
+                    Text(mode.label).tag(mode)
                 }
             }
-            Section("テーマ") {
+            .pickerStyle(.inline)
+
+            Picker("テーマ", selection: Binding(
+                get: { store.currentThemeSelection.family },
+                set: { store.setThemeFamily($0) }
+            )) {
                 ForEach(HubThemeFamily.allCases) { family in
-                    Button {
-                        store.setThemeFamily(family)
-                    } label: {
-                        if family == selection.family {
-                            Label(family.label, systemImage: "checkmark")
-                        } else {
-                            Text(family.label)
-                        }
-                    }
+                    Text(family.label).tag(family)
                 }
             }
+            .pickerStyle(.inline)
         }
     }
 }

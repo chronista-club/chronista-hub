@@ -124,7 +124,7 @@ code {
 .hub-app-select {
   width: auto;
 }
-/* 画面下端。右端に ThemeMenu（theme-menu.css）。ホームインジケータの安全域まで背景を伸ばす。 */
+/* 画面下端。右端に ThemeMenu（theme-menu.css）。safe-area は viewport-fit=cover のときだけ効く（今のシェルでは 0、将来の備え）。 */
 .hub-down-edge {
   display: flex;
   align-items: center;

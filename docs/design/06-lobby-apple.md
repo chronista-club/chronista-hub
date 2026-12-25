@@ -48,7 +48,7 @@ Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge
 
 - iPhone の compact 幅では一覧と会話を `center` で切り替える。iPad / visionOS では一覧を `leftEdge` に置く。
 - アプリ操作は `CreoHeader` と `CreoMenu` にまとめ、更新・ログアウトを横一列に押し込まない。未ログイン時は項目が無いのでメニュー自体を出さない。
-- テーマ切替は `downEdge` 右端の `HubThemeMenu`（`CreoIcon(.palette)` + `スタイル · モード`、44pt 以上のタップ領域）に一本化する。メニューは `外観モード`（システム / ライト / ダーク）と `テーマ`（6 スタイル）の 2 セクション。iPhone（compact）でルームチャットを開いている間は、下端の入力欄・キーボードと競合しないよう `downEdge` を畳む（HIG）。背景はホームインジケータ領域まで `surfaceBgSubtle` で伸ばす。
+- テーマ切替は `downEdge` 右端の `HubThemeMenu`（`CreoIcon(.palette)` + `スタイル · モード`、44pt 以上のタップ領域）に一本化する。メニューは `外観モード`（システム / ライト / ダーク）と `テーマ`（6 スタイル）の 2 つの inline `Picker`（チェックと VoiceOver の選択状態を OS 標準で出す）。iPhone（compact）でルームチャットを開いている間は、下端の入力欄・キーボードと競合しないよう `downEdge` を畳む（HIG）。背景はホームインジケータ領域まで `surfaceBgSubtle` で伸ばす。
 - ログインは `CreoCard` と `CreoButton` を使い、短い表示領域や Dynamic Type ではスクロールして操作へ到達できるようにする。
 - 通信・認証・Room 選択の状態は引き続き `HubStore` / Rust コアが所有する。レイアウトのために第二の状態を作らない。
 
