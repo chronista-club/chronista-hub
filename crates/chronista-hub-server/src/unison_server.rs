@@ -980,234 +980,6 @@ async fn handle_relay(
     Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use unison::network::context::ConnectionContext;
-
-    #[tokio::test]
-    async fn relay_registry_register_skip_unregister() {
-        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
-        let ctx = Arc::new(ConnectionContext::new());
-        let mut registered: Vec<String> = Vec::new();
-
-        let reply = json!({ "node_id": "nd_a", "handle": "a", "registered_at": "t" });
-        sync_relay_registry(&registry, &ctx, "Register", &reply, &mut registered).await;
-        assert!(registry.read().await.contains_key("nd_a"));
-        assert_eq!(registered, vec!["nd_a".to_string()]);
-
-        let reply_no_node = json!({ "node_id": null, "handle": "b" });
-        sync_relay_registry(&registry, &ctx, "Register", &reply_no_node, &mut registered).await;
-        assert_eq!(
-            registry.read().await.len(),
-            1,
-            "node_id 無しは registry に入らない"
-        );
-
-        sync_relay_registry(&registry, &ctx, "Register", &reply, &mut registered).await;
-        assert_eq!(registered.len(), 1, "registered は node_id 重複しない");
-
-        let unreg = json!({ "node_id": "nd_a", "removed": 1 });
-        sync_relay_registry(&registry, &ctx, "Unregister", &unreg, &mut registered).await;
-        assert!(!registry.read().await.contains_key("nd_a"));
-        assert!(registered.is_empty());
-    }
-
-    // Memory: mem_1CiCg1EcR5vtjwQHBEmwH4
-    #[tokio::test]
-    async fn relay_unregister_requires_positive_removed() {
-        for reply in [
-            json!({"node_id": "nd_a"}),
-            json!({"node_id": "nd_a", "removed": 0}),
-        ] {
-            let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
-            let ctx = Arc::new(ConnectionContext::new());
-            let mut registered = vec!["nd_a".to_string()];
-            registry
-                .write()
-                .await
-                .insert("nd_a".into(), Arc::clone(&ctx));
-            sync_relay_registry(&registry, &ctx, "Unregister", &reply, &mut registered).await;
-            assert!(registry.read().await.contains_key("nd_a"), "{reply}");
-            assert_eq!(registered, vec!["nd_a"]);
-        }
-    }
-
-    #[tokio::test]
-    async fn relay_unregister_preserves_replacement_connection() {
-        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
-        let old = Arc::new(ConnectionContext::new());
-        let new = Arc::new(ConnectionContext::new());
-        let mut registered = vec!["nd_a".to_string()];
-        registry
-            .write()
-            .await
-            .insert("nd_a".into(), Arc::clone(&new));
-        let reply = json!({"node_id": "nd_a", "removed": 1});
-        sync_relay_registry(&registry, &old, "Unregister", &reply, &mut registered).await;
-        assert!(
-            registry
-                .read()
-                .await
-                .get("nd_a")
-                .is_some_and(|c| Arc::ptr_eq(c, &new))
-        );
-        assert!(registered.is_empty());
-    }
-
-    #[tokio::test]
-    async fn cleanup_relay_registry_only_removes_matching_connection() {
-        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
-        let ctx_old = Arc::new(ConnectionContext::new());
-        let ctx_new = Arc::new(ConnectionContext::new());
-        let mut reg_old = Vec::new();
-        let mut reg_new = Vec::new();
-
-        let r_shared = json!({ "node_id": "nd_shared", "handle": "s", "registered_at": "t" });
-        let r_old_only = json!({ "node_id": "nd_old_only", "handle": "o", "registered_at": "t" });
-        sync_relay_registry(&registry, &ctx_old, "Register", &r_shared, &mut reg_old).await;
-        sync_relay_registry(&registry, &ctx_old, "Register", &r_old_only, &mut reg_old).await;
-        sync_relay_registry(&registry, &ctx_new, "Register", &r_shared, &mut reg_new).await;
-
-        cleanup_relay_registry(&registry, &ctx_old, &reg_old).await;
-
-        let map = registry.read().await;
-        assert!(!map.contains_key("nd_old_only"));
-        assert!(
-            map.get("nd_shared")
-                .is_some_and(|c| Arc::ptr_eq(c, &ctx_new))
-        );
-        drop(map);
-
-        cleanup_relay_registry(&registry, &ctx_new, &reg_new).await;
-        assert!(registry.read().await.is_empty());
-    }
-
-    #[tokio::test]
-    async fn discover_reports_liveness() {
-        let db = crate::db::connect_mem("chronista", "hub-unison-liveness")
-            .await
-            .unwrap();
-        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations"));
-        crate::db::run_pending_migrations(&db, dir).await.unwrap();
-        let storage = Storage::new(db);
-
-        for (node_id, handle) in [
-            (Some("nd_live"), "live-node"),
-            (Some("nd_stale"), "stale-node"),
-            (None, "legacy-node"),
-        ] {
-            storage
-                .register_node(node_id, handle, handle, &[], None, Visibility::Public)
-                .await
-                .unwrap();
-        }
-
-        let live: HashSet<String> = HashSet::from(["nd_live".to_string()]);
-        let reply = handle_nodes(
-            &storage,
-            None,
-            false,
-            "Discover",
-            json!({}),
-            &live,
-            &BTreeSet::new(),
-        )
-        .await
-        .unwrap();
-        let nodes = reply["nodes"].as_array().unwrap();
-        assert_eq!(nodes.len(), 3);
-        let find = |h: &str| {
-            nodes
-                .iter()
-                .find(|w| w["handle"] == h)
-                .unwrap_or_else(|| panic!("node '{h}' not in Discover reply"))
-        };
-        assert_eq!(find("live-node")["connected"], true);
-        assert_eq!(find("stale-node")["connected"], false);
-        assert_eq!(
-            find("legacy-node")["connected"],
-            false,
-            "node_id 無し (旧 client) は relay 不能 = 常に false"
-        );
-    }
-
-    #[tokio::test]
-    async fn relay_control_frames() {
-        let st = relay_status("established", "nd_b");
-        let v = st.payload_as_value().unwrap();
-        assert_eq!(v["status"], "established");
-        assert_eq!(v["detail"], "nd_b");
-
-        let op = relay_open("nd_a");
-        let v = op.payload_as_value().unwrap();
-        assert_eq!(v["from"], "nd_a");
-    }
-
-    fn user_principal(user_id: &str) -> unison::network::Principal {
-        Arc::new(crate::auth::Principal::User {
-            user_id: user_id.to_string(),
-        })
-    }
-
-    fn app_principal(app_id: &str, scopes: Vec<String>) -> unison::network::Principal {
-        Arc::new(crate::auth::Principal::App {
-            app_id: app_id.to_string(),
-            scopes,
-        })
-    }
-
-    #[test]
-    fn authorize_federation_hub_authority() {
-        let u = user_principal("usr_a");
-        assert!(authorize_federation(Some(&u), "federation.read", true).is_ok());
-
-        let a_ok = app_principal("vp", vec!["federation.read".into()]);
-        assert!(authorize_federation(Some(&a_ok), "federation.read", true).is_ok());
-        let a_ng = app_principal("vp", vec!["events.write".into()]);
-        assert!(authorize_federation(Some(&a_ng), "federation.read", true).is_err());
-
-        assert!(authorize_federation(None, "federation.read", true).is_err());
-        assert!(authorize_federation(None, "federation.read", false).is_ok());
-    }
-
-    #[test]
-    fn principal_usr_id_extraction() {
-        let u = user_principal("usr_a");
-        assert_eq!(principal_usr_id(Some(&u)), Some("usr_a".to_string()));
-        let a = app_principal("vp", vec![]);
-        assert_eq!(principal_usr_id(Some(&a)), None);
-        assert_eq!(principal_usr_id(None), None);
-    }
-
-    #[test]
-    fn parse_visibility_rules() {
-        let pl = json!({ "visibility": "public" });
-        assert_eq!(
-            parse_visibility(&pl, Some("usr_a")).unwrap(),
-            Visibility::Public
-        );
-        let pl = json!({ "visibility": "private" });
-        assert_eq!(parse_visibility(&pl, None).unwrap(), Visibility::Private);
-
-        let pl = json!({});
-        assert_eq!(
-            parse_visibility(&pl, Some("usr_a")).unwrap(),
-            Visibility::Private
-        );
-        assert_eq!(parse_visibility(&pl, None).unwrap(), Visibility::Public);
-
-        let pl = json!({ "visibility": "shared" });
-        assert_eq!(
-            parse_visibility(&pl, Some("usr_a")).unwrap(),
-            Visibility::Shared,
-            "shared is accepted now that audience exists (spec 01)"
-        );
-        let pl = json!({ "visibility": "friends" });
-        assert!(parse_visibility(&pl, Some("usr_a")).is_err());
-    }
-}
-
 #[derive(serde::Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RoomsRequest {
@@ -1752,5 +1524,233 @@ async fn handle_front_door(
         "ListFollowing" => fd::list_following(storage, me).await,
         "OpenDirectContact" => fd::open_direct_contact(storage, hub, me, &handle()?).await,
         other => anyhow::bail!("unknown method '{other}' on channel 'frontdoor'"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use unison::network::context::ConnectionContext;
+
+    #[tokio::test]
+    async fn relay_registry_register_skip_unregister() {
+        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+        let ctx = Arc::new(ConnectionContext::new());
+        let mut registered: Vec<String> = Vec::new();
+
+        let reply = json!({ "node_id": "nd_a", "handle": "a", "registered_at": "t" });
+        sync_relay_registry(&registry, &ctx, "Register", &reply, &mut registered).await;
+        assert!(registry.read().await.contains_key("nd_a"));
+        assert_eq!(registered, vec!["nd_a".to_string()]);
+
+        let reply_no_node = json!({ "node_id": null, "handle": "b" });
+        sync_relay_registry(&registry, &ctx, "Register", &reply_no_node, &mut registered).await;
+        assert_eq!(
+            registry.read().await.len(),
+            1,
+            "node_id 無しは registry に入らない"
+        );
+
+        sync_relay_registry(&registry, &ctx, "Register", &reply, &mut registered).await;
+        assert_eq!(registered.len(), 1, "registered は node_id 重複しない");
+
+        let unreg = json!({ "node_id": "nd_a", "removed": 1 });
+        sync_relay_registry(&registry, &ctx, "Unregister", &unreg, &mut registered).await;
+        assert!(!registry.read().await.contains_key("nd_a"));
+        assert!(registered.is_empty());
+    }
+
+    // Memory: mem_1CiCg1EcR5vtjwQHBEmwH4
+    #[tokio::test]
+    async fn relay_unregister_requires_positive_removed() {
+        for reply in [
+            json!({"node_id": "nd_a"}),
+            json!({"node_id": "nd_a", "removed": 0}),
+        ] {
+            let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+            let ctx = Arc::new(ConnectionContext::new());
+            let mut registered = vec!["nd_a".to_string()];
+            registry
+                .write()
+                .await
+                .insert("nd_a".into(), Arc::clone(&ctx));
+            sync_relay_registry(&registry, &ctx, "Unregister", &reply, &mut registered).await;
+            assert!(registry.read().await.contains_key("nd_a"), "{reply}");
+            assert_eq!(registered, vec!["nd_a"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn relay_unregister_preserves_replacement_connection() {
+        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+        let old = Arc::new(ConnectionContext::new());
+        let new = Arc::new(ConnectionContext::new());
+        let mut registered = vec!["nd_a".to_string()];
+        registry
+            .write()
+            .await
+            .insert("nd_a".into(), Arc::clone(&new));
+        let reply = json!({"node_id": "nd_a", "removed": 1});
+        sync_relay_registry(&registry, &old, "Unregister", &reply, &mut registered).await;
+        assert!(
+            registry
+                .read()
+                .await
+                .get("nd_a")
+                .is_some_and(|c| Arc::ptr_eq(c, &new))
+        );
+        assert!(registered.is_empty());
+    }
+
+    #[tokio::test]
+    async fn cleanup_relay_registry_only_removes_matching_connection() {
+        let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
+        let ctx_old = Arc::new(ConnectionContext::new());
+        let ctx_new = Arc::new(ConnectionContext::new());
+        let mut reg_old = Vec::new();
+        let mut reg_new = Vec::new();
+
+        let r_shared = json!({ "node_id": "nd_shared", "handle": "s", "registered_at": "t" });
+        let r_old_only = json!({ "node_id": "nd_old_only", "handle": "o", "registered_at": "t" });
+        sync_relay_registry(&registry, &ctx_old, "Register", &r_shared, &mut reg_old).await;
+        sync_relay_registry(&registry, &ctx_old, "Register", &r_old_only, &mut reg_old).await;
+        sync_relay_registry(&registry, &ctx_new, "Register", &r_shared, &mut reg_new).await;
+
+        cleanup_relay_registry(&registry, &ctx_old, &reg_old).await;
+
+        let map = registry.read().await;
+        assert!(!map.contains_key("nd_old_only"));
+        assert!(
+            map.get("nd_shared")
+                .is_some_and(|c| Arc::ptr_eq(c, &ctx_new))
+        );
+        drop(map);
+
+        cleanup_relay_registry(&registry, &ctx_new, &reg_new).await;
+        assert!(registry.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn discover_reports_liveness() {
+        let db = crate::db::connect_mem("chronista", "hub-unison-liveness")
+            .await
+            .unwrap();
+        let dir = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations"));
+        crate::db::run_pending_migrations(&db, dir).await.unwrap();
+        let storage = Storage::new(db);
+
+        for (node_id, handle) in [
+            (Some("nd_live"), "live-node"),
+            (Some("nd_stale"), "stale-node"),
+            (None, "legacy-node"),
+        ] {
+            storage
+                .register_node(node_id, handle, handle, &[], None, Visibility::Public)
+                .await
+                .unwrap();
+        }
+
+        let live: HashSet<String> = HashSet::from(["nd_live".to_string()]);
+        let reply = handle_nodes(
+            &storage,
+            None,
+            false,
+            "Discover",
+            json!({}),
+            &live,
+            &BTreeSet::new(),
+        )
+        .await
+        .unwrap();
+        let nodes = reply["nodes"].as_array().unwrap();
+        assert_eq!(nodes.len(), 3);
+        let find = |h: &str| {
+            nodes
+                .iter()
+                .find(|w| w["handle"] == h)
+                .unwrap_or_else(|| panic!("node '{h}' not in Discover reply"))
+        };
+        assert_eq!(find("live-node")["connected"], true);
+        assert_eq!(find("stale-node")["connected"], false);
+        assert_eq!(
+            find("legacy-node")["connected"],
+            false,
+            "node_id 無し (旧 client) は relay 不能 = 常に false"
+        );
+    }
+
+    #[tokio::test]
+    async fn relay_control_frames() {
+        let st = relay_status("established", "nd_b");
+        let v = st.payload_as_value().unwrap();
+        assert_eq!(v["status"], "established");
+        assert_eq!(v["detail"], "nd_b");
+
+        let op = relay_open("nd_a");
+        let v = op.payload_as_value().unwrap();
+        assert_eq!(v["from"], "nd_a");
+    }
+
+    fn user_principal(user_id: &str) -> unison::network::Principal {
+        Arc::new(crate::auth::Principal::User {
+            user_id: user_id.to_string(),
+        })
+    }
+
+    fn app_principal(app_id: &str, scopes: Vec<String>) -> unison::network::Principal {
+        Arc::new(crate::auth::Principal::App {
+            app_id: app_id.to_string(),
+            scopes,
+        })
+    }
+
+    #[test]
+    fn authorize_federation_hub_authority() {
+        let u = user_principal("usr_a");
+        assert!(authorize_federation(Some(&u), "federation.read", true).is_ok());
+
+        let a_ok = app_principal("vp", vec!["federation.read".into()]);
+        assert!(authorize_federation(Some(&a_ok), "federation.read", true).is_ok());
+        let a_ng = app_principal("vp", vec!["events.write".into()]);
+        assert!(authorize_federation(Some(&a_ng), "federation.read", true).is_err());
+
+        assert!(authorize_federation(None, "federation.read", true).is_err());
+        assert!(authorize_federation(None, "federation.read", false).is_ok());
+    }
+
+    #[test]
+    fn principal_usr_id_extraction() {
+        let u = user_principal("usr_a");
+        assert_eq!(principal_usr_id(Some(&u)), Some("usr_a".to_string()));
+        let a = app_principal("vp", vec![]);
+        assert_eq!(principal_usr_id(Some(&a)), None);
+        assert_eq!(principal_usr_id(None), None);
+    }
+
+    #[test]
+    fn parse_visibility_rules() {
+        let pl = json!({ "visibility": "public" });
+        assert_eq!(
+            parse_visibility(&pl, Some("usr_a")).unwrap(),
+            Visibility::Public
+        );
+        let pl = json!({ "visibility": "private" });
+        assert_eq!(parse_visibility(&pl, None).unwrap(), Visibility::Private);
+
+        let pl = json!({});
+        assert_eq!(
+            parse_visibility(&pl, Some("usr_a")).unwrap(),
+            Visibility::Private
+        );
+        assert_eq!(parse_visibility(&pl, None).unwrap(), Visibility::Public);
+
+        let pl = json!({ "visibility": "shared" });
+        assert_eq!(
+            parse_visibility(&pl, Some("usr_a")).unwrap(),
+            Visibility::Shared,
+            "shared is accepted now that audience exists (spec 01)"
+        );
+        let pl = json!({ "visibility": "friends" });
+        assert!(parse_visibility(&pl, Some("usr_a")).is_err());
     }
 }
