@@ -78,8 +78,8 @@ pub fn router(app: AppState, hub: PresenceHub) -> Router<AppState> {
         .route("/v1/rooms/{room}/invites/accept", post(room_accept))
         .route("/v1/rooms/{room}/invites/{user}", delete(room_cancel))
         .route("/v1/rooms/{room}/members/{user}", delete(room_remove))
-        .route("/v1/rooms/{room}/worlds", post(enroll_world))
-        .route("/v1/rooms/{room}/worlds/{node}", delete(remove_world))
+        .route("/v1/rooms/{room}/machines", post(enroll_machine))
+        .route("/v1/rooms/{room}/machines/{node}", delete(remove_machine))
         .with_state(RoomsState { app, hub })
 }
 
@@ -295,20 +295,20 @@ pub mod ops {
         }
     }
 
-    /// 公開 standard Room は誰にでも、それ以外は読める人（membership・検証済み World）にだけ解決する。
+    /// 公開 standard Room は誰にでも、それ以外は読める人（membership・検証済み Machine）にだけ解決する。
     /// 見えない Room は存在を明かさず not found。
     pub async fn resolve_room(
         storage: &Storage,
         caller: &Caller,
         room: &str,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
     ) -> anyhow::Result<Value> {
         let found = storage.get_room(room).await?.ok_or(RoomFault::NotFound)?;
         let public = found.is_public && found.kind == "standard";
         let visible = public
             || (!caller.is_guest()
                 && storage
-                    .room_groups(&caller.usr_id, worlds)
+                    .room_groups(&caller.usr_id, machines)
                     .await?
                     .contains(room));
         if !visible {
@@ -321,18 +321,18 @@ pub mod ops {
         Ok(v)
     }
 
-    /// 直接/Org の active member、またはこの接続で検証済みの在籍 World が読める。
+    /// 直接/Org の active member、またはこの接続で検証済みの在籍 Machine が読める。
     pub async fn room_detail(
         storage: &Storage,
         caller: &Caller,
         room: &str,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
     ) -> anyhow::Result<Value> {
         let found = storage.get_room(room).await?.ok_or(RoomFault::NotFound)?;
         let allowed = caller.rooms.contains(room)
-            || (!worlds.is_empty()
+            || (!machines.is_empty()
                 && storage
-                    .room_groups(&caller.usr_id, worlds)
+                    .room_groups(&caller.usr_id, machines)
                     .await?
                     .contains(room));
         if !allowed {
@@ -343,11 +343,11 @@ pub mod ops {
         let (members, invites) = storage.scope_roster(&scope, true).await?;
         v["members"] = json!(members);
         v["invites"] = json!(invites);
-        v["worlds"] = json!(storage.room_worlds(room).await?);
+        v["machines"] = json!(storage.room_machines(room).await?);
         Ok(v)
     }
 
-    pub async fn change_world(
+    pub async fn change_machine(
         storage: &Storage,
         hub: &PresenceHub,
         caller: &Caller,
@@ -358,9 +358,9 @@ pub mod ops {
         if !node.starts_with("nd_") || !is_presence_id(node) {
             return Err(RoomFault::BadRequest.into());
         }
-        let owner = hub.owner_of(PresenceKind::VpWorld, node);
+        let owner = hub.owner_of(PresenceKind::Machine, node);
         storage
-            .change_room_world(room, caller, node, owner.as_deref(), enroll)
+            .change_room_machine(room, caller, node, owner.as_deref(), enroll)
             .await?;
         hub.bump_memberships();
         Ok(())
@@ -555,39 +555,39 @@ async fn room_detail(
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct World {
+struct Machine {
     node_id: String,
 }
-async fn change_world(
+async fn change_machine(
     st: &RoomsState,
     c: &Caller,
     room: &str,
     node: &str,
     enroll: bool,
 ) -> ApiResult {
-    ops::change_world(&st.app.storage, &st.hub, c, room, node, enroll).await?;
+    ops::change_machine(&st.app.storage, &st.hub, c, room, node, enroll).await?;
     Ok(if enroll {
         (StatusCode::CREATED, Json(json!({"nodeId":node}))).into_response()
     } else {
         StatusCode::NO_CONTENT.into_response()
     })
 }
-async fn enroll_world(
+async fn enroll_machine(
     State(st): State<RoomsState>,
     Path(room): Path<String>,
     headers: HeaderMap,
-    Json(req): Json<World>,
+    Json(req): Json<Machine>,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    change_world(&st, &c, &room, &req.node_id, true).await
+    change_machine(&st, &c, &room, &req.node_id, true).await
 }
-async fn remove_world(
+async fn remove_machine(
     State(st): State<RoomsState>,
     Path((room, node)): Path<(String, String)>,
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    change_world(&st, &c, &room, &node, false).await
+    change_machine(&st, &c, &room, &node, false).await
 }
 
 #[derive(Deserialize)]
@@ -620,7 +620,7 @@ async fn send_message(
             &MessageInput {
                 body: req.body,
                 target: req.target,
-                as_world: None,
+                as_machine: None,
             },
         )
         .await?;
@@ -656,23 +656,23 @@ async fn delete_message(
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let worlds = BTreeSet::new();
+    let machines = BTreeSet::new();
     let current = st
         .app
         .storage
-        .room_message(&room, &c, &worlds, &msg)
+        .room_message(&room, &c, &machines, &msg)
         .await?;
-    let owner = st.hub.owner_of(PresenceKind::VpWorld, &current.sender_id);
+    let owner = st.hub.owner_of(PresenceKind::Machine, &current.sender_id);
     let message = st
         .app
         .storage
         .delete_room_message(
             &room,
             &c,
-            &worlds,
+            &machines,
             MessageDeletion {
                 msg_id: &msg,
-                as_world: None,
+                as_machine: None,
                 active_owner: owner.as_deref(),
             },
         )

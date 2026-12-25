@@ -4,8 +4,8 @@ use std::collections::HashMap;
 
 use chronista_hub_lobby_core::{
     ActiveRoom, Audience, ConnectionStatus, DesiredPresence, FieldEntry, HumanEntry, Invite,
-    Liveness, LobbyEvent, LobbySnapshot, MeProfile, Organization, OrganizationDetail,
-    ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind, Visibility, WorldEntry,
+    Liveness, LobbyEvent, LobbySnapshot, MachineEntry, MeProfile, Organization, OrganizationDetail,
+    ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind, Visibility,
 };
 use chronista_hub_sdk::Member;
 
@@ -141,7 +141,7 @@ impl From<AppleVisibility> for Visibility {
 #[derive(Debug, Clone, Default, PartialEq, Eq, uniffi::Record)]
 pub struct AppleAudience {
     pub users: Vec<String>,
-    pub worlds: Vec<String>,
+    pub machines: Vec<String>,
     pub groups: Vec<String>,
 }
 
@@ -149,7 +149,7 @@ impl From<Audience> for AppleAudience {
     fn from(v: Audience) -> Self {
         Self {
             users: v.users,
-            worlds: v.worlds,
+            machines: v.machines,
             groups: v.groups,
         }
     }
@@ -219,7 +219,7 @@ impl From<HumanEntry> for AppleHumanEntry {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct AppleWorldEntry {
+pub struct AppleMachineEntry {
     pub id: String,
     pub owner: String,
     pub visibility: AppleVisibility,
@@ -230,12 +230,12 @@ pub struct AppleWorldEntry {
     pub name: Option<String>,
     pub active_lanes: Option<u32>,
     pub lanes: Vec<String>,
-    pub has_world_agent: Option<bool>,
+    pub has_machine_agent: Option<bool>,
     pub endpoints: Vec<String>,
 }
 
-impl From<WorldEntry> for AppleWorldEntry {
-    fn from(v: WorldEntry) -> Self {
+impl From<MachineEntry> for AppleMachineEntry {
+    fn from(v: MachineEntry) -> Self {
         Self {
             id: v.id,
             owner: v.owner,
@@ -247,7 +247,7 @@ impl From<WorldEntry> for AppleWorldEntry {
             name: v.summary.name,
             active_lanes: v.summary.active_lanes,
             lanes: v.summary.lanes,
-            has_world_agent: v.summary.has_world_agent,
+            has_machine_agent: v.summary.has_machine_agent,
             endpoints: v.summary.endpoints,
         }
     }
@@ -403,7 +403,7 @@ impl From<Room> for AppleRoom {
 pub struct AppleRoomDetail {
     pub room: AppleRoom,
     pub members: Vec<AppleMember>,
-    pub worlds: Vec<String>,
+    pub machines: Vec<String>,
     pub invites: Vec<AppleInvite>,
 }
 
@@ -412,7 +412,7 @@ impl From<RoomDetail> for AppleRoomDetail {
         Self {
             room: v.room.into(),
             members: v.members.into_iter().map(Into::into).collect(),
-            worlds: v.worlds,
+            machines: v.machines,
             invites: v.invites.into_iter().map(Into::into).collect(),
         }
     }
@@ -421,14 +421,14 @@ impl From<RoomDetail> for AppleRoomDetail {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum AppleSenderKind {
     Human,
-    VpWorld,
+    Machine,
 }
 
 impl From<SenderKind> for AppleSenderKind {
     fn from(v: SenderKind) -> Self {
         match v {
             SenderKind::Human => Self::Human,
-            SenderKind::VpWorld => Self::VpWorld,
+            SenderKind::Machine => Self::Machine,
         }
     }
 }
@@ -445,7 +445,7 @@ pub struct AppleRoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
-    /// 表示用 `@handle`（World の発言・handle 未取得・旧サーバーは `None`）。`sender_id` が正本。
+    /// 表示用 `@handle`（Machine の発言・handle 未取得・旧サーバーは `None`）。`sender_id` が正本。
     pub sender_handle: Option<String>,
 }
 
@@ -503,7 +503,7 @@ pub struct AppleSnapshot {
     pub rooms: Vec<AppleRoom>,
     pub room_invites: Vec<AppleInvite>,
     pub humans: Vec<AppleHumanEntry>,
-    pub worlds: Vec<AppleWorldEntry>,
+    pub machines: Vec<AppleMachineEntry>,
     pub fields: Vec<AppleFieldEntry>,
     pub my_presence: Option<AppleDesiredPresence>,
     pub active_room: Option<AppleActiveRoom>,
@@ -525,7 +525,7 @@ impl From<LobbySnapshot> for AppleSnapshot {
             rooms: v.rooms.into_iter().map(Into::into).collect(),
             room_invites: v.room_invites.into_iter().map(Into::into).collect(),
             humans: v.humans.into_iter().map(Into::into).collect(),
-            worlds: v.worlds.into_iter().map(Into::into).collect(),
+            machines: v.machines.into_iter().map(Into::into).collect(),
             fields: v.fields.into_iter().map(Into::into).collect(),
             my_presence: v.my_presence.map(Into::into),
             active_room: v.active_room.map(Into::into),

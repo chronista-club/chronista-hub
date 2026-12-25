@@ -4,6 +4,7 @@ import {
   createSignal,
   For,
   onCleanup,
+  onSettled,
   Show,
 } from "solid-js";
 import type {
@@ -18,7 +19,7 @@ import type {
   Room,
   RoomMessage,
   Visibility,
-  WorldEntry,
+  MachineEntry,
 } from "../bridge";
 import {
   atHandle,
@@ -32,9 +33,12 @@ import {
 } from "../bridge";
 import {
   applyDocumentTheme,
-  LOBBY_THEMES,
   normalizeTheme,
+  observeSystemLightMode,
+  resolveEffectiveTheme,
+  systemPrefersLight,
 } from "../theme";
+import { ThemeMenu } from "./ThemeMenu";
 
 export interface LobbySurfaceProps {
   bridge: LobbyBridge;
@@ -96,12 +100,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
 
   // Active room conversation & drawer drafts
   const [messageDraft, setMessageDraft] = createSignal("");
-  const [targetAgentWorld, setTargetAgentWorld] = createSignal(false);
+  const [targetAgentMachine, setTargetAgentMachine] = createSignal(false);
   const [customTargetDraft, setCustomTargetDraft] = createSignal("");
   const [showCustomTarget, setShowCustomTarget] = createSignal(false);
   const [showRoomDrawer, setShowRoomDrawer] = createSignal(false);
   const [roomInviteDraft, setRoomInviteDraft] = createSignal("");
-  const [worldNodeDraft, setWorldNodeDraft] = createSignal("");
+  const [machineNodeDraft, setMachineNodeDraft] = createSignal("");
 
   // Subscribe to bridge pushes
   const unsub = props.bridge.subscribe((push) => {
@@ -138,12 +142,20 @@ export function LobbySurface(props: LobbySurfaceProps) {
   });
   onCleanup(unsub);
 
+  /** Persisted `{family}-{mode}` (mode may be `system`). */
   const theme = createMemo(() => normalizeTheme(hostState().theme));
+  /** OS appearance, tracked live so `system` follows light/dark switches. */
+  const [prefersLight, setPrefersLight] = createSignal(systemPrefersLight());
+  onSettled(() => observeSystemLightMode(setPrefersLight));
+  /** Concrete Creo UI theme (`{family}-{light|dark}`) for `data-theme`. */
+  const resolvedTheme = createMemo(() =>
+    resolveEffectiveTheme(theme(), prefersLight()),
+  );
   createEffect(
-    () => ({ t: theme(), embedded: Boolean(props.embedded) }),
-    ({ t, embedded }) => {
+    () => ({ t: theme(), light: prefersLight(), embedded: Boolean(props.embedded) }),
+    ({ t, light, embedded }) => {
       if (!embedded) {
-        applyDocumentTheme(t);
+        applyDocumentTheme(t, light);
       }
     },
   );
@@ -188,12 +200,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setRoomNameDraft("");
         setRoomOrgDraft("");
         setMessageDraft("");
-        setTargetAgentWorld(false);
+        setTargetAgentMachine(false);
         setCustomTargetDraft("");
         setShowCustomTarget(false);
         setShowRoomDrawer(false);
         setRoomInviteDraft("");
-        setWorldNodeDraft("");
+        setMachineNodeDraft("");
         lastMarkedRoom = "";
         lastMarkedSeq = 0;
       }
@@ -306,11 +318,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
     return Math.max(0, prog.lastSeq - prog.readSeq);
   };
 
-  const ownedWorlds = createMemo(() => {
+  const ownedMachines = createMemo(() => {
     const myId = me()?.usrId;
     if (!myId) return [];
     const orgIds = new Set(snapshot().orgs.map((o) => o.usrId));
-    return snapshot().worlds.filter(
+    return snapshot().machines.filter(
       (w) => w.owner === myId || orgIds.has(w.owner),
     );
   });
@@ -340,8 +352,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
     if (!myId) return false;
     if (isRoomManager()) return true;
     if (msg.senderKind === "human" && msg.senderId === myId) return true;
-    if (msg.senderKind === "vp-world") {
-      return ownedWorlds().some((w) => w.id === msg.senderId);
+    if (msg.senderKind === "machine") {
+      return ownedMachines().some((w) => w.id === msg.senderId);
     }
     return false;
   };
@@ -543,7 +555,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
   };
 
   const activeTarget = createMemo<string | null>(() => {
-    if (targetAgentWorld()) return "agent@world";
+    if (targetAgentMachine()) return "agent@machine";
     const custom = customTargetDraft().trim();
     return showCustomTarget() && custom.length > 0 ? custom : null;
   });
@@ -567,7 +579,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
   return (
     <div
       class={`lobby-surface${props.class ? ` ${props.class}` : ""}`}
-      data-theme={theme()}
+      data-theme={resolvedTheme()}
       data-testid="lobby-surface"
     >
       <header class="lobby-topbar">
@@ -591,27 +603,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
         </div>
 
         <div class="lobby-topbar-actions">
-          <label class="lobby-muted" for="lobby-theme-select">
-            テーマ
-          </label>
-          <select
-            id="lobby-theme-select"
-            class="lobby-select lobby-select-compact"
-            aria-label="テーマ切替"
-            data-testid="theme-select"
-            value={theme()}
-            onChange={(ev) => {
-              void props.bridge.send({
-                cmd: "setTheme",
-                theme: ev.currentTarget.value,
-              });
-            }}
-          >
-            <For each={LOBBY_THEMES}>
-              {(item) => <option value={item.id}>{item.label}</option>}
-            </For>
-          </select>
-
           <Show when={hostState().auth.status === "loggedIn"}>
             <button
               type="button"
@@ -1003,42 +994,42 @@ export function LobbySurface(props: LobbySurfaceProps) {
               </div>
             </section>
 
-            <section class="lobby-section" data-testid="roster-worlds">
+            <section class="lobby-section" data-testid="roster-machines">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
-                  Worlds ({snapshot().worlds.length})
+                  Machines ({snapshot().machines.length})
                 </h2>
               </div>
               <div class="lobby-roster-list">
                 <For
-                  each={snapshot().worlds}
+                  each={snapshot().machines}
                   fallback={
-                    <span class="lobby-muted">稼働中の World はありません</span>
+                    <span class="lobby-muted">稼働中の Machine はありません</span>
                   }
                 >
-                  {(world: WorldEntry) => {
+                  {(machine: MachineEntry) => {
                     const laneCount = () =>
-                      world.summary.activeLanes ?? world.summary.lanes.length;
+                      machine.summary.activeLanes ?? machine.summary.lanes.length;
                     return (
                       <div
                         class="lobby-roster-row"
-                        data-testid={`world-${world.id}`}
+                        data-testid={`machine-${machine.id}`}
                       >
                         <div class="lobby-roster-main">
                           <span
                             class="presence-dot"
-                            data-liveness={world.liveness}
+                            data-liveness={machine.liveness}
                             title={
-                              world.liveness === "connected"
+                              machine.liveness === "connected"
                                 ? "接続中"
                                 : "猶予中"
                             }
                           />
                           <div class="lobby-roster-text">
                             <span class="lobby-roster-primary">
-                              {world.summary.name ?? world.id}
+                              {machine.summary.name ?? machine.id}
                             </span>
-                            <span class="lobby-roster-sub">{world.id}</span>
+                            <span class="lobby-roster-sub">{machine.id}</span>
                           </div>
                         </div>
                         <div class="lobby-inline-row">
@@ -1047,9 +1038,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               {laneCount()} lanes
                             </span>
                           </Show>
-                          <Show when={world.summary.hasWorldAgent}>
+                          <Show when={machine.summary.hasMachineAgent}>
                             <span class="lobby-badge lobby-badge-agent">
-                              agent@world
+                              Machine Agent
                             </span>
                           </Show>
                         </div>
@@ -1598,8 +1589,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               <div class="lobby-msg-meta">
                                 <div class="lobby-msg-meta-left">
                                   <span>#{msg.seq}</span>
-                                  <Show when={msg.senderKind === "vp-world"}>
-                                    <span class="lobby-badge">World</span>
+                                  <Show when={msg.senderKind === "machine"}>
+                                    <span class="lobby-badge">Machine</span>
                                   </Show>
                                   <span data-testid={`msg-sender-${msg.seq}`}>
                                     {senderLabel(
@@ -1671,15 +1662,15 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           <button
                             type="button"
                             class="lobby-chip"
-                            data-active={targetAgentWorld() ? "true" : "false"}
-                            data-testid="target-agent-world"
+                            data-active={targetAgentMachine() ? "true" : "false"}
+                            data-testid="target-agent-machine"
                             onClick={() => {
-                              const next = !targetAgentWorld();
-                              setTargetAgentWorld(next);
+                              const next = !targetAgentMachine();
+                              setTargetAgentMachine(next);
                               if (next) setShowCustomTarget(false);
                             }}
                           >
-                            → agent@world
+                            → Machine Agent
                           </button>
                           <button
                             type="button"
@@ -1689,7 +1680,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             onClick={() => {
                               const next = !showCustomTarget();
                               setShowCustomTarget(next);
-                              if (next) setTargetAgentWorld(false);
+                              if (next) setTargetAgentMachine(false);
                             }}
                           >
                             宛先指定…
@@ -1810,29 +1801,29 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         </div>
 
                         <div class="lobby-section">
-                          <h3 class="lobby-section-title">参加中の VP Worlds</h3>
+                          <h3 class="lobby-section-title">参加中の Machines</h3>
                           <div class="lobby-roster-list">
                             <For
-                              each={hostState().activeRoomDetail?.worlds ?? []}
+                              each={hostState().activeRoomDetail?.machines ?? []}
                               fallback={
                                 <span class="lobby-muted">
-                                  登録された World はありません
+                                  登録された Machine はありません
                                 </span>
                               }
                             >
                               {(nodeId) => (
                                 <div
                                   class="lobby-roster-row"
-                                  data-testid={`enrolled-world-${nodeId}`}
+                                  data-testid={`enrolled-machine-${nodeId}`}
                                 >
                                   <span>{nodeId}</span>
                                   <button
                                     type="button"
                                     class="lobby-btn lobby-btn-quiet"
-                                    data-testid={`remove-world-${nodeId}`}
+                                    data-testid={`remove-machine-${nodeId}`}
                                     onClick={() =>
                                       void props.bridge.send({
-                                        cmd: "removeWorld",
+                                        cmd: "removeMachine",
                                         roomId: activeRoomId,
                                         nodeId,
                                       })
@@ -1845,9 +1836,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             </For>
                           </div>
 
-                          <Show when={ownedWorlds().length > 0}>
+                          <Show when={ownedMachines().length > 0}>
                             <div class="lobby-chip-wrap">
-                              <For each={ownedWorlds()}>
+                              <For each={ownedMachines()}>
                                 {(w) => (
                                   <button
                                     type="button"
@@ -1855,7 +1846,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                     data-testid={`quick-enroll-${w.id}`}
                                     onClick={() =>
                                       void props.bridge.send({
-                                        cmd: "addWorld",
+                                        cmd: "addMachine",
                                         roomId: activeRoomId,
                                         nodeId: w.id,
                                       })
@@ -1870,19 +1861,19 @@ export function LobbySurface(props: LobbySurfaceProps) {
 
                           <form
                             class="lobby-inline-row"
-                            data-testid="enroll-world-form"
+                            data-testid="enroll-machine-form"
                             onSubmit={(ev) => {
                               ev.preventDefault();
-                              const nd = worldNodeDraft().trim();
+                              const nd = machineNodeDraft().trim();
                               if (!nd) return;
                               void props.bridge
                                 .send({
-                                  cmd: "addWorld",
+                                  cmd: "addMachine",
                                   roomId: activeRoomId,
                                   nodeId: nd,
                                 })
                                 .then((r) => {
-                                  if (r.ok) setWorldNodeDraft("");
+                                  if (r.ok) setMachineNodeDraft("");
                                 });
                             }}
                           >
@@ -1890,17 +1881,17 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               type="text"
                               class="lobby-input"
                               placeholder="nd_..."
-                              aria-label="参加させる World node_id"
-                              data-testid="enroll-world-input"
-                              value={worldNodeDraft()}
+                              aria-label="参加させる Machine node_id"
+                              data-testid="enroll-machine-input"
+                              value={machineNodeDraft()}
                               onInput={(ev) =>
-                                setWorldNodeDraft(ev.currentTarget.value)
+                                setMachineNodeDraft(ev.currentTarget.value)
                               }
                             />
                             <button
                               type="submit"
                               class="lobby-btn"
-                              data-testid="enroll-world-submit"
+                              data-testid="enroll-machine-submit"
                             >
                               追加
                             </button>
@@ -1944,6 +1935,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
           </main>
         </div>
       </Show>
+
+      <footer class="lobby-down-edge" data-region="downEdge" data-testid="down-edge">
+        <ThemeMenu
+          theme={theme()}
+          onSelect={(next) => void props.bridge.send({ cmd: "setTheme", theme: next })}
+        />
+      </footer>
     </div>
   );
 }

@@ -457,7 +457,7 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         .await?;
     let room_id = st.snapshot.rooms[0].room_id.clone();
 
-    // 8. SelectRoom -> SendMessage(target="agent@world") -> MarkRead -> on_foreground()
+    // 8. SelectRoom -> SendMessage(target="agent@machine") -> MarkRead -> on_foreground()
     controller.select_room(Some(room_id.clone())).await?;
     drain
         .wait_state("room subscribed & detail fetched", |s| {
@@ -475,7 +475,7 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         .send_message(
             room_id.clone(),
             "空間コンピューティングから送信".into(),
-            Some("agent@world".into()),
+            Some("agent@machine".into()),
         )
         .await?;
     let st = drain
@@ -491,7 +491,7 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         delivered.body.as_deref(),
         Some("空間コンピューティングから送信")
     );
-    assert_eq!(delivered.target.as_deref(), Some("agent@world"));
+    assert_eq!(delivered.target.as_deref(), Some("agent@machine"));
     let seq = delivered.seq;
 
     controller.mark_read(room_id.clone(), seq).await?;

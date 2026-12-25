@@ -144,12 +144,12 @@ public final class HubStore: ObservableObject {
 
     // Active room conversation & detail inspector drafts
     @Published public var messageDraft: String = ""
-    @Published public var targetAgentWorld: Bool = false
+    @Published public var targetAgentMachine: Bool = false
     @Published public var customTargetDraft: String = ""
     @Published public var showCustomTarget: Bool = false
     @Published public var showRoomDetail: Bool = false
     @Published public var roomInviteDraft: String = ""
-    @Published public var worldNodeDraft: String = ""
+    @Published public var machineNodeDraft: String = ""
 
     private let controller: AppleHubController
     private let configuredCustomRedirectURL: URL?
@@ -282,12 +282,9 @@ public final class HubStore: ObservableObject {
 
     // MARK: - Computed Properties
 
-    public var currentThemeOption: HubThemeOption {
-        HubThemeCatalog.option(for: hostState.theme)
-    }
-
-    public var currentCreoTheme: CreoTheme {
-        currentThemeOption.creoTheme
+    /// 保存値 `{family}-{mode}` を 2 軸に分解したもの (mode = system / light / dark)。
+    public var currentThemeSelection: HubThemeSelection {
+        HubThemeCatalog.selection(for: hostState.theme)
     }
 
     public var snapshot: AppleSnapshot {
@@ -331,10 +328,10 @@ public final class HubStore: ObservableObject {
         Dictionary(uniqueKeysWithValues: snapshot.orgs.map { ($0.usrId, $0) })
     }
 
-    public var ownedWorlds: [AppleWorldEntry] {
+    public var ownedMachines: [AppleMachineEntry] {
         guard let myId = me?.usrId else { return [] }
         let orgIds = Set(snapshot.orgs.map(\.usrId))
-        return snapshot.worlds.filter { $0.owner == myId || orgIds.contains($0.owner) }
+        return snapshot.machines.filter { $0.owner == myId || orgIds.contains($0.owner) }
     }
 
     public var isRoomManager: Bool {
@@ -355,8 +352,8 @@ public final class HubStore: ObservableObject {
     }
 
     public var activeTarget: String? {
-        if targetAgentWorld {
-            return "agent@world"
+        if targetAgentMachine {
+            return "agent@machine"
         }
         let custom = customTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         return (showCustomTarget && !custom.isEmpty) ? custom : nil
@@ -375,8 +372,8 @@ public final class HubStore: ObservableObject {
         guard let myId = me?.usrId else { return false }
         if isRoomManager { return true }
         if msg.senderKind == .human && msg.senderId == myId { return true }
-        if msg.senderKind == .vpWorld {
-            return ownedWorlds.contains { $0.id == msg.senderId }
+        if msg.senderKind == .machine {
+            return ownedMachines.contains { $0.id == msg.senderId }
         }
         return false
     }
@@ -514,12 +511,12 @@ public final class HubStore: ObservableObject {
         roomNameDraft = ""
         roomOrgDraft = ""
         messageDraft = ""
-        targetAgentWorld = false
+        targetAgentMachine = false
         customTargetDraft = ""
         showCustomTarget = false
         showRoomDetail = false
         roomInviteDraft = ""
-        worldNodeDraft = ""
+        machineNodeDraft = ""
         lastMarkedRoom = ""
         lastMarkedSeq = 0
     }
@@ -558,6 +555,16 @@ public final class HubStore: ObservableObject {
         dismissWebAuthSession()
         await pendingCancelTask?.value
         await controller.shutdown()
+    }
+
+    /// スタイルだけを変える (外観モードは保つ)。
+    public func setThemeFamily(_ family: HubThemeFamily) {
+        setTheme(currentThemeSelection.with(family: family).id)
+    }
+
+    /// 外観モードだけを変える (スタイルは保つ)。
+    public func setThemeMode(_ mode: HubThemeMode) {
+        setTheme(currentThemeSelection.with(mode: mode).id)
     }
 
     public func setTheme(_ themeId: String) {
@@ -841,7 +848,7 @@ public final class HubStore: ObservableObject {
                         visibility: .shared,
                         audienceGroups: targetGroups,
                         audienceUsers: [],
-                        audienceWorlds: []
+                        audienceMachines: []
                     )
                     statusEdited = false
                 } catch {
@@ -862,7 +869,7 @@ public final class HubStore: ObservableObject {
                     visibility: vis,
                     audienceGroups: [],
                     audienceUsers: [],
-                    audienceWorlds: []
+                    audienceMachines: []
                 )
                 statusEdited = false
             } catch {
@@ -890,7 +897,7 @@ public final class HubStore: ObservableObject {
                         visibility: .shared,
                         audienceGroups: next,
                         audienceUsers: [],
-                        audienceWorlds: []
+                        audienceMachines: []
                     )
                     statusEdited = false
                 } catch {
@@ -925,7 +932,7 @@ public final class HubStore: ObservableObject {
                     visibility: targetVis,
                     audienceGroups: targetVis == .shared ? validShared : [],
                     audienceUsers: [],
-                    audienceWorlds: []
+                    audienceMachines: []
                 )
                 statusEdited = false
             } catch {
@@ -1130,15 +1137,15 @@ public final class HubStore: ObservableObject {
         }
     }
 
-    public func addWorldToActiveRoom(_ nodeId: String) {
+    public func addMachineToActiveRoom(_ nodeId: String) {
         guard let roomId = activeRoom?.roomId else { return }
         let trimmed = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         Task {
             do {
-                try await controller.addWorld(roomId: roomId, nodeId: trimmed)
-                if trimmed == worldNodeDraft.trimmingCharacters(in: .whitespacesAndNewlines) {
-                    worldNodeDraft = ""
+                try await controller.addMachine(roomId: roomId, nodeId: trimmed)
+                if trimmed == machineNodeDraft.trimmingCharacters(in: .whitespacesAndNewlines) {
+                    machineNodeDraft = ""
                 }
             } catch {
                 reportError(error)
@@ -1146,11 +1153,11 @@ public final class HubStore: ObservableObject {
         }
     }
 
-    public func removeWorldFromActiveRoom(_ nodeId: String) {
+    public func removeMachineFromActiveRoom(_ nodeId: String) {
         guard let roomId = activeRoom?.roomId else { return }
         Task {
             do {
-                try await controller.removeWorld(roomId: roomId, nodeId: nodeId)
+                try await controller.removeMachine(roomId: roomId, nodeId: nodeId)
             } catch {
                 reportError(error)
             }

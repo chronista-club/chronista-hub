@@ -1,6 +1,7 @@
 /**
  * Bundles `src/main.tsx` with esbuild + SolidJS 2 (`format: "iife"`, `target: ["es2022"]`)
- * and inlines `@chronista-club/creo-ui` tokens.css + components.css + `src/index.css` + JS
+ * and inlines `@chronista-club/creo-ui` tokens.css + components.css + `src/index.css` +
+ * `src/theme-menu.css` + JS
  * into a single self-contained `dist/index.html` with zero external network asset URLs.
  */
 import { build, context } from "esbuild";
@@ -25,6 +26,7 @@ function emitHtml(jsCode) {
     "utf8",
   );
   const appCss = readFileSync(resolve(ROOT, "src/index.css"), "utf8");
+  const themeMenuCss = readFileSync(resolve(ROOT, "src/theme-menu.css"), "utf8");
   const safeJs = jsCode.replace(/<\/script/gi, "<\\/script");
   const safeStyle = (css) => css.replace(/<\/style/gi, "<\\/style");
 
@@ -37,6 +39,7 @@ function emitHtml(jsCode) {
   <style>${safeStyle(tokensCss)}</style>
   <style>${safeStyle(componentsCss)}</style>
   <style>${safeStyle(appCss)}</style>
+  <style>${safeStyle(themeMenuCss)}</style>
 </head>
 <body>
   <div id="root"></div>

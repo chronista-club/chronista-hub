@@ -1,4 +1,4 @@
-// mem_1ChrGL9eBVKgCicPsq64Lx — HTTP を一度も使わず、Unison 接続だけで初回 handle → Org → Room → World → Presence → Mailbox を完結させる。
+// mem_1ChrGL9eBVKgCicPsq64Lx — HTTP を一度も使わず、Unison 接続だけで初回 handle → Org → Room → Machine → Presence → Mailbox を完結させる。
 
 use std::path::Path;
 use std::sync::Arc;
@@ -42,7 +42,7 @@ async fn connect(addr: &str, sub: &str) -> Result<ProtocolClient> {
 }
 
 #[tokio::test]
-async fn unison_only_onboarding_org_room_world_presence_and_mailbox() -> Result<()> {
+async fn unison_only_onboarding_org_room_machine_presence_and_mailbox() -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = connect_mem("chronista", "unison-only-sdk").await?;
     run_pending_migrations(
@@ -106,23 +106,25 @@ async fn unison_only_onboarding_org_room_world_presence_and_mailbox() -> Result<
     assert_eq!(detail.members.len(), 2);
     assert!(detail.invites.is_empty());
 
-    // 3. Room plus a World enrolled by its verified owner.
+    // 3. Room plus a Machine enrolled by its verified owner.
     let room = alice_rooms
         .create_room("Unison room", Some("unison-team"))
         .await?;
     assert_eq!(bob_rooms.list_rooms().await?.rooms, vec![room.clone()]);
-    let world = connect(&addr, "bob-sub").await?;
-    let nodes: UnisonChannel = world.open_channel("nodes").await?;
+    let machine = connect(&addr, "bob-sub").await?;
+    let nodes: UnisonChannel = machine.open_channel("nodes").await?;
     let registered: Value = nodes
         .request(
             "Register",
-            &json!({"node_id":"nd_unison_bob","handle":"unison-bob-world"}),
+            &json!({"node_id":"nd_unison_bob","handle":"unison-bob-machine"}),
         )
         .await?;
     assert!(registered.get("error").is_none(), "{registered}");
-    bob_rooms.add_world(&room.room_id, "nd_unison_bob").await?;
+    bob_rooms
+        .add_machine(&room.room_id, "nd_unison_bob")
+        .await?;
     let room_detail = alice_rooms.room(&room.room_id).await?;
-    assert_eq!(room_detail.worlds, vec!["nd_unison_bob"]);
+    assert_eq!(room_detail.machines, vec!["nd_unison_bob"]);
     assert_eq!(room_detail.members.len(), 1);
 
     // 4. Presence shared with the room group.
@@ -184,11 +186,11 @@ async fn unison_only_onboarding_org_room_world_presence_and_mailbox() -> Result<
     assert!(bob_rooms.room(&room.room_id).await.is_err());
     assert!(bob_rooms.list_rooms().await?.rooms.is_empty());
 
-    // Remaining admin calls: World removal, invite cancel and an invited independent room.
+    // Remaining admin calls: Machine removal, invite cancel and an invited independent room.
     alice_rooms
-        .remove_world(&room.room_id, "nd_unison_bob")
+        .remove_machine(&room.room_id, "nd_unison_bob")
         .await?;
-    assert!(alice_rooms.room(&room.room_id).await?.worlds.is_empty());
+    assert!(alice_rooms.room(&room.room_id).await?.machines.is_empty());
     let solo = alice_rooms.create_room("Solo", None).await?;
     alice_rooms
         .invite_room_member(&solo.room_id, "@bob")

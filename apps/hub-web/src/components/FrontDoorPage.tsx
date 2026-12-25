@@ -32,13 +32,13 @@ function initials(name: string): string {
 function presenceLine(c: PresenceCard): { title: string; detail: string } {
 	const s = c.summary as Record<string, unknown>;
 	switch (c.kind) {
-		case "vp-world":
+		case "machine":
 			return {
-				title: String(s.name ?? "VP World"),
+				title: String(s.name ?? "Machine"),
 				detail:
 					s.activeLanes != null
 						? `${s.activeLanes} lane が動いています`
-						: "VP World",
+						: "Machine",
 			};
 		case "club-field":
 			return {
@@ -55,7 +55,7 @@ function presenceLine(c: PresenceCard): { title: string; detail: string } {
 }
 
 const KIND_LABEL: Record<string, string> = {
-	"vp-world": "VP World",
+	"machine": "Machine",
 	"club-field": "Club Field",
 	human: "ユーザー",
 };

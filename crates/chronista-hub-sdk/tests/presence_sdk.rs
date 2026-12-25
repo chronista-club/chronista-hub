@@ -7,9 +7,9 @@ use std::time::Duration;
 use anyhow::Result;
 use base64::Engine;
 use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, HttpPresenceClient, HumanSummary, Liveness, PresenceDelta,
-    PresenceKind, PresenceStreamEvent, PresenceSummary, PresenceUpsertRequest,
-    UnisonPresenceSession, UnisonPresenceSubscription, Visibility, VpWorldSummary,
+    Audience, ClubFieldSummary, HttpPresenceClient, HumanSummary, Liveness, MachineSummary,
+    PresenceDelta, PresenceKind, PresenceStreamEvent, PresenceSummary, PresenceUpsertRequest,
+    UnisonPresenceSession, UnisonPresenceSubscription, Visibility,
 };
 use chronista_hub_server::app::{AppState, build_router_with_presence};
 use chronista_hub_server::auth::StubVerifier;
@@ -226,7 +226,7 @@ async fn http_client_upserts_lists_streams_sse_and_leaves() -> Result<()> {
 }
 
 #[tokio::test]
-async fn unison_sdk_shares_verified_world_and_cross_notifies_http() -> Result<()> {
+async fn unison_sdk_shares_verified_machine_and_cross_notifies_http() -> Result<()> {
     let hub = LiveHub::spawn(PresenceConfig {
         grace: Duration::from_millis(350),
         lease: Duration::from_secs(60),
@@ -242,7 +242,7 @@ async fn unison_sdk_shares_verified_world_and_cross_notifies_http() -> Result<()
     let _: Value = bob_nodes
         .request(
             "Register",
-            &json!({ "node_id": "nd_bob", "handle": "bob-world" }),
+            &json!({ "node_id": "nd_bob", "handle": "bob-machine" }),
         )
         .await?;
 
@@ -250,31 +250,31 @@ async fn unison_sdk_shares_verified_world_and_cross_notifies_http() -> Result<()
     let (initial, mut bob_sub) = UnisonPresenceSubscription::subscribe(&bob_quic, None).await?;
     assert!(initial.iter().any(|c| c.id == "nd_bob"));
 
-    // Alice connects via Unison SDK and publishes a VpWorld shared ONLY with world "nd_bob".
+    // Alice connects via Unison SDK and publishes a Machine shared ONLY with machine "nd_bob".
     let alice_quic = ProtocolClient::insecure_localhost()?;
     alice_quic
         .connect_with_credential(&hub.unison_addr, user_jwt("sub|alice").as_bytes())
         .await?;
     let alice_session = UnisonPresenceSession::open(&alice_quic).await?;
-    let world_card = alice_session
+    let machine_card = alice_session
         .upsert(
-            &PresenceUpsertRequest::vp_world(
+            &PresenceUpsertRequest::machine(
                 "nd_alice_studio",
-                VpWorldSummary {
+                MachineSummary {
                     name: Some("mako-studio".into()),
                     active_lanes: Some(2),
                     lanes: vec!["chronista-hub".into(), "floor-burst".into()],
-                    has_world_agent: Some(true),
+                    has_machine_agent: Some(true),
                     endpoints: vec![],
                 },
             )
             .shared_with(Audience {
-                worlds: vec!["nd_bob".into()],
+                machines: vec!["nd_bob".into()],
                 ..Default::default()
             }),
         )
         .await?;
-    assert_eq!(world_card.visibility, Visibility::Shared);
+    assert_eq!(machine_card.visibility, Visibility::Shared);
 
     // Bob's Unison subscription receives nd_alice_studio because nd_bob is verified on Bob's connection!
     let ev = timeout(WAIT, bob_sub.next_event())
@@ -284,11 +284,11 @@ async fn unison_sdk_shares_verified_world_and_cross_notifies_http() -> Result<()
         matches!(ev, PresenceDelta::Upserted(ref c) if c.id == "nd_alice_studio" && c.liveness == Liveness::Connected)
     );
 
-    // Meanwhile, Bob over HTTP (where no world is verified on the connection) CANNOT see nd_alice_studio!
+    // Meanwhile, Bob over HTTP (where no machine is verified on the connection) CANNOT see nd_alice_studio!
     let bob_http = HttpPresenceClient::new(&hub.http_url, Some(user_jwt("sub|bob")))?;
     assert!(
         bob_http
-            .list(Some(PresenceKind::VpWorld))
+            .list(Some(PresenceKind::Machine))
             .await?
             .iter()
             .all(|c| c.id != "nd_alice_studio")

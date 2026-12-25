@@ -15,9 +15,9 @@ use crate::auth::Verifier;
 use crate::config::UnisonCert;
 use crate::model::Visibility;
 use crate::presence::{
-    Audience, Caller, MAX_ITEMS, MAX_TEXT, PresenceError, PresenceHub, PresenceKind,
-    PresenceRequest, PresenceSubscription, PresenceSummary, PresenceUpsert, Session, SessionId,
-    ViewerContext, VpWorldSummary, check_vp_world_owner, is_presence_id, resolve_audience,
+    Audience, Caller, MAX_ITEMS, MAX_TEXT, MachineSummary, PresenceError, PresenceHub,
+    PresenceKind, PresenceRequest, PresenceSubscription, PresenceSummary, PresenceUpsert, Session,
+    SessionId, ViewerContext, check_machine_owner, is_presence_id, resolve_audience,
     resolve_caller, resolve_upsert,
 };
 use crate::storage::{NodeRegistration, Storage};
@@ -26,7 +26,7 @@ const HUB_PROTOCOL_KDL: &str = include_str!("hub_protocol.kdl");
 
 type RelayRegistry = Arc<RwLock<HashMap<String, Arc<ConnectionContext>>>>;
 
-// nodes と presence の両チャネルが同じ接続の verified_worlds を共有するための接続単位の状態。
+// nodes と presence の両チャネルが同じ接続の verified_machines を共有するための接続単位の状態。
 struct ConnState {
     verification_gate: RwLock<()>,
     verified: std::sync::Mutex<BTreeSet<String>>,
@@ -161,7 +161,7 @@ async fn cleanup_relay_registry(
     }
 }
 
-// 認証済みオーナーの登録だけを vp-world の在席として載せ、その接続の verified_worlds に入れる。
+// 認証済みオーナーの登録だけを machine の在席として載せ、その接続の verified_machines に入れる。
 // RelayRegistry（物理、猶予 0 秒）とは別に、切断時は end_session で猶予に入る。
 fn sync_node_presence(
     hub: &PresenceHub,
@@ -214,12 +214,12 @@ fn sync_node_presence(
             conn.set_verified(node, true);
             hub.upsert_authoritative(
                 PresenceUpsert {
-                    kind: PresenceKind::VpWorld,
+                    kind: PresenceKind::Machine,
                     id: node.to_string(),
                     owner: owner.to_string(),
                     visibility,
                     audience,
-                    summary: PresenceSummary::VpWorld(VpWorldSummary {
+                    summary: PresenceSummary::Machine(MachineSummary {
                         name,
                         endpoints,
                         ..Default::default()
@@ -231,7 +231,7 @@ fn sync_node_presence(
         "Unregister" => {
             conn.set_verified(node, false);
             if reply.get("removed").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
-                hub.remove(PresenceKind::VpWorld, node);
+                hub.remove(PresenceKind::Machine, node);
             }
         }
         _ => {}
@@ -282,7 +282,7 @@ pub async fn spawn_unison_with_presence(
 }
 
 /// 全チャネルを登録した `ProtocolServer`。raw QUIC・WebTransport・WebSocket `/unison` の入口が同じものを共有し、
-/// 接続単位の状態（verified worlds 等）と在席 Hub は入口に依らず同じ規則で扱われる。
+/// 接続単位の状態（verified machines 等）と在席 Hub は入口に依らず同じ規則で扱われる。
 pub async fn build_protocol_server(
     verifier: Arc<dyn Verifier>,
     auth_required: bool,
@@ -555,7 +555,7 @@ async fn serve_presence(
                     continue;
                 };
                 if matches!(step, PresenceStep::ConnChanged) {
-                    viewer.verified_worlds = conn.verified();
+                    viewer.verified_machines = conn.verified();
                     *version = hub.membership_version();
                     if let Err(e) = crate::presence::refresh_viewer_groups(&storage, viewer).await {
                         tracing::warn!(error = %e, "closing presence subscription after group refresh failure");
@@ -611,7 +611,7 @@ fn kind_filter(payload: &Value) -> Result<Option<PresenceKind>> {
         None => Ok(None),
         Some(k) => PresenceKind::parse(k)
             .map(Some)
-            .ok_or_else(|| anyhow::anyhow!("kind must be 'human', 'vp-world' or 'club-field'")),
+            .ok_or_else(|| anyhow::anyhow!("kind must be 'human', 'machine' or 'club-field'")),
     }
 }
 
@@ -646,7 +646,7 @@ async fn handle_presence(
             let input = resolve_upsert(cx.storage, &caller, req, &cx.conn.verified())
                 .await?
                 .map_err(presence_err)?;
-            let owns_node = check_vp_world_owner(cx.storage, &caller, &input)
+            let owns_node = check_machine_owner(cx.storage, &caller, &input)
                 .await?
                 .map_err(presence_err)?;
             let id = input.id.clone();
@@ -754,7 +754,7 @@ async fn handle_nodes(
     method: &str,
     payload: Value,
     live_nodes: &HashSet<String>,
-    verified_worlds: &BTreeSet<String>,
+    verified_machines: &BTreeSet<String>,
 ) -> Result<Value> {
     match method {
         "Register" => {
@@ -791,7 +791,7 @@ async fn handle_nodes(
                 .map_err(|e| anyhow::anyhow!("invalid audience: {e}"))?;
             let mut viewer = caller
                 .as_ref()
-                .map(|c| c.viewer(verified_worlds.clone()))
+                .map(|c| c.viewer(verified_machines.clone()))
                 .unwrap_or_default();
             crate::presence::refresh_viewer_groups(storage, &mut viewer).await?;
             let audience = resolve_audience(storage, visibility, audience_input, Some(&viewer))
@@ -832,7 +832,7 @@ async fn handle_nodes(
         "Discover" => {
             authorize_federation(principal, "federation.read", auth_required)?;
             let mut viewer = match principal_caller(storage, principal).await? {
-                Some(c) => c.viewer(verified_worlds.clone()),
+                Some(c) => c.viewer(verified_machines.clone()),
                 None => ViewerContext::anonymous(),
             };
             crate::presence::refresh_viewer_groups(storage, &mut viewer).await?;
@@ -986,7 +986,7 @@ struct RoomsRequest {
     room_id: Option<String>,
     body: Option<String>,
     target: Option<String>,
-    as_world: Option<String>,
+    as_machine: Option<String>,
     after_seq: Option<u64>,
     limit: Option<usize>,
     msg_id: Option<String>,
@@ -1020,10 +1020,10 @@ enum RoomStep {
 
 async fn next_room_event(
     sub: &mut Option<crate::mailbox::RoomSubscription>,
-    worlds: &BTreeSet<String>,
+    machines: &BTreeSet<String>,
 ) -> anyhow::Result<Option<crate::mailbox::RoomEvent>> {
     match sub {
-        Some(s) => s.next_event(worlds).await,
+        Some(s) => s.next_event(machines).await,
         None => std::future::pending().await,
     }
 }
@@ -1040,11 +1040,11 @@ async fn serve_rooms(
     let mut sub = None;
     let mut changed = conn.changed.subscribe();
     loop {
-        let worlds = conn.verified();
+        let machines = conn.verified();
         let step = tokio::select! {
             biased;
             _ = changed.changed() => RoomStep::ConnectionChanged,
-            event = next_room_event(&mut sub, &worlds) => RoomStep::Event(event),
+            event = next_room_event(&mut sub, &machines) => RoomStep::Event(event),
             msg = channel.recv() => RoomStep::Message(msg),
         };
         match step {
@@ -1129,13 +1129,13 @@ async fn handle_rooms(
     use crate::rooms::ops;
     use crate::storage::{MembershipScope, MessageDeletion, MessageInput, RoomFault};
     let req: RoomsRequest = serde_json::from_value(payload)?;
-    let worlds = cx.conn.verified();
+    let machines = cx.conn.verified();
     let (st, hub, me) = (cx.storage, cx.hub, cx.caller);
     // Organization と Room 作成は room_id を取らない。HTTP `/v1/orgs/*`・`POST /v1/rooms` と同じ ops を通る。
     match method {
         "ListRooms" => {
             return Ok(json!({
-                "rooms": st.accessible_rooms(&me.usr_id, &worlds).await?,
+                "rooms": st.accessible_rooms(&me.usr_id, &machines).await?,
                 "invites": st.pending_invites(false, &me.usr_id).await?,
             }));
         }
@@ -1191,7 +1191,7 @@ async fn handle_rooms(
             )
             .await?;
             if method == "ResolveRoom" {
-                return ops::resolve_room(st, me, &room, &worlds).await;
+                return ops::resolve_room(st, me, &room, &machines).await;
             }
             return Ok(json!(ops::join_public_room(st, hub, me, &room).await?));
         }
@@ -1204,8 +1204,8 @@ async fn handle_rooms(
         "AcceptRoomInvite",
         "CancelRoomInvite",
         "RemoveRoomMember",
-        "AddWorld",
-        "RemoveWorld",
+        "AddMachine",
+        "RemoveMachine",
         "SendMessage",
         "ListMessages",
         "DeleteMessage",
@@ -1217,7 +1217,7 @@ async fn handle_rooms(
     let room = req.room_id.as_deref().ok_or(RoomFault::BadRequest)?;
     let scope = || MembershipScope::Room(room.to_string());
     match method {
-        "GetRoom" => ops::room_detail(st, me, room, &worlds).await,
+        "GetRoom" => ops::room_detail(st, me, room, &machines).await,
         "UpdateRoom" => {
             let patch = crate::storage::RoomPatch {
                 name: req.name.clone(),
@@ -1242,24 +1242,24 @@ async fn handle_rooms(
             ops::remove(st, hub, me, &scope(), required(&req.user)?).await?;
             Ok(json!({ "removed": true }))
         }
-        "AddWorld" => {
+        "AddMachine" => {
             let node = required(&req.node_id)?;
-            ops::change_world(st, hub, me, room, node, true).await?;
+            ops::change_machine(st, hub, me, room, node, true).await?;
             Ok(json!({ "nodeId": node }))
         }
-        "RemoveWorld" => {
-            ops::change_world(st, hub, me, room, required(&req.node_id)?, false).await?;
+        "RemoveMachine" => {
+            ops::change_machine(st, hub, me, room, required(&req.node_id)?, false).await?;
             Ok(json!({ "removed": true }))
         }
         "SendMessage" => {
             let input = MessageInput {
                 body: req.body.ok_or(RoomFault::BadRequest)?,
                 target: req.target,
-                as_world: req.as_world,
+                as_machine: req.as_machine,
             };
             let result = cx
                 .storage
-                .send_room_message(room, cx.caller, &worlds, &input)
+                .send_room_message(room, cx.caller, &machines, &input)
                 .await?;
             cx.hub.notify_mailbox();
             Ok(json!(result))
@@ -1269,7 +1269,7 @@ async fn handle_rooms(
                 .list_room_messages(
                     room,
                     cx.caller,
-                    &worlds,
+                    &machines,
                     req.after_seq.unwrap_or(0),
                     req.limit.unwrap_or(100)
                 )
@@ -1279,18 +1279,18 @@ async fn handle_rooms(
             let id = req.msg_id.as_deref().ok_or(RoomFault::BadRequest)?;
             let current = cx
                 .storage
-                .room_message(room, cx.caller, &worlds, id)
+                .room_message(room, cx.caller, &machines, id)
                 .await?;
-            let owner = cx.hub.owner_of(PresenceKind::VpWorld, &current.sender_id);
+            let owner = cx.hub.owner_of(PresenceKind::Machine, &current.sender_id);
             let result = cx
                 .storage
                 .delete_room_message(
                     room,
                     cx.caller,
-                    &worlds,
+                    &machines,
                     MessageDeletion {
                         msg_id: id,
-                        as_world: req.as_world.as_deref(),
+                        as_machine: req.as_machine.as_deref(),
                         active_owner: owner.as_deref(),
                     },
                 )
@@ -1304,15 +1304,15 @@ async fn handle_rooms(
                 cx.hub.clone(),
                 room.into(),
                 cx.caller.clone(),
-                &worlds,
+                &machines,
                 req.after_seq,
             )
             .await?;
             let event = subscription
-                .next_event(&worlds)
+                .next_event(&machines)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("missing snapshot"))?;
-            let event = subscription.refresh_event(event, &worlds).await?;
+            let event = subscription.refresh_event(event, &machines).await?;
             let mut response = event.data;
             response["event"] = json!(event.name);
             *sub = Some(subscription);

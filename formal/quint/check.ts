@@ -52,19 +52,19 @@ let checks = 0;
 const models = [
  { file: "presence.qnt", scenarios: 9, invariants: [
   "inv_explicit_leave_immediately_offline", "inv_no_flap_within_grace",
-  "inv_downgrade_revokes_immediately", "inv_no_unverified_world_spoof", "allInvariants"
+  "inv_downgrade_revokes_immediately", "inv_no_unverified_machine_spoof", "allInvariants"
  ], modes: {
   presenceCurrent: [], leaveEntersGrace: ["inv_explicit_leave_immediately_offline", "allInvariants"],
   noGraceOnDisconnect: ["inv_no_flap_within_grace", "allInvariants"],
   cachedAuthzOnRead: ["inv_downgrade_revokes_immediately", "allInvariants"],
-  trustClaimedWorld: ["inv_no_unverified_world_spoof", "allInvariants"],
+  trustClaimedMachine: ["inv_no_unverified_machine_spoof", "allInvariants"],
  }},
  { file: "rooms.qnt", scenarios: 4, invariants: [
-  "inv_no_access_without_accept", "inv_only_owner_enrolls_world",
+  "inv_no_access_without_accept", "inv_only_owner_enrolls_machine",
   "inv_removed_member_loses_access", "inv_org_creation_respects_cap_and_handle", "allInvariants"
  ], modes: {
   roomsCurrent: [], inviteGrantsAccess: ["inv_no_access_without_accept", "allInvariants"],
-  enrollForeignWorld: ["inv_only_owner_enrolls_world", "allInvariants"],
+  enrollForeignMachine: ["inv_only_owner_enrolls_machine", "allInvariants"],
   staleMembership: ["inv_removed_member_loses_access", "allInvariants"],
   unlimitedOrgCreation: ["inv_org_creation_respects_cap_and_handle", "allInvariants"],
  }},

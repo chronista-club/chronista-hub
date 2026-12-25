@@ -1,6 +1,6 @@
 # Chronista Hub server (scratch) — Podman Quadlet container unit (rootless)。
 #
-# World Tree meta-registry。 REST(axum/TCP) + Unison(club-unison QUIC/UDP) を
+# Node Tree meta-registry。 REST(axum/TCP) + Unison(club-unison QUIC/UDP) を
 # 1 バイナリで提供 (embedded SurrealDB kv-rocksdb、 ADR-016/018)。
 #
 # === デプロイ形態: rootless (linuxbrew user)、 fleet-worker-01 相乗り ===
@@ -24,7 +24,7 @@
 # TODO(infra): fleet-worker-01 上の 1277x/1278x port 衝突を要確認 (creo は 120xx-124xx)
 
 [Unit]
-Description=Chronista Hub server (scratch) — World Tree meta-registry (REST + Unison/QUIC)
+Description=Chronista Hub server (scratch) — Node Tree meta-registry (REST + Unison/QUIC)
 After=network-online.target
 Wants=network-online.target
 

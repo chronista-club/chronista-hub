@@ -19,8 +19,7 @@ struct ChronistaHubApp: App {
     var body: some Scene {
         WindowGroup {
             RootView(store: store)
-                .creoTheme(store.currentCreoTheme)
-                .preferredColorScheme(store.currentThemeOption.colorScheme)
+                .hubTheme(store.currentThemeSelection)
                 .onChange(of: scenePhase) { _, newPhase in
                     if newPhase == .active {
                         store.onForeground()

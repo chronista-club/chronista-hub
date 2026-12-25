@@ -88,8 +88,8 @@ final class HubDisplayNamesTests: XCTestCase {
         )
     }
 
-    func testWorldSenderIsNeverResolvedAsAHuman() {
-        let msg = message(senderId: "usr_me", kind: .vpWorld)
+    func testMachineSenderIsNeverResolvedAsAHuman() {
+        let msg = message(senderId: "usr_me", kind: .machine)
         XCTAssertEqual(HubDisplayNames.sender(msg, me: me("usr_me", handle: "mako"), members: []), "usr_me")
     }
 

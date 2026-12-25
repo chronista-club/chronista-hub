@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.14.0" {
+protocol "chronista-hub" version="0.15.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -14,7 +14,7 @@ protocol "chronista-hub" version="0.14.0" {
     }
 
     channel "nodes" from="client" lifetime="persistent" {
-        request "Register" description="Register a VP node into the hub registry so other nodes can discover it. visibility: public | private | shared (shared needs an authenticated owner; audience = { users, worlds, groups }). An authenticated owner's node also appears as a vp-world presence card on this connection (grace on disconnect), and its node_id counts as verified for this connection." {
+        request "Register" description="Register a VP node into the hub registry so other nodes can discover it. visibility: public | private | shared (shared needs an authenticated owner; audience = { users, machines, groups }). An authenticated owner's node also appears as a machine presence card on this connection (grace on disconnect), and its node_id counts as verified for this connection." {
             field "handle" type="string" required=#true
             field "name" type="string"
             field "node_id" type="string"
@@ -33,7 +33,7 @@ protocol "chronista-hub" version="0.14.0" {
             }
         }
 
-        request "Discover" description="List VP nodes visible to the caller: own nodes + public ones + shared ones whose audience includes the caller (users / groups by membership / worlds verified on this connection). Anonymous callers see public only. Each entry carries `connected` (bool) = whether the node's persistent connection is alive right now (relay reachability, no grace)." {
+        request "Discover" description="List VP nodes visible to the caller: own nodes + public ones + shared ones whose audience includes the caller (users / groups by membership / machines verified on this connection). Anonymous callers see public only. Each entry carries `connected` (bool) = whether the node's persistent connection is alive right now (relay reachability, no grace)." {
             returns "NodeList" {
                 field "nodes" type="json" required=#true
             }
@@ -51,7 +51,7 @@ protocol "chronista-hub" version="0.14.0" {
     }
 
     channel "presence" from="client" lifetime="persistent" {
-        request "Upsert" description="Create or update a presence card bound to this channel. kind: human | vp-world | club-field. When the channel closes without Leave, the card stays in grace (default 60s). Errors come back as { error }." {
+        request "Upsert" description="Create or update a presence card bound to this channel. kind: human | machine | club-field. When the channel closes without Leave, the card stays in grace (default 60s). Errors come back as { error }." {
             field "kind" type="string" required=#true
             field "id" type="string"
             field "owner" type="string"
@@ -96,7 +96,7 @@ protocol "chronista-hub" version="0.14.0" {
     }
 
     channel "rooms" from="client" lifetime="persistent" {
-        request "ListRooms" description="Authenticated human memberships plus rooms containing Worlds verified on this connection. Each invite carries display-only roomName / inviterHandle / inviteeHandle (0.14.0) when resolvable; roomId and the usr_ ids stay the identity for commands." {
+        request "ListRooms" description="Authenticated human memberships plus rooms containing Machines verified on this connection. Each invite carries display-only roomName / inviterHandle / inviteeHandle (0.14.0) when resolvable; roomId and the usr_ ids stay the identity for commands." {
             returns "Rooms" {
                 field "rooms" type="json" required=#true
                 field "invites" type="json" required=#true
@@ -221,7 +221,7 @@ protocol "chronista-hub" version="0.14.0" {
                 field "kind" type="string" required=#true
             }
         }
-        request "GetRoom" description="Direct or org active member, or a World verified on this connection and enrolled in the room. Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle." {
+        request "GetRoom" description="Direct or org active member, or a Machine verified on this connection and enrolled in the room. Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle." {
             field "room_id" type="string" required=#true
             returns "RoomDetail" {
                 field "roomId" type="string" required=#true
@@ -231,7 +231,7 @@ protocol "chronista-hub" version="0.14.0" {
                 field "createdAt" type="string" required=#true
                 field "members" type="json" required=#true
                 field "invites" type="json" required=#true
-                field "worlds" type="json" required=#true
+                field "machines" type="json" required=#true
             }
         }
         request "InviteRoomMember" description="An active room member invites a person who is not already a member. A person removed by a manager can only be invited by a manager; accepting lifts the removal. Direct rooms take no invites." {
@@ -261,25 +261,25 @@ protocol "chronista-hub" version="0.14.0" {
                 field "removed" type="json" required=#true
             }
         }
-        request "AddWorld" description="Enroll a VP World (nd_ id). Caller must be able to enroll in the room and own the node (persisted owner or active presence owner, directly or via org)." {
+        request "AddMachine" description="Enroll a Machine (nd_ id). Caller must be able to enroll in the room and own the node (persisted owner or active presence owner, directly or via org)." {
             field "room_id" type="string" required=#true
             field "node_id" type="string" required=#true
-            returns "WorldAdded" {
+            returns "MachineAdded" {
                 field "nodeId" type="string" required=#true
             }
         }
-        request "RemoveWorld" description="Room manager or the World owner. Subscriptions relying on the World are revoked." {
+        request "RemoveMachine" description="Room manager or the Machine owner. Subscriptions relying on the Machine are revoked." {
             field "room_id" type="string" required=#true
             field "node_id" type="string" required=#true
             returns "Removed" {
                 field "removed" type="json" required=#true
             }
         }
-        request "SendMessage" description="Persist text with an atomic per-room seq. as_world requires a verified, enrolled World; absent means current Human membership." {
+        request "SendMessage" description="Persist text with an atomic per-room seq. as_machine requires a verified, enrolled Machine; absent means current Human membership." {
             field "room_id" type="string" required=#true
             field "body" type="string" required=#true
             field "target" type="string"
-            field "as_world" type="string"
+            field "as_machine" type="string"
             returns "RoomMessage" {
                 field "msgId" type="string" required=#true
                 field "roomId" type="string" required=#true
@@ -291,7 +291,7 @@ protocol "chronista-hub" version="0.14.0" {
                 field "deleted" type="json" required=#true
                 field "createdAt" type="string" required=#true
                 field "deletedAt" type="json"
-                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for World senders and handle-less users). senderId stays the identity."
+                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for Machine senders and handle-less users). senderId stays the identity."
             }
         }
         request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100. Guest-safe for public standard rooms." {
@@ -307,7 +307,7 @@ protocol "chronista-hub" version="0.14.0" {
         request "DeleteMessage" description="Sender or room manager only. Erases body and target; idempotent tombstone keeps seq." {
             field "room_id" type="string" required=#true
             field "msg_id" type="string" required=#true
-            field "as_world" type="string"
+            field "as_machine" type="string"
             returns "RoomMessage" {
                 field "msgId" type="string" required=#true
                 field "roomId" type="string" required=#true
@@ -319,10 +319,10 @@ protocol "chronista-hub" version="0.14.0" {
                 field "deleted" type="json" required=#true
                 field "createdAt" type="string" required=#true
                 field "deletedAt" type="json"
-                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for World senders and handle-less users). senderId stays the identity."
+                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for Machine senders and handle-less users). senderId stays the identity."
             }
         }
-        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or World verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0) like RoomMessage." {
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or Machine verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0) like RoomMessage." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             returns "RoomSnapshot" {
@@ -390,7 +390,7 @@ protocol "chronista-hub" version="0.14.0" {
                 field "following" type="json" required=#true
             }
         }
-        request "OpenDirectContact" description="Get or create the 1:1 contact room (kind direct, never public) between the caller and handle. Needs the target's allow_direct_contact for new and re-opened windows. Person: the two of them; organization: the caller plus the org's active members. No invites or Worlds can be added. A party removed from the existing window by the other side is forbidden from re-opening it. Use rooms.SendMessage / SubscribeRoom with the returned room." {
+        request "OpenDirectContact" description="Get or create the 1:1 contact room (kind direct, never public) between the caller and handle. Needs the target's allow_direct_contact for new and re-opened windows. Person: the two of them; organization: the caller plus the org's active members. No invites or Machines can be added. A party removed from the existing window by the other side is forbidden from re-opening it. Use rooms.SendMessage / SubscribeRoom with the returned room." {
             field "handle" type="string" required=#true
             returns "Room" {
                 field "roomId" type="string" required=#true

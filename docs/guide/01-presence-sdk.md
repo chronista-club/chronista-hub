@@ -9,7 +9,7 @@
 `chronista-hub-sdk` は、各アプリケーション（VP・`club-field`・Hub クライアント等）から Hub の Presence API を共通の型（`PresenceCard` / `PresenceUpsertRequest` / `Audience`）で扱うための Rust クライアントクレートである。
 
 - **HTTP + SSE（`HttpPresenceClient`）**: `PUT /v1/presence`（lease 更新）、`DELETE /v1/presence/{kind}/{id}`（即時退出）、`GET /v1/presence`（一覧）、`GET /v1/presence/events`（SSE リアルタイム購読）。
-- **Unison / QUIC（`UnisonPresenceSession` / `UnisonPresenceSubscription`）**: 既存の `unison::ProtocolClient` 接続に相乗りして `"presence"` チャネルを開く。同一接続上で `nodes.Register` した `node_id` の検証状態（`verified_worlds`）がそのまま共有される。
+- **Unison / QUIC（`UnisonPresenceSession` / `UnisonPresenceSubscription`）**: 既存の `unison::ProtocolClient` 接続に相乗りして `"presence"` チャネルを開く。同一接続上で `nodes.Register` した `node_id` の検証状態（`verified_machines`）がそのまま共有される。
 
 ## Prerequisites
 
@@ -53,25 +53,25 @@ while let Some(ev) = sub.next_event().await? {
 }
 ```
 
-### 2. Unison (QUIC) 接続上で VP World の気配と購読を扱う
+### 2. Unison (QUIC) 接続上で Machine の気配と購読を扱う
 
 ```rust
 use chronista_hub_sdk::{
     Audience, PresenceUpsertRequest, UnisonPresenceSession, UnisonPresenceSubscription,
-    VpWorldSummary,
+    MachineSummary,
 };
 
-// 既存の認証済み ProtocolClient をそのまま渡す（verified_worlds を共有）
+// 既存の認証済み ProtocolClient をそのまま渡す（verified_machines を共有）
 let session = UnisonPresenceSession::open(&quic_client).await?;
 session
     .upsert(
-        &PresenceUpsertRequest::vp_world(
+        &PresenceUpsertRequest::machine(
             "nd_studio",
-            VpWorldSummary {
+            MachineSummary {
                 name: Some("mako-studio".into()),
                 active_lanes: Some(2),
                 lanes: vec!["chronista-hub".into(), "floor-burst".into()],
-                has_world_agent: Some(true),
+                has_machine_agent: Some(true),
                 endpoints: vec![],
             },
         )
@@ -89,5 +89,5 @@ let (initial, mut sub) = UnisonPresenceSubscription::subscribe(&quic_client, Non
 ## Troubleshooting
 
 - **`HTTP 400: audience is only allowed with visibility 'shared'`**: `public()` / `private()` と `audience` を同時指定している。共有相手を指定するときは `shared_with(audience)` を使う。
-- **`audience.worlds` で共有したカードが HTTP 側で見えない**: 仕様どおり（[spec 01 REQ-PRESENCE-004](../spec/01-presence-and-audience.md)）。`worlds` 指定の可視化は、該当 `node_id` を正規オーナーとして登録した Unison 接続上でのみ有効になる。
+- **`audience.machines` で共有したカードが HTTP 側で見えない**: 仕様どおり（[spec 01 REQ-PRESENCE-004](../spec/01-presence-and-audience.md)）。`machines` 指定の可視化は、該当 `node_id` を正規オーナーとして登録した Unison 接続上でのみ有効になる。
 - **HTTP で `upsert` したカードが約 2 分で消える**: HTTP `PUT /v1/presence` は lease（既定 60 秒）＋ 猶予（既定 60 秒）で動作する。継続中は lease 期限内（例: 30〜45 秒ごと）に再 `upsert` し、終了時は `leave` を呼んで即時消灯させる。

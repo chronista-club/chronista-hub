@@ -33,11 +33,11 @@ impl RoomSubscription {
         hub: PresenceHub,
         room: String,
         caller: Caller,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
         after: Option<u64>,
     ) -> anyhow::Result<Self> {
         let watch = hub.mailbox_watch();
-        storage.authorize_room(&room, &caller, worlds).await?;
+        storage.authorize_room(&room, &caller, machines).await?;
         Ok(Self {
             storage,
             hub,
@@ -65,7 +65,7 @@ impl RoomSubscription {
     pub async fn refresh_event(
         &mut self,
         event: RoomEvent,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
     ) -> anyhow::Result<RoomEvent> {
         if event.name == "revoked" {
             return Ok(event);
@@ -74,7 +74,7 @@ impl RoomSubscription {
             let version = self.hub.membership_version();
             let result = if event.name == "snapshot" {
                 self.storage
-                    .mailbox_snapshot(&self.room, &self.caller, worlds, self.snapshot_after)
+                    .mailbox_snapshot(&self.room, &self.caller, machines, self.snapshot_after)
                     .await
                     .map(|snapshot| {
                         self.cursor = snapshot.cursor(self.snapshot_after);
@@ -90,7 +90,7 @@ impl RoomSubscription {
                     .ok_or_else(|| anyhow::anyhow!("missing message id"))?;
                 let sender_handle = event.data["senderHandle"].as_str().map(str::to_string);
                 self.storage
-                    .room_message(&self.room, &self.caller, worlds, id)
+                    .room_message(&self.room, &self.caller, machines, id)
                     .await
                     .map(|mut message| {
                         // 同じ msg_id の送信者は変わらない。一括解決済みの handle を引き継ぐ。
@@ -127,7 +127,7 @@ impl RoomSubscription {
 
     pub async fn next_event(
         &mut self,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
     ) -> anyhow::Result<Option<RoomEvent>> {
         loop {
             if self.finished {
@@ -136,7 +136,7 @@ impl RoomSubscription {
             let version = self.hub.membership_version();
             if let Err(e) = self
                 .storage
-                .authorize_room(&self.room, &self.caller, worlds)
+                .authorize_room(&self.room, &self.caller, machines)
                 .await
             {
                 return if matches!(
@@ -152,7 +152,7 @@ impl RoomSubscription {
                 self.watch.borrow_and_update();
                 let snapshot: MailboxSnapshot = match self
                     .storage
-                    .mailbox_snapshot(&self.room, &self.caller, worlds, after)
+                    .mailbox_snapshot(&self.room, &self.caller, machines, after)
                     .await
                 {
                     Ok(snapshot) => snapshot,
@@ -181,7 +181,7 @@ impl RoomSubscription {
                 // Re-read before emitting: a queued body may have been erased since notification.
                 let mut latest = match self
                     .storage
-                    .room_message(&self.room, &self.caller, worlds, &message.msg_id)
+                    .room_message(&self.room, &self.caller, machines, &message.msg_id)
                     .await
                 {
                     Ok(m) => m,
@@ -217,7 +217,13 @@ impl RoomSubscription {
             self.watch.borrow_and_update();
             match self
                 .storage
-                .mailbox_changes(&self.room, &self.caller, worlds, self.cursor, &self.deleted)
+                .mailbox_changes(
+                    &self.room,
+                    &self.caller,
+                    machines,
+                    self.cursor,
+                    &self.deleted,
+                )
                 .await
             {
                 Ok(messages) => self.pending.extend(messages),

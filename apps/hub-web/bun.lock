@@ -6,7 +6,7 @@
       "name": "@chronista-club/hub-web",
       "dependencies": {
         "@chronista-club/creo-character": "^0.1.0",
-        "@chronista-club/creo-ui": "^0.32.0",
+        "@chronista-club/creo-ui": "^0.38.0",
         "@chronista-club/unison-client": "file:./vendor/unison-client",
         "@solidjs/web": "^2.0.4",
         "solid-js": "^2.0.4",
@@ -28,7 +28,7 @@
 
     "@chronista-club/creo-character": ["@chronista-club/creo-character@0.1.0", "", { "dependencies": { "@types/three": "^0.187.0", "three": "^0.187.0" }, "peerDependencies": { "@chronista-club/creo-ui": ">=0.32.0", "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" }, "optionalPeers": ["@chronista-club/creo-ui", "@solidjs/web", "solid-js"] }, "sha512-kfA/L1cqqKSyt3Mg+o9g4GZXNXLnWJNTQjPNI61+hrIxy6xPXhWIY/Z8cunWcU9pRQ3u+0TbfM00qnn62T5rcA=="],
 
-    "@chronista-club/creo-ui": ["@chronista-club/creo-ui@0.32.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-V+M1fLwK8nVUFgBRKipZdQpUWv0iWRO0yVr+9QkIhXg6hgAqGh8whQYLhwlta73vmsGSqPGwo+Zz3aGNnsQIaQ=="],
+    "@chronista-club/creo-ui": ["@chronista-club/creo-ui@0.38.0", "", { "peerDependencies": { "@solidjs/web": "^2.0.0", "solid-js": "^2.0.0" } }, "sha512-1jAgs3hKj+/XaAOP2CUC0Ua2DocktGMgH+2TYJbEzrHVTnWYOtNMC2fqLjaRmC127esiNT3dReGgXTMN91DAqg=="],
 
     "@chronista-club/unison-client": ["@chronista-club/unison-client@file:vendor/unison-client", { "dependencies": { "@bufbuild/protobuf": "^2.12.0" } }],
 

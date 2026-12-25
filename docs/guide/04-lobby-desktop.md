@@ -41,7 +41,7 @@ macOS と Windows ではネイティブウィンドウ（「Chronista Hub」）�
 
 - `tokens.json` — OIDC トークン（Unix では permission `0600` を強制、一時ファイル + rename）
 - `cursors.json` — `(usr_id, room_id)` ごとの既読 seq（単調増加、Room 失効時に削除）
-- `ui-prefs.json` — 選択中の Creo UI テーマ（既定 `oldschool-dark`）
+- `ui-prefs.json` — 選択中の Creo UI テーマ `{スタイル}-{モード}`（既定 `oldschool-dark`。モードは `system` / `light` / `dark`、切替は画面右下のパレットアイコン）
 
 ## ローカル Hub での動作確認
 
@@ -63,7 +63,7 @@ CHRONISTA_LOBBY_DATA_DIR="./data/lobby-dev" \
 
 ## 他アプリのサイドバーへの埋め込み（`<LobbySurface />`）
 
-`<LobbySurface />` は `window.ipc` に直結せず、`LobbyBridge` アダプタだけを受け取る。`gfp-app` や `vp-app` の WebView 内に埋め込む場合は `embedded={true}` を渡すと、`document.documentElement` のテーマを書き換えずに `.lobby-surface` コンテナ単位でテーマとコンテナクエリ（幅 680px 以下で 1 カラム切替）が効く。
+`<LobbySurface />` は `window.ipc` に直結せず、`LobbyBridge` アダプタだけを受け取る。`gfp-app` や `vp-app` の WebView 内に埋め込む場合は `embedded={true}` を渡すと、`document.documentElement` のテーマを書き換えずに `.lobby-surface` コンテナ単位でテーマとコンテナクエリ（幅 680px 以下で 1 カラム切替）が効く。下端のテーマ切替（`ThemeMenu`）のスタイルは別ファイルなので、`./styles.css` に加えて `./theme-menu.css` も読み込む。
 
 ```tsx
 import { LobbySurface, type LobbyBridge } from "@chronista-club/lobby-ui";

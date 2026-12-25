@@ -1,6 +1,6 @@
 # Chronista Hub server (live) — Podman Quadlet container unit (rootless)。
 #
-# World Tree meta-registry。 REST(axum/TCP) + Unison(club-unison QUIC/UDP) を
+# Node Tree meta-registry。 REST(axum/TCP) + Unison(club-unison QUIC/UDP) を
 # 1 バイナリで提供 (embedded SurrealDB kv-rocksdb、 ADR-016/018)。
 # 命名 ADR-019: live は subdomain prefix 省略 = hub.chronista.club。
 #
@@ -30,7 +30,7 @@
 #   3. portal: apex landing は pure Caddy (別 service 不要)。
 
 [Unit]
-Description=Chronista Hub server (live) — World Tree meta-registry (REST + Unison/QUIC)
+Description=Chronista Hub server (live) — Node Tree meta-registry (REST + Unison/QUIC)
 After=network-online.target
 Wants=network-online.target
 

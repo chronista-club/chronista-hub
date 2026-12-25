@@ -2,7 +2,7 @@
  * hub.chronista.club の Web 面を `dist/assets/app.<hash>.{js,css}` + `dist/manifest.json` に出す。
  *
  * - JS: `src/main.tsx` を esbuild + SolidJS 2 で ESM 1 本に束ねる（同一オリジン配信、CSP `script-src 'self'`）。
- * - CSS: Creo UI の tokens.css + components.css + shells + creo-character の styles.css + `src/index.css` を 1 本に連結。
+ * - CSS: Creo UI の tokens.css + components.css + shells + creo-character の styles.css + ロビー共有の `theme-menu.css` + `src/index.css` を 1 本に連結。
  * - ファイル名は内容の sha256 先頭 12 桁。サーバーは manifest を読んで `include_bytes!` で埋め込み、immutable で返す。
  */
 import { build, context } from "esbuild";
@@ -10,6 +10,7 @@ import { createHash } from "node:crypto";
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { singleSolid } from "./single-solid.mjs";
 import { solidPlugin } from "./solid-plugin.mjs";
 
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -26,6 +27,7 @@ function readCss() {
     creo("components.css"),
     creo("shells/index.css"),
     readFileSync(resolve(ROOT, "node_modules/@chronista-club/creo-character/dist/styles.css"), "utf8"),
+    readFileSync(resolve(ROOT, "../lobby-desktop/ui/src/theme-menu.css"), "utf8"),
     readFileSync(resolve(ROOT, "src/index.css"), "utf8"),
   ].join("\n");
 }
@@ -54,7 +56,7 @@ const options = {
   jsx: "preserve",
   write: false,
   preserveSymlinks: true,
-  plugins: [solidPlugin()],
+  plugins: [singleSolid(ROOT), solidPlugin()],
   sourcemap: WATCH ? "inline" : false,
   minify: !WATCH,
   legalComments: "none",

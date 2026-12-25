@@ -2,7 +2,7 @@
 //!
 //! actor 1 つが接続・購読・自己気配・アクティブ Room を持ち、UI には
 //! `watch::Receiver<LobbySnapshot>`（最新状態）と `broadcast::Receiver<LobbyEvent>`（通知）を渡す。
-//! 管理系 RPC（Org / Room / World）は接続中のセッションを呼び出し側のタスクで直接使い、終わったら一覧を再同期する。
+//! 管理系 RPC（Org / Room / Machine）は接続中のセッションを呼び出し側のタスクで直接使い、終わったら一覧を再同期する。
 //! Quint `formal/quint/lobby.qnt` の `run_connection`（再接続ごとの自己気配再送と after_seq 再購読）と
 //! `RoomRevoked` の即時パージに対応する。Related: `mem_1ChrGL9eBVKgCicPsq64Lx`。
 
@@ -368,13 +368,13 @@ impl LobbyEngine {
         self.after_admin(()).await
     }
 
-    pub async fn add_world(&self, room_id: &str, node_id: &str) -> Result<(), LobbyError> {
-        self.link()?.rooms.add_world(room_id, node_id).await?;
+    pub async fn add_machine(&self, room_id: &str, node_id: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.add_machine(room_id, node_id).await?;
         self.after_admin(()).await
     }
 
-    pub async fn remove_world(&self, room_id: &str, node_id: &str) -> Result<(), LobbyError> {
-        self.link()?.rooms.remove_world(room_id, node_id).await?;
+    pub async fn remove_machine(&self, room_id: &str, node_id: &str) -> Result<(), LobbyError> {
+        self.link()?.rooms.remove_machine(room_id, node_id).await?;
         self.after_admin(()).await
     }
 
@@ -619,7 +619,7 @@ impl Actor {
             rooms: s.rooms.clone(),
             room_invites: s.room_invites.clone(),
             humans: s.roster.humans(),
-            worlds: s.roster.worlds(),
+            machines: s.roster.machines(),
             fields: s.roster.fields(),
             my_presence: s.desired.clone(),
             active_room: s.buffer.as_ref().map(RoomBuffer::view),

@@ -44,12 +44,12 @@ done
 MAILBOX_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJtYWlsYm94LWUyZSJ9.sig'
 AUTH="Authorization: Bearer $MAILBOX_JWT"
 ROOM=$(curl -fs -X POST "$BASE/v1/rooms" -H "$AUTH" -H 'Content-Type: application/json' -d '{"name":"Image mailbox"}' | jq -er '.roomId')
-curl -fs -X POST "$BASE/v1/rooms/$ROOM/messages" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"image restart","target":"agent@world"}' | jq -e '.seq == 1'
+curl -fs -X POST "$BASE/v1/rooms/$ROOM/messages" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"image restart","target":"agent@machine"}' | jq -e '.seq == 1'
 "$ENGINE" restart "$CONTAINER" >/dev/null
 BASE=$(base_url)
 wait_for_health
 curl --silent --fail --max-time 2 "$BASE/v1/tree/@mito" | grep -q 'atlas_smoke'
-curl -fs "$BASE/v1/rooms/$ROOM/messages?after_seq=0" -H "$AUTH" | jq -e '.lastSeq == 1 and .messages[0].body == "image restart" and .messages[0].target == "agent@world"'
+curl -fs "$BASE/v1/rooms/$ROOM/messages?after_seq=0" -H "$AUTH" | jq -e '.lastSeq == 1 and .messages[0].body == "image restart" and .messages[0].target == "agent@machine"'
 # Web 面は web-builder stage が作った dist を埋め込んでいる（シェル HTML と同一オリジンの資産）。
 PAGE=$(curl -fs -H 'Accept: text/html' "$BASE/@anycreative")
 grep -q 'id="hub-cfg"' <<<"$PAGE"

@@ -17,7 +17,7 @@ struct RoomDetailSheet: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
                         membersSection
-                        worldsSection
+                        machinesSection
                         if store.me != nil {
                             leaveSection
                         }
@@ -90,39 +90,39 @@ struct RoomDetailSheet: View {
         }
     }
 
-    private var worldsSection: some View {
+    private var machinesSection: some View {
         CreoCard(variant: .default, padding: .m) {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                Text("参加中の VP Worlds")
+                Text("参加中の Machines")
                     .creoText(.titleCard)
                     .foregroundStyle(theme.textPrimary)
 
-                let worlds = store.hostState.activeRoomDetail?.worlds ?? []
-                if worlds.isEmpty {
-                    Text("登録された World はありません")
+                let machines = store.hostState.activeRoomDetail?.machines ?? []
+                if machines.isEmpty {
+                    Text("登録された Machine はありません")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                 } else {
-                    ForEach(worlds, id: \.self) { nodeId in
+                    ForEach(machines, id: \.self) { nodeId in
                         HStack {
                             Text(nodeId)
                                 .creoText(.bodyHelper)
                                 .foregroundStyle(theme.textPrimary)
                             Spacer()
                             CreoButton("外す", variant: .ghost, size: .s) {
-                                store.removeWorldFromActiveRoom(nodeId)
+                                store.removeMachineFromActiveRoom(nodeId)
                             }
                         }
                     }
                 }
 
-                if !store.ownedWorlds.isEmpty {
+                if !store.ownedMachines.isEmpty {
                     FlowChipsView {
-                        ForEach(store.ownedWorlds, id: \.id) { world in
+                        ForEach(store.ownedMachines, id: \.id) { machine in
                             Button {
-                                store.addWorldToActiveRoom(world.id)
+                                store.addMachineToActiveRoom(machine.id)
                             } label: {
-                                Text("+ \(world.name ?? world.id)")
+                                Text("+ \(machine.name ?? machine.id)")
                                     .font(.system(size: CreoUITokens.typographySizeXs, weight: .medium))
                                     .foregroundStyle(theme.brandPrimary)
                                     .padding(.horizontal, 10)
@@ -136,11 +136,11 @@ struct RoomDetailSheet: View {
                 }
 
                 HStack(spacing: CreoUITokens.spacingXs) {
-                    CreoTextField("nd_...", text: $store.worldNodeDraft, size: .s)
+                    CreoTextField("nd_...", text: $store.machineNodeDraft, size: .s)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     CreoButton("追加", variant: .secondary, size: .s) {
-                        store.addWorldToActiveRoom(store.worldNodeDraft)
+                        store.addMachineToActiveRoom(store.machineNodeDraft)
                     }
                 }
             }

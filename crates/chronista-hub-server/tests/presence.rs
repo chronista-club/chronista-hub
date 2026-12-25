@@ -71,8 +71,8 @@ async fn shared_vp_node_is_listed_only_for_its_audience() -> Result<()> {
         users: vec![bob.usr_id.clone()],
         ..Default::default()
     };
-    let worlds = Audience {
-        worlds: names(&["nd_bob"]),
+    let machines = Audience {
+        machines: names(&["nd_bob"]),
         ..Default::default()
     };
     let groups = Audience {
@@ -81,7 +81,7 @@ async fn shared_vp_node_is_listed_only_for_its_audience() -> Result<()> {
     };
     for (id, aud) in [
         ("nd_s_users", &users),
-        ("nd_s_world", &worlds),
+        ("nd_s_machine", &machines),
         ("nd_s_group", &groups),
     ] {
         st.register_node_as(reg(
@@ -99,8 +99,8 @@ async fn shared_vp_node_is_listed_only_for_its_audience() -> Result<()> {
         node_ids(&st, &alice.viewer(BTreeSet::new())).await,
         vec![
             "vp-node:nd_s_group",
-            "vp-node:nd_s_users",
-            "vp-node:nd_s_world"
+            "vp-node:nd_s_machine",
+            "vp-node:nd_s_users"
         ]
     );
     assert_eq!(
@@ -109,8 +109,8 @@ async fn shared_vp_node_is_listed_only_for_its_audience() -> Result<()> {
     );
     assert_eq!(
         node_ids(&st, &bob.viewer(BTreeSet::from(["nd_bob".to_string()]))).await,
-        vec!["vp-node:nd_s_users", "vp-node:nd_s_world"],
-        "a world only counts when verified on the connection"
+        vec!["vp-node:nd_s_machine", "vp-node:nd_s_users"],
+        "a machine only counts when verified on the connection"
     );
     assert!(
         node_ids(&st, &carol.viewer(BTreeSet::new()))
@@ -431,7 +431,7 @@ mod http {
         assert_eq!(card["summary"]["statusText"], "deep work");
         assert_eq!(
             card["audience"],
-            json!({ "users": [], "worlds": [], "groups": [] })
+            json!({ "users": [], "machines": [], "groups": [] })
         );
 
         assert!(h.list(None).await.is_empty(), "anonymous sees public only");
@@ -456,34 +456,29 @@ mod http {
     }
 
     #[tokio::test]
-    async fn vp_world_ownership_is_guarded() {
+    async fn machine_ownership_is_guarded() {
         let h = hub().await;
         let alice = h.usr("sub|alice").await;
-        let world = json!({ "kind": "vp-world", "id": "nd_a", "visibility": "public" });
-        let (status, card) = h.put("sub|alice", world.clone()).await;
+        let machine = json!({ "kind": "machine", "id": "nd_a", "visibility": "public" });
+        let (status, card) = h.put("sub|alice", machine.clone()).await;
         assert_eq!(status, StatusCode::OK, "{card}");
         assert_eq!(card["owner"], alice);
 
-        let (status, _) = h.put("sub|bob", world.clone()).await;
+        let (status, _) = h.put("sub|bob", machine.clone()).await;
         assert_eq!(
             status,
             StatusCode::FORBIDDEN,
             "another owner cannot take over"
         );
         let (status, _) = h
-            .call(
-                "DELETE",
-                "/v1/presence/vp-world/nd_a",
-                Some("sub|bob"),
-                None,
-            )
+            .call("DELETE", "/v1/presence/machine/nd_a", Some("sub|bob"), None)
             .await;
         assert_eq!(status, StatusCode::FORBIDDEN, "another owner cannot remove");
 
         let (status, v) = h
             .call(
                 "DELETE",
-                "/v1/presence/vp-world/nd_a",
+                "/v1/presence/machine/nd_a",
                 Some("sub|alice"),
                 None,
             )
@@ -493,14 +488,14 @@ mod http {
         let (status, v) = h
             .call(
                 "DELETE",
-                "/v1/presence/vp-world/nd_a",
+                "/v1/presence/machine/nd_a",
                 Some("sub|alice"),
                 None,
             )
             .await;
         assert_eq!((status, v), (StatusCode::OK, json!({ "removed": false })));
         let (status, _) = h
-            .call("DELETE", "/v1/presence/vp-world/nd_a", None, None)
+            .call("DELETE", "/v1/presence/machine/nd_a", None, None)
             .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED);
         let (status, _) = h
@@ -524,7 +519,7 @@ mod http {
         .await
         .unwrap();
         let (status, _) = h
-            .put("sub|bob", json!({ "kind": "vp-world", "id": "nd_reg" }))
+            .put("sub|bob", json!({ "kind": "machine", "id": "nd_reg" }))
             .await;
         assert_eq!(
             status,
@@ -532,11 +527,11 @@ mod http {
             "a node registered by someone else"
         );
         let (status, _) = h
-            .put("sub|alice", json!({ "kind": "vp-world", "id": "nd_reg" }))
+            .put("sub|alice", json!({ "kind": "machine", "id": "nd_reg" }))
             .await;
         assert_eq!(status, StatusCode::OK);
 
-        let (status, _) = h.put("sub|alice", json!({ "kind": "vp-world" })).await;
+        let (status, _) = h.put("sub|alice", json!({ "kind": "machine" })).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "id is required");
         let (status, _) = h
             .put(
@@ -645,12 +640,12 @@ mod http {
         let (status, _) = h
             .put(
                 "sub|alice",
-                json!({ "kind": "vp-world", "id": "nd_a", "visibility": "shared", "audience": { "worlds": ["nd_bob"] } }),
+                json!({ "kind": "machine", "id": "nd_a", "visibility": "shared", "audience": { "machines": ["nd_bob"] } }),
             )
             .await;
         assert_eq!(status, StatusCode::OK);
         let req = Request::builder()
-            .uri("/v1/presence?node_id=nd_bob&verified_worlds=nd_bob")
+            .uri("/v1/presence?node_id=nd_bob&verified_machines=nd_bob")
             .header("authorization", format!("Bearer {}", user_jwt("sub|bob")))
             .header("x-node-id", "nd_bob")
             .body(Body::empty())
@@ -692,12 +687,10 @@ mod http {
         .await;
         h.put(
             "sub|alice",
-            json!({ "kind": "vp-world", "id": "nd_a", "visibility": "public" }),
+            json!({ "kind": "machine", "id": "nd_a", "visibility": "public" }),
         )
         .await;
-        let (_, v) = h
-            .call("GET", "/v1/presence?kind=vp-world", None, None)
-            .await;
+        let (_, v) = h.call("GET", "/v1/presence?kind=machine", None, None).await;
         assert_eq!(v["presence"].as_array().unwrap().len(), 1);
         assert_eq!(v["presence"][0]["id"], "nd_a");
     }
@@ -708,7 +701,7 @@ mod http {
         for body in [
             json!({ "kind": "human", "summary": { "mood": "x" } }),
             json!({ "kind": "human", "summary": { "app": "x".repeat(257) } }),
-            json!({ "kind": "vp-world", "id": "nd_a", "summary": { "lanes": vec!["l"; 33] } }),
+            json!({ "kind": "machine", "id": "nd_a", "summary": { "lanes": vec!["l"; 33] } }),
             json!({ "kind": "human", "visibility": "friends" }),
             json!({ "kind": "human", "colour": "red" }),
             json!({ "kind": "planet" }),
@@ -733,7 +726,7 @@ mod http {
     async fn sse_sends_a_snapshot_and_removed_on_downgrade() {
         let h = hub().await;
         let (status, _) = h
-            .put("sub|alice", json!({ "kind": "vp-world", "id": "nd_a", "visibility": "public", "summary": { "name": "A" } }))
+            .put("sub|alice", json!({ "kind": "machine", "id": "nd_a", "visibility": "public", "summary": { "name": "A" } }))
             .await;
         assert_eq!(status, StatusCode::OK);
 
@@ -744,18 +737,18 @@ mod http {
 
         h.put(
             "sub|alice",
-            json!({ "kind": "vp-world", "id": "nd_a", "visibility": "private" }),
+            json!({ "kind": "machine", "id": "nd_a", "visibility": "private" }),
         )
         .await;
         let (event, data) = carol.next().await;
         assert_eq!(event, "removed");
         assert_eq!(
             data,
-            json!({ "kind": "vp-world", "id": "nd_a" }),
+            json!({ "kind": "machine", "id": "nd_a" }),
             "no summary in removed"
         );
 
-        h.put("sub|alice", json!({ "kind": "vp-world", "id": "nd_a", "visibility": "public", "summary": { "name": "B" } }))
+        h.put("sub|alice", json!({ "kind": "machine", "id": "nd_a", "visibility": "public", "summary": { "name": "B" } }))
             .await;
         let (event, data) = carol.next().await;
         assert_eq!(event, "upserted");
@@ -765,7 +758,7 @@ mod http {
         assert_eq!(anon.next().await.1["presence"].as_array().unwrap().len(), 1);
         h.call(
             "DELETE",
-            "/v1/presence/vp-world/nd_a",
+            "/v1/presence/machine/nd_a",
             Some("sub|alice"),
             None,
         )
@@ -774,7 +767,7 @@ mod http {
             anon.next().await,
             (
                 "removed".to_string(),
-                json!({ "kind": "vp-world", "id": "nd_a" })
+                json!({ "kind": "machine", "id": "nd_a" })
             )
         );
     }
@@ -805,7 +798,7 @@ mod http {
 }
 
 // ---------------------------------------------------------------------------
-// Unison: presence channel + nodes の shared / verified world
+// Unison: presence channel + nodes の shared / verified machine
 // ---------------------------------------------------------------------------
 
 mod unison_surface {
@@ -946,17 +939,17 @@ mod unison_surface {
         req(
             &a,
             "Upsert",
-            json!({ "kind": "vp-world", "id": "nd_a", "visibility": "public" }),
+            json!({ "kind": "machine", "id": "nd_a", "visibility": "public" }),
         )
         .await?;
 
         let carol = client(&addr, Some("sub|carol")).await?;
         let c: UnisonChannel = carol.open_channel("presence").await?;
-        let snap = req(&c, "Subscribe", json!({ "kind": "vp-world" })).await?;
+        let snap = req(&c, "Subscribe", json!({ "kind": "machine" })).await?;
         assert_eq!(snap["event"], "snapshot");
         assert_eq!(snap["presence"][0]["id"], "nd_a");
 
-        req(&a, "Upsert", json!({ "kind": "vp-world", "id": "nd_a", "visibility": "public", "summary": { "activeLanes": 3 } })).await?;
+        req(&a, "Upsert", json!({ "kind": "machine", "id": "nd_a", "visibility": "public", "summary": { "activeLanes": 3 } })).await?;
         let ev = timeout(WAIT, c.recv()).await??;
         assert_eq!(ev.method, "upserted");
         assert_eq!(ev.payload_as_value()?["summary"]["activeLanes"], 3);
@@ -964,14 +957,14 @@ mod unison_surface {
         req(
             &a,
             "Upsert",
-            json!({ "kind": "vp-world", "id": "nd_a", "visibility": "private" }),
+            json!({ "kind": "machine", "id": "nd_a", "visibility": "private" }),
         )
         .await?;
         let ev = timeout(WAIT, c.recv()).await??;
         assert_eq!(ev.method, "removed");
         assert_eq!(
             ev.payload_as_value()?,
-            json!({ "kind": "vp-world", "id": "nd_a" })
+            json!({ "kind": "machine", "id": "nd_a" })
         );
 
         assert!(
@@ -999,7 +992,7 @@ mod unison_surface {
         req(
             &a,
             "Upsert",
-            json!({ "kind": "vp-world", "id": "nd_a", "visibility": "public" }),
+            json!({ "kind": "machine", "id": "nd_a", "visibility": "public" }),
         )
         .await?;
         assert_eq!(list(&b).await?[0]["liveness"], "connected");
@@ -1018,9 +1011,9 @@ mod unison_surface {
         Ok(())
     }
 
-    // Quint inv_no_unverified_world_spoof / Lean naive_claimed_worlds_leak_shared
+    // Quint inv_no_unverified_machine_spoof / Lean naive_claimed_machines_leak_shared
     #[tokio::test]
-    async fn shared_node_reaches_only_verified_worlds() -> Result<()> {
+    async fn shared_node_reaches_only_verified_machines() -> Result<()> {
         let (handle, addr, _st) = spawn(PresenceConfig::default()).await?;
 
         let bob = client(&addr, Some("sub|bob")).await?;
@@ -1040,12 +1033,12 @@ mod unison_surface {
             "Register",
             json!({
                 "node_id": "nd_alice", "handle": "alice-node", "name": "Alice",
-                "endpoints": ["[::1]:1"], "visibility": "shared", "audience": { "worlds": ["nd_bob"] },
+                "endpoints": ["[::1]:1"], "visibility": "shared", "audience": { "machines": ["nd_bob"] },
             }),
         )
         .await?;
         assert_eq!(r["visibility"], "shared", "{r}");
-        assert_eq!(r["audience"]["worlds"], json!(["nd_bob"]));
+        assert_eq!(r["audience"]["machines"], json!(["nd_bob"]));
 
         assert_eq!(discover_ids(&bob_nodes).await?, vec!["nd_alice", "nd_bob"]);
         let mine: Value = req(&alice_nodes, "Discover", json!({})).await?;
@@ -1056,7 +1049,7 @@ mod unison_surface {
             .find(|n| n["node_id"] == "nd_alice")
             .unwrap();
         assert_eq!(
-            own["audience"]["worlds"],
+            own["audience"]["machines"],
             json!(["nd_bob"]),
             "owner sees the audience"
         );
@@ -1088,12 +1081,12 @@ mod unison_surface {
 
         let bob_presence: UnisonChannel = bob.open_channel("presence").await?;
         let cards = list(&bob_presence).await?;
-        let world = cards
+        let machine = cards
             .iter()
             .find(|c| c["id"] == "nd_alice")
-            .expect("vp-world card reflected");
-        assert_eq!(world["kind"], "vp-world");
-        assert_eq!(world["summary"]["name"], "Alice");
+            .expect("machine card reflected");
+        assert_eq!(machine["kind"], "machine");
+        assert_eq!(machine["summary"]["name"], "Alice");
         let carol_presence: UnisonChannel = carol.open_channel("presence").await?;
         assert!(
             list(&carol_presence)
@@ -1182,7 +1175,7 @@ mod unison_surface {
         let nodes: UnisonChannel = alice.open_channel("nodes").await?;
         for (body, why) in [
             (
-                json!({ "node_id": "nd_y", "handle": "y", "visibility": "public", "audience": { "worlds": ["nd_z"] } }),
+                json!({ "node_id": "nd_y", "handle": "y", "visibility": "public", "audience": { "machines": ["nd_z"] } }),
                 "audience needs shared",
             ),
             (

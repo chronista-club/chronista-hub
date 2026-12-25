@@ -93,7 +93,7 @@ enum EngineCommand {
         visibility: Visibility,
         audience_groups: Vec<String>,
         audience_users: Vec<String>,
-        audience_worlds: Vec<String>,
+        audience_machines: Vec<String>,
     },
     ClearMyPresence,
     CreateOrg {
@@ -141,11 +141,11 @@ enum EngineCommand {
         room_id: String,
         user: String,
     },
-    AddWorld {
+    AddMachine {
         room_id: String,
         node_id: String,
     },
-    RemoveWorld {
+    RemoveMachine {
         room_id: String,
         node_id: String,
     },
@@ -1134,13 +1134,13 @@ async fn execute_engine_command(
             visibility,
             audience_groups,
             audience_users,
-            audience_worlds,
+            audience_machines,
         } => {
             let summary = HumanSummary { app, status_text };
             let audience = match visibility {
                 Visibility::Shared => Some(Audience {
                     users: audience_users,
-                    worlds: audience_worlds,
+                    machines: audience_machines,
                     groups: audience_groups,
                 }),
                 Visibility::Public | Visibility::Private => None,
@@ -1241,17 +1241,17 @@ async fn execute_engine_command(
             refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
             Ok(())
         }
-        EngineCommand::AddWorld { room_id, node_id } => {
+        EngineCommand::AddMachine { room_id, node_id } => {
             engine
-                .add_world(&room_id, &node_id)
+                .add_machine(&room_id, &node_id)
                 .await
                 .map_err(map_lobby_err)?;
             refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
             Ok(())
         }
-        EngineCommand::RemoveWorld { room_id, node_id } => {
+        EngineCommand::RemoveMachine { room_id, node_id } => {
             engine
-                .remove_world(&room_id, &node_id)
+                .remove_machine(&room_id, &node_id)
                 .await
                 .map_err(map_lobby_err)?;
             refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
@@ -1552,7 +1552,7 @@ impl AppleHubController {
         visibility: AppleVisibility,
         audience_groups: Vec<String>,
         audience_users: Vec<String>,
-        audience_worlds: Vec<String>,
+        audience_machines: Vec<String>,
     ) -> Result<(), AppleFfiError> {
         self.send_rpc(EngineCommand::SetMyPresence {
             status_text,
@@ -1560,7 +1560,7 @@ impl AppleHubController {
             visibility: visibility.into(),
             audience_groups,
             audience_users,
-            audience_worlds,
+            audience_machines,
         })
         .await
     }
@@ -1663,17 +1663,17 @@ impl AppleHubController {
             .await
     }
 
-    pub async fn add_world(&self, room_id: String, node_id: String) -> Result<(), AppleFfiError> {
-        self.send_rpc(EngineCommand::AddWorld { room_id, node_id })
+    pub async fn add_machine(&self, room_id: String, node_id: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::AddMachine { room_id, node_id })
             .await
     }
 
-    pub async fn remove_world(
+    pub async fn remove_machine(
         &self,
         room_id: String,
         node_id: String,
     ) -> Result<(), AppleFfiError> {
-        self.send_rpc(EngineCommand::RemoveWorld { room_id, node_id })
+        self.send_rpc(EngineCommand::RemoveMachine { room_id, node_id })
             .await
     }
 

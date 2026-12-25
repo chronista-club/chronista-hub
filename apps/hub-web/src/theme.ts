@@ -1,8 +1,19 @@
-/** テーマの一覧はロビー（デスクトップ / Apple）と共有する。選んだテーマは localStorage に残す。 */
+/**
+ * テーマの一覧と解決（6 スタイル × システム / ライト / ダーク）はロビー（デスクトップ / Apple）と共有する。
+ * 選んだ `{family}-{mode}` は localStorage に残し、`<html data-theme>` には解決済みの `{family}-{light|dark}` を置く。
+ */
 import { applyDocumentTheme, normalizeTheme, type LobbyThemeId } from "../../lobby-desktop/ui/src/theme";
 import type { KeyValue } from "./auth";
 
-export { LOBBY_THEMES, normalizeTheme, type LobbyThemeId } from "../../lobby-desktop/ui/src/theme";
+export {
+  applyDocumentTheme,
+  LOBBY_THEMES,
+  normalizeTheme,
+  observeSystemLightMode,
+  resolveEffectiveTheme,
+  systemPrefersLight,
+  type LobbyThemeId,
+} from "../../lobby-desktop/ui/src/theme";
 
 const KEY = "hub.theme";
 

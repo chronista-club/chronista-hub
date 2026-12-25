@@ -61,7 +61,7 @@ impl Storage {
         self.names_by_record("user", "usr_id", "handle", ids).await
     }
 
-    /// 人の発言に `senderHandle` を添える。World（`vp-world`）の発言は `None` のまま。
+    /// 人の発言に `senderHandle` を添える。Machine（`machine`）の発言は `None` のまま。
     pub(crate) async fn attach_sender_handles(
         &self,
         messages: &mut [RoomMessage],

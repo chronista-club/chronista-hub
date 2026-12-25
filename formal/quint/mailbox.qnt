@@ -19,20 +19,20 @@ module mailbox {
 
   type State = {
     messages: str -> List[Message], last: str -> int,
-    pending: str -> int, member: bool, worldEnrolled: bool, worldVerified: bool,
+    pending: str -> int, member: bool, machineEnrolled: bool, machineVerified: bool,
     online: bool, subscribed: bool, cached: bool, cursor: str -> int,
     highWater: str -> int,
     page: List[Message], expectedPage: List[Message], leaked: bool,
     revoked: bool, skipped: bool
   }
   var s: State
-  val access = s.member or (s.worldEnrolled and s.worldVerified)
+  val access = s.member or (s.machineEnrolled and s.machineVerified)
   val allowed = if (RECHECK_ACCESS) access else s.cached
   def unread(r: str): List[Message] = s.messages.get(r).select(m => m.seq > s.cursor.get(r))
 
   action init = s' = {
     messages: ROOMS.mapBy(_ => EMPTY), last: ROOMS.mapBy(_ => 0),
-    pending: ROOMS.mapBy(_ => 0), member: true, worldEnrolled: false, worldVerified: false,
+    pending: ROOMS.mapBy(_ => 0), member: true, machineEnrolled: false, machineVerified: false,
     online: true, subscribed: false, cached: true, cursor: ROOMS.mapBy(_ => 0),
     highWater: ROOMS.mapBy(_ => 0),
     page: EMPTY, expectedPage: EMPTY, leaked: false, revoked: false, skipped: false
@@ -48,7 +48,7 @@ module mailbox {
     val n = s.last.get(r) + 1
     s' = { ...s, last: s.last.set(r, n),
       messages: s.messages.set(r, s.messages.get(r).append(
-        { seq: n, body: "text", target: "agent@world", deleted: false })) }
+        { seq: n, body: "text", target: "agent@machine", deleted: false })) }
   }
   action CommitPrepared(r: str): bool = all {
     s.pending.get(r) > 0,
@@ -56,7 +56,7 @@ module mailbox {
     val n = if (ATOMIC_SEQUENCE) s.last.get(r) + 1 else s.pending.get(r)
     s' = { ...s, pending: s.pending.set(r, 0), last: s.last.set(r, n),
       messages: s.messages.set(r, s.messages.get(r).append(
-        { seq: n, body: "text", target: "agent@world", deleted: false })) }
+        { seq: n, body: "text", target: "agent@machine", deleted: false })) }
   }
   action Delete(r: str, i: int): bool = all {
     i >= 0, i < s.messages.get(r).length(),
@@ -76,10 +76,10 @@ module mailbox {
   }
   action Join = s' = { ...s, member: true, cached: true }
   action LeaveOrRemove = s' = { ...s, member: false }
-  action RegisterWorld = s' = { ...s, worldVerified: true }
-  action EnrollWorld = s' = { ...s, worldEnrolled: true }
-  action ExcludeWorld = s' = { ...s, worldEnrolled: false }
-  action LoseVerification = s' = { ...s, worldVerified: false }
+  action RegisterMachine = s' = { ...s, machineVerified: true }
+  action EnrollMachine = s' = { ...s, machineEnrolled: true }
+  action ExcludeMachine = s' = { ...s, machineEnrolled: false }
+  action LoseVerification = s' = { ...s, machineVerified: false }
 
   // Both HTTP reads and pending subscription messages use the current access guard.
   action Fetch(r: str): bool = all {
@@ -112,8 +112,8 @@ module mailbox {
     nondet i = Set(0, 1, 2, 3).oneOf()
     nondet resume = Set(0, 1, 2, 3, 4, 5, 6).oneOf()
     any { Prepare(r), Append(r), CommitPrepared(r), Delete(r, i),
-      ResumeFrom(r, resume), Sleep, Wake, Subscribe, Join, LeaveOrRemove, RegisterWorld, EnrollWorld,
-      ExcludeWorld, LoseVerification, Fetch(r), Deliver(r) }
+      ResumeFrom(r, resume), Sleep, Wake, Subscribe, Join, LeaveOrRemove, RegisterMachine, EnrollMachine,
+      ExcludeMachine, LoseVerification, Fetch(r), Deliver(r) }
   }
 
   val inv_contiguous_sequence = ROOMS.forall(r =>
@@ -154,10 +154,10 @@ module mailbox {
   run leaveTest = init.then(Subscribe).then(LeaveOrRemove).then(Append("roomA"))
     .then(Deliver("roomA"))
     .expect(s.leaked == not(RECHECK_ACCESS) and s.revoked == RECHECK_ACCESS)
-  run worldExclusionTest = init.then(RegisterWorld).then(EnrollWorld).then(LeaveOrRemove)
-    .then(Subscribe).then(ExcludeWorld).then(Append("roomA")).then(Deliver("roomA"))
+  run machineExclusionTest = init.then(RegisterMachine).then(EnrollMachine).then(LeaveOrRemove)
+    .then(Subscribe).then(ExcludeMachine).then(Append("roomA")).then(Deliver("roomA"))
     .expect(s.leaked == not(RECHECK_ACCESS) and s.revoked == RECHECK_ACCESS)
-  run verificationLossTest = init.then(RegisterWorld).then(EnrollWorld).then(LeaveOrRemove)
+  run verificationLossTest = init.then(RegisterMachine).then(EnrollMachine).then(LeaveOrRemove)
     .then(Subscribe).then(LoseVerification).then(Append("roomA")).then(Deliver("roomA"))
     .expect(s.leaked == not(RECHECK_ACCESS) and s.revoked == RECHECK_ACCESS)
 }

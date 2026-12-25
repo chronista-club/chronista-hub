@@ -13,7 +13,7 @@ def isStandard : RoomKind → Bool
   | .direct => false
 
 -- 二択（すりガラス無し）: 公開 standard Room は匿名を含む全員が読める。
--- それ以外は従来の Room アクセス（直接/Org の active member、検証済み在籍 World）。
+-- それ以外は従来の Room アクセス（直接/Org の active member、検証済み在籍 Machine）。
 def canReadRoom (isPublic : Bool) (k : RoomKind) (s : RoomScope)
     (rm om : Nat → MemberState) (ws : List Nat) (v : RoomAuthzCore.Viewer) : Bool :=
   (isPublic && isStandard k) || canAccessRoom s rm ws om v
@@ -67,11 +67,11 @@ theorem unpublish_revokes_non_member (k : RoomKind) (s : RoomScope)
   | independent =>
     change (isActive (rm u) || false || anyMem ws vw) = false
     rw [hr]
-    exact disjoint_worlds ws vw hw
+    exact disjoint_machines ws vw hw
   | orgScoped o =>
     change (isActive (rm u) || isActive (om u) || anyMem ws vw) = false
     rw [hr, ho]
-    exact disjoint_worlds ws vw hw
+    exact disjoint_machines ws vw hw
 #print axioms unpublish_revokes_non_member
 
 theorem anonymous_cannot_post_public_room (s : RoomScope) (rm om : Nat → MemberState)
@@ -86,11 +86,11 @@ theorem public_room_non_member_cannot_post (s : RoomScope) (rm om : Nat → Memb
   | independent =>
     change (isActive (rm u) || false || anyMem ws []) = false
     rw [hr]
-    exact disjoint_worlds ws [] (fun _ _ hv => nomatch hv)
+    exact disjoint_machines ws [] (fun _ _ hv => nomatch hv)
   | orgScoped o =>
     change (isActive (rm u) || isActive (om u) || anyMem ws []) = false
     rw [hr, ho]
-    exact disjoint_worlds ws [] (fun _ _ hv => nomatch hv)
+    exact disjoint_machines ws [] (fun _ _ hv => nomatch hv)
 #print axioms public_room_non_member_cannot_post
 
 theorem join_public_then_can_post (s : RoomScope) (rm om : Nat → MemberState)
@@ -129,7 +129,7 @@ def directParty (opener : Nat) (targetSide : Nat → Bool) : RoomAuthzCore.Viewe
   | .anonymous => false
   | .authenticated u _ => natEq u opener || targetSide u
 
--- 個人宛て窓口の membership: 開いた人と相手の 2 人だけ。World は在籍させない（ws = []）。
+-- 個人宛て窓口の membership: 開いた人と相手の 2 人だけ。Machine は在籍させない（ws = []）。
 def partyMembers (opener target : Nat) : Nat → MemberState :=
   fun x => stateOf (natEq x opener || natEq x target)
 

@@ -351,22 +351,22 @@ impl Storage {
     pub async fn accessible_rooms(
         &self,
         user: &str,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
     ) -> anyhow::Result<Vec<Room>> {
         self.room_query(&format!("SELECT {ROOM_FIELDS} FROM room WHERE
             room_id IN (SELECT VALUE room_id FROM room_member WHERE member_user = $user)
             OR org_user IN (SELECT VALUE org_user FROM org_membership WHERE member_user = $user AND role IN ['owner','admin','member'])
-            OR room_id IN (SELECT VALUE room_id FROM room_world WHERE node_id IN $worlds)
-            ORDER BY created_at, room_id"), json!({"user":user,"worlds":worlds})).await
+            OR room_id IN (SELECT VALUE room_id FROM room_machine WHERE node_id IN $machines)
+            ORDER BY created_at, room_id"), json!({"user":user,"machines":machines})).await
     }
 
     pub async fn room_groups(
         &self,
         user: &str,
-        worlds: &BTreeSet<String>,
+        machines: &BTreeSet<String>,
     ) -> anyhow::Result<BTreeSet<String>> {
         Ok(self
-            .accessible_rooms(user, worlds)
+            .accessible_rooms(user, machines)
             .await?
             .into_iter()
             .map(|r| r.room_id)
@@ -431,9 +431,9 @@ impl Storage {
         .await
     }
 
-    pub async fn room_worlds(&self, room: &str) -> anyhow::Result<Vec<String>> {
+    pub async fn room_machines(&self, room: &str) -> anyhow::Result<Vec<String>> {
         self.room_query(
-            "SELECT VALUE node_id FROM room_world WHERE room_id = $room",
+            "SELECT VALUE node_id FROM room_machine WHERE room_id = $room",
             json!({"room":room}),
         )
         .await
@@ -538,7 +538,7 @@ impl Storage {
                 IF $target_role = 'owner' AND $owners <= 1 {
                     IF array::len((SELECT VALUE member_user FROM room_member WHERE room_id = $scope)) > 1 { THROW 'rooms:conflict' };
                     DELETE room_invite WHERE room_id = $scope;
-                    DELETE room_world WHERE room_id = $scope;
+                    DELETE room_machine WHERE room_id = $scope;
                     DELETE room_ban WHERE room_id = $scope;
                     DELETE room_message WHERE room_id = $scope;
                     DELETE type::record('room', $scope);
@@ -566,7 +566,7 @@ impl Storage {
             COMMIT TRANSACTION;", scope.context()), json!({"scope":scope.id(),"actor":actor,"target":target})).await
     }
 
-    pub async fn change_room_world(
+    pub async fn change_room_machine(
         &self,
         room: &str,
         caller: &crate::presence::Caller,
@@ -576,10 +576,10 @@ impl Storage {
     ) -> anyhow::Result<()> {
         let operation = if enroll {
             "IF NOT ($enroller) OR NOT ($owns) OR ($room.kind ?? 'standard') = 'direct' { THROW 'rooms:forbidden' };
-             CREATE room_world CONTENT { room_id: $scope, node_id: $node, added_by: $actor };"
+             CREATE room_machine CONTENT { room_id: $scope, node_id: $node, added_by: $actor };"
         } else {
             "IF NOT ($manager) AND NOT ($owns) { THROW 'rooms:forbidden' };
-             DELETE room_world WHERE room_id = $scope AND node_id = $node;"
+             DELETE room_machine WHERE room_id = $scope AND node_id = $node;"
         };
         self.room_transaction(&format!("BEGIN TRANSACTION; {ROOM_CONTEXT}
             LET $persisted = (SELECT VALUE owner FROM hub_resource WHERE rid = 'vp-node:' + $node)[0];

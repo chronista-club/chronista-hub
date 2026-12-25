@@ -14,11 +14,11 @@ HTTP の改名分岐（`rename_handle`）は Unison には出さない。
 `rooms::ops` が Organization / Room 管理の唯一の実装。`resolve_room_account` による相手解決、
 storage のトランザクション（認可は SurrealQL 側）、membership を変える操作の直後の `PresenceHub::bump_memberships`
 をここにまとめ、HTTP ハンドラは状態コードへの写像だけ、Unison は `{ error }` への写像だけを行う。
-`room_detail` は Caller の直接/Org membership を先に見て、空でない検証済み World 集合があるときだけ
-`room_groups(usr, worlds)` を引く。HTTP からは空集合を渡すため挙動は変わらない。
+`room_detail` は Caller の直接/Org membership を先に見て、空でない検証済み Machine 集合があるときだけ
+`room_groups(usr, machines)` を引く。HTTP からは空集合を渡すため挙動は変わらない。
 
 `serve_rooms` は従来どおり 1 要求ごとに Caller を解決し直し、`verification_gate.read()` の中で `handle_rooms` を呼ぶ。
-nodes / presence チャネルの World 検証変更（write 側）と DB トランザクションが直列化される。
+nodes / presence チャネルの Machine 検証変更（write 側）と DB トランザクションが直列化される。
 `RoomsRequest` は全メソッドの引数を 1 つの `deny_unknown_fields` 構造体で受ける。
 `serve_account` は接続の principal から sub を取り、`ensure_user` してから `handle_account` へ渡す。
 
@@ -44,7 +44,7 @@ flowchart LR
 
 - actor タスク 1 つが `Phase`（`Online` / `Waiting { at, attempt }` / `Suspended`）、接続、購読、
   `DesiredPresence`、アクティブ Room の `RoomBuffer` を持つ。状態を変えるたびに `LobbySnapshot` を `send_replace` する。
-- 管理系 RPC（Org / Room / World / handle / 呼び名）は actor を塞がないよう、公開中の `Arc<Link>` を
+- 管理系 RPC（Org / Room / Machine / handle / 呼び名）は actor を塞がないよう、公開中の `Arc<Link>` を
   呼び出し側タスクで直接使い、終わったら `Refresh` コマンドで一覧を取り直してから戻る。
 - 購読は `UnisonPresenceSubscription` と `UnisonRoomSubscription` がそれぞれ専用 stream を持つ（SDK の既存方針）。
   actor は `select!` でコマンド・2 つの購読・`ClientConnectionEvent` を待つ。どの受信も mpsc 経由で取り消し安全。

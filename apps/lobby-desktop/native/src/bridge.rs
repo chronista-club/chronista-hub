@@ -200,7 +200,7 @@ pub enum UiCommand {
         #[serde(default)]
         audience_users: Vec<String>,
         #[serde(default)]
-        audience_worlds: Vec<String>,
+        audience_machines: Vec<String>,
     },
     ClearMyPresence,
     #[serde(rename_all = "camelCase")]
@@ -255,12 +255,12 @@ pub enum UiCommand {
         user: String,
     },
     #[serde(rename_all = "camelCase")]
-    AddWorld {
+    AddMachine {
         room_id: String,
         node_id: String,
     },
     #[serde(rename_all = "camelCase")]
-    RemoveWorld {
+    RemoveMachine {
         room_id: String,
         node_id: String,
     },
@@ -1190,13 +1190,13 @@ async fn execute_engine_command(
             visibility,
             audience_groups,
             audience_users,
-            audience_worlds,
+            audience_machines,
         } => {
             let summary = HumanSummary { app, status_text };
             let audience = match visibility {
                 Visibility::Shared => Some(Audience {
                     users: audience_users,
-                    worlds: audience_worlds,
+                    machines: audience_machines,
                     groups: audience_groups,
                 }),
                 Visibility::Public | Visibility::Private => None,
@@ -1295,17 +1295,17 @@ async fn execute_engine_command(
             refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
             Ok(())
         }
-        UiCommand::AddWorld { room_id, node_id } => {
+        UiCommand::AddMachine { room_id, node_id } => {
             engine
-                .add_world(&room_id, &node_id)
+                .add_machine(&room_id, &node_id)
                 .await
                 .map_err(map_err)?;
             refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;
             Ok(())
         }
-        UiCommand::RemoveWorld { room_id, node_id } => {
+        UiCommand::RemoveMachine { room_id, node_id } => {
             engine
-                .remove_world(&room_id, &node_id)
+                .remove_machine(&room_id, &node_id)
                 .await
                 .map_err(map_err)?;
             refresh_room_detail_in_bg(engine, generation, tx, &room_id).await;

@@ -3,7 +3,7 @@ import RoomAuthzCore
 namespace MailboxCore
 open PresenceCore RoomAuthzCore
 
--- IDs and payloads are abstract; World verification is supplied by the connection.
+-- IDs and payloads are abstract; Machine verification is supplied by the connection.
 def canRead := canAccessRoom
 
 def canPostHuman (s : RoomScope) (rm om : Nat → MemberState) (ws : List Nat)
@@ -12,37 +12,37 @@ def canPostHuman (s : RoomScope) (rm om : Nat → MemberState) (ws : List Nat)
   | .anonymous => false
   | .authenticated u _ => canAccessRoom s rm ws om (.authenticated u [])
 
-def canPostWorld (ws : List Nat) (w : Nat) : RoomAuthzCore.Viewer → Bool
+def canPostMachine (ws : List Nat) (w : Nat) : RoomAuthzCore.Viewer → Bool
   | .anonymous => false
   | .authenticated _ verified => natMem w verified && natMem w ws
 
-theorem world_only_cannot_post_as_human (ws verified : List Nat) (u : Nat) :
+theorem machine_only_cannot_post_as_human (ws verified : List Nat) (u : Nat) :
     canPostHuman .independent (fun _ => .none) (fun _ => .none) ws
       (.authenticated u verified) = false :=
-  disjoint_worlds ws [] (fun _ _ hv => nomatch hv)
-#print axioms world_only_cannot_post_as_human
+  disjoint_machines ws [] (fun _ _ hv => nomatch hv)
+#print axioms machine_only_cannot_post_as_human
 
 inductive Sender where
-  | human (usr : Nat) | world (node : Nat)
+  | human (usr : Nat) | machine (node : Nat)
 
--- HTTP and Unison without as_world use current World owner/delegate authority.
-def ownedSender (ownsWorld : Nat → Bool) : Sender → RoomAuthzCore.Viewer → Bool
+-- HTTP and Unison without as_machine use current Machine owner/delegate authority.
+def ownedSender (ownsMachine : Nat → Bool) : Sender → RoomAuthzCore.Viewer → Bool
   | _, .anonymous => false
   | .human u, .authenticated actor _ => natEq actor u
-  | .world w, .authenticated _ _ => ownsWorld w
+  | .machine w, .authenticated _ _ => ownsMachine w
 
--- With as_world, even managers must match that verified World exactly.
+-- With as_machine, even managers must match that verified Machine exactly.
 def deleteMessage (access manager : Bool) (sender : Sender)
-    (v : RoomAuthzCore.Viewer) (ownsWorld : Nat → Bool) (asWorld : Option Nat) : Bool :=
+    (v : RoomAuthzCore.Viewer) (ownsMachine : Nat → Bool) (asMachine : Option Nat) : Bool :=
   match v with
   | .anonymous => false
   | .authenticated _ verified =>
-    match asWorld with
-    | none => access && (ownedSender ownsWorld sender v || manager)
+    match asMachine with
+    | none => access && (ownedSender ownsMachine sender v || manager)
     | some w => access && natMem w verified &&
       match sender with
       | .human _ => false
-      | .world id => natEq w id
+      | .machine id => natEq w id
 
 theorem anonymous_cannot_delete_message (access manager : Bool) (s : Sender)
     (owns : Nat → Bool) (w : Option Nat) :
@@ -58,52 +58,52 @@ theorem ordinary_delete_requires_sender_or_manager (access manager : Bool) (s : 
   | true => exact or_true_cases _ _ h
 #print axioms ordinary_delete_requires_sender_or_manager
 
-theorem world_owner_or_delegate_can_delete (u w : Nat) (verified : List Nat)
+theorem machine_owner_or_delegate_can_delete (u w : Nat) (verified : List Nat)
     (owns : Nat → Bool) (h : owns w = true) :
-    deleteMessage true false (.world w) (.authenticated u verified) owns none = true := by
+    deleteMessage true false (.machine w) (.authenticated u verified) owns none = true := by
   change (owns w || false) = true
   rw [h]
   rfl
-#print axioms world_owner_or_delegate_can_delete
+#print axioms machine_owner_or_delegate_can_delete
 
-theorem verified_world_alone_cannot_delete_without_as_world (u w : Nat)
+theorem verified_machine_alone_cannot_delete_without_as_machine (u w : Nat)
     (verified : List Nat) (owns : Nat → Bool) (h : owns w = false) :
-    deleteMessage true false (.world w) (.authenticated u verified) owns none = false := by
+    deleteMessage true false (.machine w) (.authenticated u verified) owns none = false := by
   change (owns w || false) = false
   rw [h]
   rfl
-#print axioms verified_world_alone_cannot_delete_without_as_world
+#print axioms verified_machine_alone_cannot_delete_without_as_machine
 
-theorem as_world_cannot_delete_human_message (access manager : Bool) (u w sender : Nat)
+theorem as_machine_cannot_delete_human_message (access manager : Bool) (u w sender : Nat)
     (verified : List Nat) (owns : Nat → Bool) :
     deleteMessage access manager (.human sender) (.authenticated u verified) owns (some w) = false := by
   change (access && natMem w verified && false) = false
   cases access <;> cases natMem w verified <;> rfl
-#print axioms as_world_cannot_delete_human_message
+#print axioms as_machine_cannot_delete_human_message
 
-theorem as_world_cannot_delete_other_world (access manager : Bool) (u w sender : Nat)
+theorem as_machine_cannot_delete_other_machine (access manager : Bool) (u w sender : Nat)
     (verified : List Nat) (owns : Nat → Bool) (h : w ≠ sender) :
-    deleteMessage access manager (.world sender) (.authenticated u verified) owns (some w) = false := by
+    deleteMessage access manager (.machine sender) (.authenticated u verified) owns (some w) = false := by
   change (access && natMem w verified && natEq w sender) = false
   rw [natEq_false_of_ne w sender h]
   cases access <;> cases natMem w verified <;> rfl
-#print axioms as_world_cannot_delete_other_world
+#print axioms as_machine_cannot_delete_other_machine
 
-theorem as_world_requires_verification (access manager : Bool) (u w sender : Nat)
+theorem as_machine_requires_verification (access manager : Bool) (u w sender : Nat)
     (verified : List Nat) (owns : Nat → Bool) (h : natMem w verified = false) :
-    deleteMessage access manager (.world sender) (.authenticated u verified) owns (some w) = false := by
+    deleteMessage access manager (.machine sender) (.authenticated u verified) owns (some w) = false := by
   change (access && natMem w verified && natEq w sender) = false
   rw [h]
   cases access <;> rfl
-#print axioms as_world_requires_verification
+#print axioms as_machine_requires_verification
 
-theorem matching_verified_world_can_delete (u w : Nat) (verified : List Nat)
+theorem matching_verified_machine_can_delete (u w : Nat) (verified : List Nat)
     (owns : Nat → Bool) (h : natMem w verified = true) :
-    deleteMessage true false (.world w) (.authenticated u verified) owns (some w) = true := by
+    deleteMessage true false (.machine w) (.authenticated u verified) owns (some w) = true := by
   change (true && natMem w verified && natEq w w) = true
   rw [h, natEq_refl]
   rfl
-#print axioms matching_verified_world_can_delete
+#print axioms matching_verified_machine_can_delete
 
 structure Message where
   seq : Nat
@@ -127,7 +127,7 @@ theorem anonymous_cannot_read_or_post (s : RoomScope) (rm om : Nat → MemberSta
     (ws : List Nat) (w : Nat) :
     canRead s rm ws om .anonymous = false ∧
     canPostHuman s rm om ws .anonymous = false ∧
-    canPostWorld ws w .anonymous = false := ⟨rfl, rfl, rfl⟩
+    canPostMachine ws w .anonymous = false := ⟨rfl, rfl, rfl⟩
 #print axioms anonymous_cannot_read_or_post
 
 theorem inactive_cannot_read_or_post (s : RoomScope) (rm om : Nat → MemberState)
@@ -141,11 +141,11 @@ theorem inactive_cannot_read_or_post (s : RoomScope) (rm om : Nat → MemberStat
     | independent =>
       change (isActive (rm u) || false || anyMem ws verified) = false
       rw [hr]
-      exact disjoint_worlds ws verified hw
+      exact disjoint_machines ws verified hw
     | orgScoped _ =>
       change (isActive (rm u) || isActive (om u) || anyMem ws verified) = false
       rw [hr, ho]
-      exact disjoint_worlds ws verified hw
+      exact disjoint_machines ws verified hw
   constructor
   · exact h
   · change canAccessRoom s rm ws om (.authenticated u []) = false
@@ -153,11 +153,11 @@ theorem inactive_cannot_read_or_post (s : RoomScope) (rm om : Nat → MemberStat
     | independent =>
       change (isActive (rm u) || false || anyMem ws []) = false
       rw [hr]
-      exact disjoint_worlds ws [] (fun _ _ hv => nomatch hv)
+      exact disjoint_machines ws [] (fun _ _ hv => nomatch hv)
     | orgScoped _ =>
       change (isActive (rm u) || isActive (om u) || anyMem ws []) = false
       rw [hr, ho]
-      exact disjoint_worlds ws [] (fun _ _ hv => nomatch hv)
+      exact disjoint_machines ws [] (fun _ _ hv => nomatch hv)
 #print axioms inactive_cannot_read_or_post
 
 theorem pending_invite_cannot_read_or_post :
@@ -174,24 +174,24 @@ theorem departed_member_cannot_read_or_post :
       (.authenticated 1 []) = false := ⟨rfl, rfl⟩
 #print axioms departed_member_cannot_read_or_post
 
-theorem unverified_world_cannot_post (ws verified : List Nat) (u w : Nat)
-    (h : natMem w verified = false) : canPostWorld ws w (.authenticated u verified) = false :=
+theorem unverified_machine_cannot_post (ws verified : List Nat) (u w : Nat)
+    (h : natMem w verified = false) : canPostMachine ws w (.authenticated u verified) = false :=
   and_false_left _ _ h
-#print axioms unverified_world_cannot_post
+#print axioms unverified_machine_cannot_post
 
-theorem unenrolled_world_cannot_post (ws verified : List Nat) (u w : Nat)
-    (h : natMem w ws = false) : canPostWorld ws w (.authenticated u verified) = false := by
+theorem unenrolled_machine_cannot_post (ws verified : List Nat) (u w : Nat)
+    (h : natMem w ws = false) : canPostMachine ws w (.authenticated u verified) = false := by
   change (natMem w verified && natMem w ws) = false
   rw [h]
   cases natMem w verified <;> rfl
-#print axioms unenrolled_world_cannot_post
+#print axioms unenrolled_machine_cannot_post
 
 theorem deletion_requires_current_access (manager : Bool) (sender : Sender)
-    (v : RoomAuthzCore.Viewer) (owns : Nat → Bool) (asWorld : Option Nat) :
-    deleteMessage false manager sender v owns asWorld = false := by
+    (v : RoomAuthzCore.Viewer) (owns : Nat → Bool) (asMachine : Option Nat) :
+    deleteMessage false manager sender v owns asMachine = false := by
   cases v with
   | anonymous => rfl
-  | authenticated u verified => cases asWorld <;> rfl
+  | authenticated u verified => cases asMachine <;> rfl
 #print axioms deletion_requires_current_access
 
 theorem foreign_human_cannot_delete (actor sender : Nat) (verified : List Nat)

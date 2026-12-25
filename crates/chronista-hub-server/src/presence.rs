@@ -23,8 +23,8 @@ const MAX_ID: usize = 128;
 pub enum PresenceKind {
     #[serde(rename = "human")]
     Human,
-    #[serde(rename = "vp-world")]
-    VpWorld,
+    #[serde(rename = "machine")]
+    Machine,
     #[serde(rename = "club-field")]
     ClubField,
 }
@@ -33,7 +33,7 @@ impl PresenceKind {
     pub fn as_str(&self) -> &'static str {
         match self {
             PresenceKind::Human => "human",
-            PresenceKind::VpWorld => "vp-world",
+            PresenceKind::Machine => "machine",
             PresenceKind::ClubField => "club-field",
         }
     }
@@ -41,7 +41,7 @@ impl PresenceKind {
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "human" => Some(PresenceKind::Human),
-            "vp-world" => Some(PresenceKind::VpWorld),
+            "machine" => Some(PresenceKind::Machine),
             "club-field" => Some(PresenceKind::ClubField),
             _ => None,
         }
@@ -54,14 +54,14 @@ pub struct Audience {
     #[serde(default)]
     pub users: Vec<String>,
     #[serde(default)]
-    pub worlds: Vec<String>,
+    pub machines: Vec<String>,
     #[serde(default)]
     pub groups: Vec<String>,
 }
 
 impl Audience {
     pub fn is_empty(&self) -> bool {
-        self.users.is_empty() && self.worlds.is_empty() && self.groups.is_empty()
+        self.users.is_empty() && self.machines.is_empty() && self.groups.is_empty()
     }
 }
 
@@ -98,7 +98,7 @@ pub struct HumanSummary {
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-pub struct VpWorldSummary {
+pub struct MachineSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,7 +106,7 @@ pub struct VpWorldSummary {
     #[serde(default)]
     pub lanes: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub has_world_agent: Option<bool>,
+    pub has_machine_agent: Option<bool>,
     #[serde(default)]
     pub endpoints: Vec<String>,
 }
@@ -127,7 +127,7 @@ pub struct ClubFieldSummary {
 #[derive(Debug, Clone, PartialEq)]
 pub enum PresenceSummary {
     Human(HumanSummary),
-    VpWorld(VpWorldSummary),
+    Machine(MachineSummary),
     ClubField(ClubFieldSummary),
 }
 
@@ -135,7 +135,7 @@ impl PresenceSummary {
     pub fn empty(kind: PresenceKind) -> Self {
         match kind {
             PresenceKind::Human => PresenceSummary::Human(HumanSummary::default()),
-            PresenceKind::VpWorld => PresenceSummary::VpWorld(VpWorldSummary::default()),
+            PresenceKind::Machine => PresenceSummary::Machine(MachineSummary::default()),
             PresenceKind::ClubField => PresenceSummary::ClubField(ClubFieldSummary::default()),
         }
     }
@@ -151,7 +151,7 @@ impl PresenceSummary {
         }
         let s = match kind {
             PresenceKind::Human => PresenceSummary::Human(de(v)?),
-            PresenceKind::VpWorld => PresenceSummary::VpWorld(de(v)?),
+            PresenceKind::Machine => PresenceSummary::Machine(de(v)?),
             PresenceKind::ClubField => PresenceSummary::ClubField(de(v)?),
         };
         s.validate()?;
@@ -166,7 +166,7 @@ impl PresenceSummary {
                 vec![("app", &h.app), ("statusText", &h.status_text)],
                 vec![],
             ),
-            PresenceSummary::VpWorld(w) => (
+            PresenceSummary::Machine(w) => (
                 vec![("name", &w.name)],
                 vec![("lanes", &w.lanes), ("endpoints", &w.endpoints)],
             ),
@@ -191,7 +191,7 @@ impl PresenceSummary {
     pub fn to_json(&self) -> Value {
         let v = match self {
             PresenceSummary::Human(h) => serde_json::to_value(h),
-            PresenceSummary::VpWorld(w) => serde_json::to_value(w),
+            PresenceSummary::Machine(w) => serde_json::to_value(w),
             PresenceSummary::ClubField(c) => serde_json::to_value(c),
         };
         v.unwrap_or_else(|_| json!({}))
@@ -226,7 +226,7 @@ pub struct ViewerContext {
     // 旧版 nodes.Register が hub_resource.owner に生の sub を書いた行のためだけに持つ。
     pub legacy_sub: Option<String>,
     pub groups: BTreeSet<String>,
-    pub verified_worlds: BTreeSet<String>,
+    pub verified_machines: BTreeSet<String>,
 }
 
 impl ViewerContext {
@@ -259,9 +259,9 @@ pub fn can_view_presence(
         Visibility::Shared => {
             audience.users.iter().any(|u| u == me)
                 || audience
-                    .worlds
+                    .machines
                     .iter()
-                    .any(|w| viewer.verified_worlds.contains(w))
+                    .any(|w| viewer.verified_machines.contains(w))
                 || audience.groups.iter().any(|g| viewer.groups.contains(g))
         }
     }
@@ -302,7 +302,7 @@ impl Caller {
         self.usr_id.is_empty()
     }
 
-    pub fn viewer(&self, verified_worlds: BTreeSet<String>) -> ViewerContext {
+    pub fn viewer(&self, verified_machines: BTreeSet<String>) -> ViewerContext {
         ViewerContext {
             usr_id: Some(self.usr_id.clone()),
             legacy_sub: Some(self.sub.clone()),
@@ -312,7 +312,7 @@ impl Caller {
                 .map(|(org, _)| org.clone())
                 .chain(self.rooms.iter().cloned())
                 .collect(),
-            verified_worlds,
+            verified_machines,
         }
     }
 
@@ -360,7 +360,7 @@ pub async fn refresh_viewer_groups(
         .into_iter()
         .map(|(org, _)| org.usr_id)
         .collect();
-    groups.extend(storage.room_groups(user, &viewer.verified_worlds).await?);
+    groups.extend(storage.room_groups(user, &viewer.verified_machines).await?);
     viewer.groups = groups;
     Ok(())
 }
@@ -425,7 +425,7 @@ pub async fn resolve_audience(
     }
     for (field, list) in [
         ("audience.users", &input.users),
-        ("audience.worlds", &input.worlds),
+        ("audience.machines", &input.machines),
         ("audience.groups", &input.groups),
     ] {
         if list.len() > MAX_ITEMS {
@@ -461,11 +461,13 @@ pub async fn resolve_audience(
             }
         }
     }
-    for w in &input.worlds {
+    for w in &input.machines {
         if !is_presence_id(w) {
-            return Ok(Err(bad(format!("audience.worlds: invalid node id '{w}'"))));
+            return Ok(Err(bad(format!(
+                "audience.machines: invalid node id '{w}'"
+            ))));
         }
-        push_unique(&mut out.worlds, w.clone());
+        push_unique(&mut out.machines, w.clone());
     }
     Ok(Ok(out))
 }
@@ -500,10 +502,10 @@ pub async fn resolve_upsert(
     storage: &Storage,
     caller: &Caller,
     req: PresenceRequest,
-    verified_worlds: &BTreeSet<String>,
+    verified_machines: &BTreeSet<String>,
 ) -> anyhow::Result<Result<PresenceUpsert, PresenceError>> {
     let Some(kind) = PresenceKind::parse(&req.kind) else {
-        return Ok(Err(bad("kind must be 'human', 'vp-world' or 'club-field'")));
+        return Ok(Err(bad("kind must be 'human', 'machine' or 'club-field'")));
     };
     let visibility = match parse_visibility(req.visibility.as_deref()) {
         Ok(v) => v,
@@ -535,8 +537,8 @@ pub async fn resolve_upsert(
         }
         (id, owner)
     };
-    let mut viewer = caller.viewer(verified_worlds.clone());
-    if !verified_worlds.is_empty() {
+    let mut viewer = caller.viewer(verified_machines.clone());
+    if !verified_machines.is_empty() {
         refresh_viewer_groups(storage, &mut viewer).await?;
     }
     let audience = match resolve_audience(storage, visibility, req.audience, Some(&viewer)).await? {
@@ -564,14 +566,14 @@ async fn resolve_owner(storage: &Storage, input: &str) -> anyhow::Result<Option<
     resolve_account(storage, input, true).await
 }
 
-// vp-world の id は hub_resource の vp-node 登録が正。別オーナーの登録済み node_id は名乗れない。
-// Ok(true) は「登録行がこの呼び出し手のもの」＝ Unison 接続で verified_worlds に入れてよい。
-pub async fn check_vp_world_owner(
+// machine の id は hub_resource の vp-node 登録が正。別オーナーの登録済み node_id は名乗れない。
+// Ok(true) は「登録行がこの呼び出し手のもの」＝ Unison 接続で verified_machines に入れてよい。
+pub async fn check_machine_owner(
     storage: &Storage,
     caller: &Caller,
     input: &PresenceUpsert,
 ) -> anyhow::Result<Result<bool, PresenceError>> {
-    if input.kind != PresenceKind::VpWorld {
+    if input.kind != PresenceKind::Machine {
         return Ok(Ok(false));
     }
     let Some(Some(row_owner)) = storage.vp_node_owner(&input.id).await? else {
@@ -989,7 +991,7 @@ impl PresenceSubscription {
         self.visible.values().cloned().collect()
     }
 
-    // 降格・猶予切れ・退出・verified_worlds の変化を、種別ごとの特別扱いなしに差分で拾う。
+    // 降格・猶予切れ・退出・verified_machines の変化を、種別ごとの特別扱いなしに差分で拾う。
     pub fn reconcile(&mut self, viewer: &ViewerContext) -> Vec<PresenceEvent> {
         let events = self.pending_events(viewer);
         for event in &events {
@@ -1074,11 +1076,11 @@ mod tests {
         }
     }
 
-    fn audience(users: &[&str], worlds: &[&str], groups: &[&str]) -> Audience {
+    fn audience(users: &[&str], machines: &[&str], groups: &[&str]) -> Audience {
         let v = |xs: &[&str]| xs.iter().map(|s| s.to_string()).collect();
         Audience {
             users: v(users),
-            worlds: v(worlds),
+            machines: v(machines),
             groups: v(groups),
         }
     }
@@ -1092,7 +1094,7 @@ mod tests {
     ) -> PresenceUpsert {
         let summary = match kind {
             PresenceKind::Human => PresenceSummary::Human(HumanSummary::default()),
-            PresenceKind::VpWorld => PresenceSummary::VpWorld(VpWorldSummary::default()),
+            PresenceKind::Machine => PresenceSummary::Machine(MachineSummary::default()),
             PresenceKind::ClubField => PresenceSummary::ClubField(ClubFieldSummary::default()),
         };
         PresenceUpsert {
@@ -1105,8 +1107,8 @@ mod tests {
         }
     }
 
-    fn world(id: &str, owner: &str, vis: Visibility) -> PresenceUpsert {
-        card(PresenceKind::VpWorld, id, owner, vis, Audience::default())
+    fn machine(id: &str, owner: &str, vis: Visibility) -> PresenceUpsert {
+        card(PresenceKind::Machine, id, owner, vis, Audience::default())
     }
 
     fn ids(list: &[Value]) -> Vec<String> {
@@ -1174,18 +1176,18 @@ mod tests {
             &carol
         ));
 
-        let worlds = audience(&[], &["nd_bob"], &[]);
+        let machines = audience(&[], &["nd_bob"], &[]);
         let mut bob_verified = viewer(BOB);
-        bob_verified.verified_worlds.insert("nd_bob".into());
+        bob_verified.verified_machines.insert("nd_bob".into());
         assert!(can_view_presence(
             Some(ALICE),
             Visibility::Shared,
-            &worlds,
+            &machines,
             &bob_verified
         ));
         assert!(
-            !can_view_presence(Some(ALICE), Visibility::Shared, &worlds, &bob),
-            "a world only counts when verified on the connection"
+            !can_view_presence(Some(ALICE), Visibility::Shared, &machines, &bob),
+            "a machine only counts when verified on the connection"
         );
 
         let groups = audience(&[], &[], &[ORG]);
@@ -1272,8 +1274,11 @@ mod tests {
     async fn abrupt_disconnect_enters_grace_then_expires() {
         let hub = hub();
         let s = hub.new_session();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Stream(s))
-            .unwrap();
+        hub.upsert(
+            machine("nd_a", ALICE, Visibility::Public),
+            Session::Stream(s),
+        )
+        .unwrap();
         let anon = ViewerContext::anonymous();
         assert_eq!(hub.list_visible(&anon, None)[0]["liveness"], "connected");
 
@@ -1290,7 +1295,7 @@ mod tests {
         );
         tokio::time::advance(Duration::from_secs(1)).await;
         assert!(hub.list_visible(&anon, None).is_empty());
-        assert_eq!(hub.owner_of(PresenceKind::VpWorld, "nd_a"), None);
+        assert_eq!(hub.owner_of(PresenceKind::Machine, "nd_a"), None);
     }
 
     #[tokio::test(start_paused = true)]
@@ -1298,12 +1303,12 @@ mod tests {
         let hub = hub();
         let (s1, s2) = (hub.new_session(), hub.new_session());
         hub.upsert(
-            world("nd_a", ALICE, Visibility::Public),
+            machine("nd_a", ALICE, Visibility::Public),
             Session::Stream(s1),
         )
         .unwrap();
         hub.upsert(
-            world("nd_a", ALICE, Visibility::Public),
+            machine("nd_a", ALICE, Visibility::Public),
             Session::Stream(s2),
         )
         .unwrap();
@@ -1319,7 +1324,7 @@ mod tests {
         let hub = hub();
         let s1 = hub.new_session();
         hub.upsert(
-            world("nd_a", ALICE, Visibility::Public),
+            machine("nd_a", ALICE, Visibility::Public),
             Session::Stream(s1),
         )
         .unwrap();
@@ -1327,7 +1332,7 @@ mod tests {
         tokio::time::advance(Duration::from_secs(30)).await;
         let s2 = hub.new_session();
         hub.upsert(
-            world("nd_a", ALICE, Visibility::Public),
+            machine("nd_a", ALICE, Visibility::Public),
             Session::Stream(s2),
         )
         .unwrap();
@@ -1342,12 +1347,15 @@ mod tests {
     async fn explicit_leave_is_immediate_even_with_live_sessions() {
         let hub = hub();
         let s = hub.new_session();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Stream(s))
-            .unwrap();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Lease)
+        hub.upsert(
+            machine("nd_a", ALICE, Visibility::Public),
+            Session::Stream(s),
+        )
+        .unwrap();
+        hub.upsert(machine("nd_a", ALICE, Visibility::Public), Session::Lease)
             .unwrap();
         assert_eq!(
-            hub.leave(PresenceKind::VpWorld, "nd_a", |o| o == ALICE),
+            hub.leave(PresenceKind::Machine, "nd_a", |o| o == ALICE),
             Ok(true)
         );
         assert!(
@@ -1355,7 +1363,7 @@ mod tests {
                 .is_empty()
         );
         assert_eq!(
-            hub.leave(PresenceKind::VpWorld, "nd_a", |o| o == ALICE),
+            hub.leave(PresenceKind::Machine, "nd_a", |o| o == ALICE),
             Ok(false)
         );
     }
@@ -1363,7 +1371,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn lease_expiry_goes_through_grace() {
         let hub = hub();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Lease)
+        hub.upsert(machine("nd_a", ALICE, Visibility::Public), Session::Lease)
             .unwrap();
         let anon = ViewerContext::anonymous();
         tokio::time::advance(Duration::from_secs(29)).await;
@@ -1378,31 +1386,34 @@ mod tests {
     async fn another_owner_cannot_take_over_or_remove_an_active_entry() {
         let hub = hub();
         let s = hub.new_session();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Stream(s))
-            .unwrap();
+        hub.upsert(
+            machine("nd_a", ALICE, Visibility::Public),
+            Session::Stream(s),
+        )
+        .unwrap();
         assert!(matches!(
-            hub.upsert(world("nd_a", BOB, Visibility::Public), Session::Lease),
+            hub.upsert(machine("nd_a", BOB, Visibility::Public), Session::Lease),
             Err(PresenceError::Forbidden(_))
         ));
         assert!(matches!(
-            hub.leave(PresenceKind::VpWorld, "nd_a", |o| o == BOB),
+            hub.leave(PresenceKind::Machine, "nd_a", |o| o == BOB),
             Err(PresenceError::Forbidden(_))
         ));
         hub.end_session(s);
         assert!(
-            hub.upsert(world("nd_a", BOB, Visibility::Public), Session::Lease)
+            hub.upsert(machine("nd_a", BOB, Visibility::Public), Session::Lease)
                 .is_err(),
             "grace still belongs to the owner"
         );
         tokio::time::advance(Duration::from_secs(61)).await;
         assert!(
-            hub.upsert(world("nd_a", BOB, Visibility::Public), Session::Lease)
+            hub.upsert(machine("nd_a", BOB, Visibility::Public), Session::Lease)
                 .is_ok(),
             "an expired entry is free"
         );
-        hub.upsert_authoritative(world("nd_a", ALICE, Visibility::Private), Session::Lease);
+        hub.upsert_authoritative(machine("nd_a", ALICE, Visibility::Private), Session::Lease);
         assert_eq!(
-            hub.owner_of(PresenceKind::VpWorld, "nd_a").as_deref(),
+            hub.owner_of(PresenceKind::Machine, "nd_a").as_deref(),
             Some(ALICE)
         );
     }
@@ -1448,11 +1459,11 @@ mod tests {
             Session::Lease,
         )
         .unwrap();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Lease)
+        hub.upsert(machine("nd_a", ALICE, Visibility::Public), Session::Lease)
             .unwrap();
         let anon = ViewerContext::anonymous();
         assert_eq!(
-            ids(&hub.list_visible(&anon, Some(PresenceKind::VpWorld))),
+            ids(&hub.list_visible(&anon, Some(PresenceKind::Machine))),
             vec!["nd_a"]
         );
         assert_eq!(hub.list_visible(&anon, None).len(), 2);
@@ -1463,8 +1474,11 @@ mod tests {
     async fn downgrade_during_grace_emits_removed_without_summary() {
         let hub = hub();
         let s = hub.new_session();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Stream(s))
-            .unwrap();
+        hub.upsert(
+            machine("nd_a", ALICE, Visibility::Public),
+            Session::Stream(s),
+        )
+        .unwrap();
         let carol = viewer(CAROL);
         let alice = viewer(ALICE);
         let mut sub_carol = hub.subscribe(None);
@@ -1478,7 +1492,7 @@ mod tests {
         assert!(matches!(&evs[..], [PresenceEvent::Upserted(c)] if c["liveness"] == "grace"));
 
         hub.upsert(
-            world("nd_a", ALICE, Visibility::Private),
+            machine("nd_a", ALICE, Visibility::Private),
             Session::Stream(s),
         )
         .unwrap();
@@ -1488,14 +1502,11 @@ mod tests {
         assert_eq!(
             evs,
             vec![PresenceEvent::Removed {
-                kind: PresenceKind::VpWorld,
+                kind: PresenceKind::Machine,
                 id: "nd_a".into()
             }]
         );
-        assert_eq!(
-            evs[0].payload(),
-            json!({ "kind": "vp-world", "id": "nd_a" })
-        );
+        assert_eq!(evs[0].payload(), json!({ "kind": "machine", "id": "nd_a" }));
         let evs = sub_alice.reconcile(&alice);
         assert!(
             evs.iter().all(|e| matches!(e, PresenceEvent::Upserted(_))),
@@ -1507,8 +1518,11 @@ mod tests {
     async fn subscription_wakes_at_grace_expiry() {
         let hub = hub();
         let s = hub.new_session();
-        hub.upsert(world("nd_a", ALICE, Visibility::Public), Session::Stream(s))
-            .unwrap();
+        hub.upsert(
+            machine("nd_a", ALICE, Visibility::Public),
+            Session::Stream(s),
+        )
+        .unwrap();
         let anon = ViewerContext::anonymous();
         let mut sub = hub.subscribe(None);
         sub.snapshot(&anon);
@@ -1521,19 +1535,19 @@ mod tests {
         assert_eq!(
             sub.reconcile(&anon),
             vec![PresenceEvent::Removed {
-                kind: PresenceKind::VpWorld,
+                kind: PresenceKind::Machine,
                 id: "nd_a".into()
             }]
         );
     }
 
     #[tokio::test(start_paused = true)]
-    async fn verified_world_change_is_picked_up_by_reconcile() {
+    async fn verified_machine_change_is_picked_up_by_reconcile() {
         let hub = hub();
         let aud = audience(&[], &["nd_bob"], &[]);
         hub.upsert(
             card(
-                PresenceKind::VpWorld,
+                PresenceKind::Machine,
                 "nd_a",
                 ALICE,
                 Visibility::Shared,
@@ -1545,12 +1559,12 @@ mod tests {
         let mut bob = viewer(BOB);
         let mut sub = hub.subscribe(None);
         assert!(sub.snapshot(&bob).is_empty());
-        bob.verified_worlds.insert("nd_bob".into());
+        bob.verified_machines.insert("nd_bob".into());
         assert!(matches!(
             &sub.reconcile(&bob)[..],
             [PresenceEvent::Upserted(_)]
         ));
-        bob.verified_worlds.clear();
+        bob.verified_machines.clear();
         assert!(matches!(
             &sub.reconcile(&bob)[..],
             [PresenceEvent::Removed { .. }]
@@ -1560,8 +1574,10 @@ mod tests {
     #[test]
     fn summary_validation() {
         let ok = PresenceSummary::parse(
-            PresenceKind::VpWorld,
-            Some(&json!({ "name": "w", "activeLanes": 2, "lanes": ["a"], "hasWorldAgent": true })),
+            PresenceKind::Machine,
+            Some(
+                &json!({ "name": "w", "activeLanes": 2, "lanes": ["a"], "hasMachineAgent": true }),
+            ),
         )
         .unwrap();
         assert_eq!(ok.to_json()["activeLanes"], 2);
@@ -1580,7 +1596,7 @@ mod tests {
         );
         let many: Vec<String> = (0..=MAX_ITEMS).map(|i| i.to_string()).collect();
         assert!(
-            PresenceSummary::parse(PresenceKind::VpWorld, Some(&json!({ "lanes": many }))).is_err()
+            PresenceSummary::parse(PresenceKind::Machine, Some(&json!({ "lanes": many }))).is_err()
         );
         assert!(
             PresenceSummary::parse(

@@ -112,9 +112,9 @@ async function guestSeesTheFrontDoorAndTheCenterStream() {
 	assert($$('[data-testid="presence-card"]').length === 2, "presence cards");
 	assert(
 		$('[data-testid="presence-section"]')?.textContent?.includes(
-			"Studio World",
+			"Studio Machine",
 		),
-		"vp-world name",
+		"machine name",
 	);
 	assert(
 		$('[data-testid="presence-section"]')?.textContent?.includes("4"),

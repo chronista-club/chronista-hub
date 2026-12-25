@@ -5,11 +5,13 @@
  * - Login start, waiting state, cancel, and auth error display
  * - Initial `@handle` claim over Unison (`claimInitialHandle`) and `/settings` launcher
  * - Door selector (`private` / `shared` with group chips / `public` / `off`)
- * - 3-section ambient presence roster (`People`, `Worlds`, `Fields`) + `connected` vs `grace` + reduced-motion CSS
+ * - 3-section ambient presence roster (`People`, `Machines`, `Fields`) + `connected` vs `grace` + reduced-motion CSS
  * - Pending `orgInvites` & `roomInvites` 1-click accept + room unread badge
- * - Room selection, automatic `markRead`, message send with `target: "agent@world"`,
- *   delete -> tombstone replacement, Room drawer World enrollment, and `RoomRevoked` transition
+ * - Room selection, automatic `markRead`, message send with `target: "agent@machine"`,
+ *   delete -> tombstone replacement, Room drawer Machine enrollment, and `RoomRevoked` transition
  * - `createWryBridge()` `window.ipc` <-> `window.__LOBBY_PUSH__` roundtrip
+ * - downEdge ThemeMenu: palette trigger, 3 appearance modes x 6 styles, `system` following the OS
+ *   (`prefers-color-scheme`), Escape / outside-tap close, and no theme select left in the top bar
  */
 import { build } from "esbuild";
 import { Window } from "happy-dom";
@@ -98,6 +100,21 @@ export async function runDomTests() {
           },
         };
 
+        // Controllable OS appearance for the "system" mode (starts dark).
+        const osListeners = new Set<(ev: { matches: boolean }) => void>();
+        const osQuery = {
+          matches: false,
+          media: "(prefers-color-scheme: light)",
+          addEventListener: (_: string, l: (ev: { matches: boolean }) => void) => osListeners.add(l),
+          removeEventListener: (_: string, l: (ev: { matches: boolean }) => void) => osListeners.delete(l),
+        };
+        (window as any).matchMedia = () => osQuery;
+        const flipOs = async (light: boolean) => {
+          osQuery.matches = light;
+          for (const l of [...osListeners]) l({ matches: light });
+          await tick();
+        };
+
         const root = document.getElementById("root")!;
         const dispose = render(() => <LobbySurface bridge={bridge} />, root);
         await tick();
@@ -125,20 +142,108 @@ export async function runDomTests() {
           "Auth error displayed",
         );
 
-        // Theme switch
-        const themeSelect = document.querySelector('[data-testid="theme-select"]') as HTMLSelectElement;
-        themeSelect.value = "sora-dark";
-        themeSelect.dispatchEvent(new Event("change", { bubbles: true }));
+        // Theme switch — lives in the downEdge (right end), not in the top bar
+        const surfaceTheme = () =>
+          document.querySelector('[data-testid="lobby-surface"]')?.getAttribute("data-theme");
+        const htmlTheme = () => document.documentElement.dataset.theme;
+        assert(!document.querySelector('[data-testid="theme-select"]'), "No theme select in the top bar");
+        assert(!document.querySelector(".lobby-topbar select"), "Top bar has no select at all");
+        const downEdge = document.querySelector('[data-region="downEdge"]');
+        assert(downEdge, "downEdge footer rendered");
+        const trigger = downEdge.querySelector('[data-testid="theme-trigger"]') as HTMLButtonElement | null;
+        assert(trigger, "Theme trigger inside the downEdge");
+        assert(downEdge.lastElementChild?.contains(trigger), "Trigger at the right end of the downEdge");
+        assert(trigger.querySelector('svg[viewBox="0 0 256 256"] path'), "Phosphor palette icon");
+        assert(!document.querySelector("#root [style]"), "No inline style attributes");
+        assert(
+          document.querySelector('[data-testid="theme-label"]')?.textContent === "Old School · Dark",
+          "Default style + mode label",
+        );
+        assert(!document.querySelector('[data-testid="theme-popover"]'), "Popover closed initially");
+
+        click('[data-testid="theme-trigger"]');
+        await tick();
+        const popover = document.querySelector('[data-testid="theme-popover"]');
+        assert(popover?.getAttribute("role") === "dialog", "Popover opens as a dialog");
+        assert(trigger.getAttribute("aria-expanded") === "true", "Trigger reports expanded");
+        assert(document.querySelectorAll('[data-testid^="theme-mode-"]').length === 3, "3 appearance modes");
+        assert(document.querySelectorAll('[data-testid^="theme-family-"]').length === 6, "6 styles");
+        assert(
+          [...document.querySelectorAll('[data-testid^="theme-family-"]')].map((b) => b.textContent?.replace("✓", "")).join(",") ===
+            "Old School,Creo,Sora,Contrast,Tale,Ichimi",
+          "Style names in creo-ui order",
+        );
+
+        click('[data-testid="theme-family-sora"]');
         await tick();
         assert(
           commands.at(-1)?.cmd === "setTheme" && commands.at(-1)?.theme === "sora-dark",
-          "setTheme sent",
+          "setTheme sent for the style (mode kept)",
         );
         await pushState({ theme: "sora-dark" });
+        assert(surfaceTheme() === "sora-dark", "Surface theme attribute updated");
+        assert(htmlTheme() === "sora-dark", "Document theme updated (non-embedded)");
         assert(
-          document.querySelector('[data-testid="lobby-surface"]')?.getAttribute("data-theme") === "sora-dark",
-          "Surface theme attribute updated",
+          document.querySelector('[data-testid="theme-family-sora"]')?.getAttribute("aria-checked") === "true",
+          "Selected style checked",
         );
+
+        click('[data-testid="theme-mode-system"]');
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-system", "setTheme sent for system mode (style kept)");
+        await pushState({ theme: "sora-system" });
+        assert(surfaceTheme() === "sora-dark", "system resolves to the OS (dark)");
+        assert(
+          document.querySelector('[data-testid="theme-label"]')?.textContent === "Sora · System",
+          "Label shows system mode",
+        );
+        await flipOs(true);
+        assert(surfaceTheme() === "sora-light" && htmlTheme() === "sora-light", "Follows the OS to light");
+        await flipOs(false);
+        assert(surfaceTheme() === "sora-dark", "Follows the OS back to dark");
+
+        await pushState({ theme: "sora-light" });
+        await flipOs(false);
+        assert(surfaceTheme() === "sora-light", "Fixed light ignores the OS");
+
+        // radiogroup keyboard: roving tabindex + arrows select (wrapping)
+        assert(
+          document.querySelector('[data-testid="theme-family-sora"]')?.getAttribute("tabindex") === "0" &&
+            document.querySelector('[data-testid="theme-family-mint"]')?.getAttribute("tabindex") === "-1",
+          "Roving tabindex on the checked style",
+        );
+        document
+          .querySelector('[data-testid="theme-family-sora"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "contrast-light", "ArrowDown selects the next style");
+        assert(
+          document.activeElement?.getAttribute("data-testid") === "theme-family-contrast",
+          "Focus follows the arrow selection",
+        );
+        document
+          .querySelector('[data-testid="theme-mode-light"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-system", "ArrowLeft selects the previous mode");
+        await pushState({ theme: "sora-system" });
+        document
+          .querySelector('[data-testid="theme-mode-system"]')!
+          .dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+        await tick();
+        assert(commands.at(-1)?.theme === "sora-dark", "Arrows wrap around");
+        await pushState({ theme: "sora-light" });
+
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await tick();
+        assert(!document.querySelector('[data-testid="theme-popover"]'), "Escape closes the popover");
+        click('[data-testid="theme-trigger"]');
+        await tick();
+        document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        await tick();
+        assert(!document.querySelector('[data-testid="theme-popover"]'), "Outside tap closes the popover");
+
+        await pushState({ theme: "sora-dark" });
 
         // 2. Logged in without @handle -> claimInitialHandle
         await pushState({
@@ -269,20 +374,20 @@ export async function runDomTests() {
                 summary: { app: "vp", statusText: "離席" },
               },
             ],
-            worlds: [
+            machines: [
               {
-                id: "nd_world_1",
+                id: "nd_machine_1",
                 owner: "usr_alice",
                 visibility: "shared",
-                audience: { users: [], worlds: [], groups: ["rm_1"] },
+                audience: { users: [], machines: [], groups: ["rm_1"] },
                 liveness: "grace",
                 graceUntil: 160,
                 updatedAt: 100,
                 summary: {
-                  name: "Mac Studio World",
+                  name: "Mac Studio Machine",
                   activeLanes: 3,
                   lanes: ["a", "b", "c"],
-                  hasWorldAgent: true,
+                  hasMachineAgent: true,
                   endpoints: [],
                 },
               },
@@ -318,15 +423,15 @@ export async function runDomTests() {
         // 3. Verify 3-section ambient presence & connected vs grace dots
         const aliceDot = document.querySelector('[data-testid="human-usr_alice"] .presence-dot');
         const bobDot = document.querySelector('[data-testid="human-usr_bob"] .presence-dot');
-        const worldRow = document.querySelector('[data-testid="world-nd_world_1"]');
+        const machineRow = document.querySelector('[data-testid="machine-nd_machine_1"]');
         const fieldRow = document.querySelector('[data-testid="field-cf_stage_1"]');
         assert(aliceDot?.getAttribute("data-liveness") === "connected", "Alice connected dot");
         assert(bobDot?.getAttribute("data-liveness") === "grace", "Bob grace dot");
         assert(
-          worldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "grace" &&
-            worldRow.textContent?.includes("3 lanes") &&
-            worldRow.textContent?.includes("agent@world"),
-          "World row shows grace liveness, lane count, and agent@world badge",
+          machineRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "grace" &&
+            machineRow.textContent?.includes("3 lanes") &&
+            machineRow.textContent?.includes("Machine Agent"),
+          "Machine row shows grace liveness, lane count, and Machine Agent badge",
         );
         assert(
           fieldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "connected" &&
@@ -364,7 +469,7 @@ export async function runDomTests() {
             myPresence: {
               summary: { statusText: "静かに作業中", app: null },
               visibility: "shared",
-              audience: { users: [], worlds: [], groups: ["rm_1"] },
+              audience: { users: [], machines: [], groups: ["rm_1"] },
             },
           },
         });
@@ -512,7 +617,7 @@ export async function runDomTests() {
         await tick();
         assert(!document.querySelector('[data-testid="org-manage-card"]'), "Org card closes on second chip click");
 
-        // 6. Select Room -> automatic markRead -> sendMessage with target "agent@world" -> tombstone -> drawer -> RoomRevoked
+        // 6. Select Room -> automatic markRead -> sendMessage with target "agent@machine" -> tombstone -> drawer -> RoomRevoked
         click('[data-testid="room-item-rm_1"]');
         await tick();
         assert(
@@ -532,7 +637,7 @@ export async function runDomTests() {
               { memberUser: "usr_carol", role: "member", joinedAt: "2026-12-09T00:00:00Z", memberHandle: "carol" },
               { memberUser: "usr_nameless", role: "member", joinedAt: "2026-12-09T00:00:00Z" },
             ],
-            worlds: [],
+            machines: [],
             invites: [],
           },
           snapshot: {
@@ -560,8 +665,8 @@ export async function runDomTests() {
                   msgId: "msg_2",
                   roomId: "rm_1",
                   seq: 2,
-                  senderKind: "vp-world",
-                  senderId: "nd_world_1",
+                  senderKind: "machine",
+                  senderId: "nd_machine_1",
                   body: "CI 通過しました",
                   target: null,
                   deleted: false,
@@ -578,18 +683,18 @@ export async function runDomTests() {
           "Opening room with delivered messages automatically calls markRead(rm_1, 2)",
         );
         assert(
-          document.querySelector('[data-testid="msg-seq-2"]')?.getAttribute("data-sender-kind") === "vp-world",
-          "VP World message rendered with vp-world sender kind",
+          document.querySelector('[data-testid="msg-seq-2"]')?.getAttribute("data-sender-kind") === "machine",
+          "Machine message rendered with machine sender kind",
         );
 
         // 発言者は senderHandle → 自分 → メンバー → ID の順（usr_XXX を生で出さない）
         const senderOf = (seq: number) =>
           document.querySelector('[data-testid="msg-sender-' + seq + '"]')?.textContent?.trim();
         assert(senderOf(1) === "@bob", "Human sender shows @senderHandle: " + senderOf(1));
-        assert(senderOf(2) === "nd_world_1", "World sender is not treated as a human: " + senderOf(2));
+        assert(senderOf(2) === "nd_machine_1", "Machine sender is not treated as a human: " + senderOf(2));
 
-        // Toggle target agent@world and send message
-        click('[data-testid="target-agent-world"]');
+        // Toggle target agent@machine and send message
+        click('[data-testid="target-agent-machine"]');
         setInput(
           document.querySelector('[data-testid="message-input"]') as HTMLTextAreaElement,
           "テストを走らせて",
@@ -601,8 +706,8 @@ export async function runDomTests() {
           sentCmd?.cmd === "sendMessage" &&
             sentCmd?.roomId === "rm_1" &&
             sentCmd?.body === "テストを走らせて" &&
-            sentCmd?.target === "agent@world",
-          "sendMessage includes target: agent@world",
+            sentCmd?.target === "agent@machine",
+          "sendMessage includes target: agent@machine",
         );
 
         // Deliver seq 3 with target and verify markRead advances to 3 without remounting textarea or scroll container
@@ -625,7 +730,7 @@ export async function runDomTests() {
                   senderKind: "human",
                   senderId: "usr_alice",
                   body: "テストを走らせて",
-                  target: "agent@world",
+                  target: "agent@machine",
                   deleted: false,
                   createdAt: "2026-12-09T01:02:00Z",
                   deletedAt: null,
@@ -646,7 +751,7 @@ export async function runDomTests() {
           "room-messages scroll container DOM node identity preserved across HostPush::State",
         );
         assert(
-          document.querySelector('[data-testid="msg-target-3"]')?.textContent?.includes("agent@world"),
+          document.querySelector('[data-testid="msg-target-3"]')?.textContent?.includes("agent@machine"),
           "Target chip rendered on message #3",
         );
         assert(
@@ -682,7 +787,7 @@ export async function runDomTests() {
         assert(!msg3.textContent?.includes("テストを走らせて"), "Deleted body purged");
         assert(!document.querySelector('[data-testid="msg-target-3"]'), "Deleted target chip purged");
 
-        // Room details drawer -> quick enroll VP World & leave-room error guard
+        // Room details drawer -> quick enroll Machine & leave-room error guard
         click('[data-testid="room-drawer-toggle"]');
         await tick();
         assert(!!document.querySelector('[data-testid="room-drawer"]'), "Room drawer opened");
@@ -691,11 +796,11 @@ export async function runDomTests() {
         assert(memberText("usr_alice") === "@mito", "Member list: self falls back to me.handle");
         assert(memberText("usr_carol") === "@carol", "Member list: memberHandle shown");
         assert(memberText("usr_nameless") === "usr_nameless", "Member list: id fallback without handle");
-        click('[data-testid="quick-enroll-nd_world_1"]');
+        click('[data-testid="quick-enroll-nd_machine_1"]');
         await tick();
         assert(
-          commands.at(-1)?.cmd === "addWorld" && commands.at(-1)?.nodeId === "nd_world_1",
-          "Quick enroll VP World sent addWorld",
+          commands.at(-1)?.cmd === "addMachine" && commands.at(-1)?.nodeId === "nd_machine_1",
+          "Quick enroll Machine sent addMachine",
         );
 
         // Regression (c): leave-room-btn keeps drawer open and does not deselect room on failure

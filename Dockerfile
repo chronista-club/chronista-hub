@@ -9,8 +9,10 @@ RUN cd apps/hub-web && bun install --frozen-lockfile
 COPY apps/hub-web/scripts apps/hub-web/scripts
 COPY apps/hub-web/src apps/hub-web/src
 COPY apps/hub-web/tsconfig.json apps/hub-web/tsconfig.json
-# テーマの一覧はロビーと共有している。
+# テーマの一覧と downEdge のテーマ切替はロビーと共有している（Solid は single-solid.mjs で hub-web 側から解決）。
 COPY apps/lobby-desktop/ui/src/theme.ts apps/lobby-desktop/ui/src/theme.ts
+COPY apps/lobby-desktop/ui/src/theme-menu.css apps/lobby-desktop/ui/src/theme-menu.css
+COPY apps/lobby-desktop/ui/src/components/ThemeMenu.tsx apps/lobby-desktop/ui/src/components/ThemeMenu.tsx
 RUN cd apps/hub-web && bun run build
 
 # builder/runtime の glibc 不一致による起動失敗を防ぐため、両方を trixie に固定する。

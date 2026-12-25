@@ -41,12 +41,12 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
   （再送に冪等）。別の handle は改名せず `handle already set; use /settings to rename` を返す。
 - `rooms` の既存 5 RPC（`ListRooms` / `SendMessage` / `ListMessages` / `DeleteMessage` / `SubscribeRoom`）は互換を保つ。
 - 追加 RPC は HTTP と同じ認可・入力検証・トランザクションを共有し、membership を変える操作
-  （Org 作成・招待承認・退出/除名・Room 作成・World 追加/除外）は membership 世代を進めて購読を再評価させる。
+  （Org 作成・招待承認・退出/除名・Room 作成・Machine 追加/除外）は membership 世代を進めて購読を再評価させる。
   - Organization: `CreateOrg` / `ListOrgs` / `GetOrg` / `InviteOrgMember` / `AcceptOrgInvite` /
     `CancelOrgInvite` / `RemoveOrgMember`。`GetOrg` は所属者だけ、招待一覧は owner / admin だけに返し member には空。
   - Room: `CreateRoom` / `GetRoom` / `InviteRoomMember` / `AcceptRoomInvite` / `CancelRoomInvite` /
-    `RemoveRoomMember` / `AddWorld` / `RemoveWorld`。`GetRoom` は直接/Org の active member に加え、
-    その接続で検証済みかつ在籍中の World にも許す。
+    `RemoveRoomMember` / `AddMachine` / `RemoveMachine`。`GetRoom` は直接/Org の active member に加え、
+    その接続で検証済みかつ在籍中の Machine にも許す。
 - 未知のフィールド・未知のメソッドは拒否する。
 
 ### lobby-core
@@ -63,7 +63,7 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 - **自己気配（扉）**: 利用者が望む状態（公開範囲 `private` / `shared` / `public` とサマリ）を保持し、接続中は即 Upsert、
   再接続のたびに再送する。明示的に閉じた（Leave）あとは、再接続しても再点灯しない。未接続中に閉じた場合は、
   再接続時に Leave を送って猶予中のカードも消す。
-- **気配ロスター**: Presence 購読の snapshot / upserted / removed を `humans` / `worlds` / `fields` の 3 セクションに分け、
+- **気配ロスター**: Presence 購読の snapshot / upserted / removed を `humans` / `machines` / `fields` の 3 セクションに分け、
   更新で並びが揺れない順で保持する。再接続時は新しい snapshot で入れ替え、古いカードを残さない。
 - **Room 郵便受け**: アクティブ Room は保存済みカーソルを `after_seq` にして購読を開き、snapshot と後続の
   catch-up / `message` / `message_deleted` を seq 昇順・重複なしで統合する。削除は同じ seq の tombstone で置き換える。
@@ -84,4 +84,4 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
   `apps/lobby-desktop/native/tests/bridge_e2e.rs`（`LobbyBridgeHost` による PKCE ログイン → Unison ロビー操作 → ログアウト E2E）、
   `crates/chronista-hub-lobby-ffi/tests/ffi_e2e.rs`（`AppleHubController` による loopback / custom scheme PKCE ログイン → Unison ロビー操作 → ログアウト E2E）。
 - UI: `apps/lobby-desktop/ui/scripts/test-dom.mjs`（`happy-dom` での `<LobbySurface />` 操作・既読進行・tombstone・`RoomRevoked` 検証）、
-  `apps/lobby-apple/ChronistaHubTests`（iOS Simulator 上での `HubStore`・`CreoUI` 全 8 テーマ・UniFFI 結合検証）および `scripts/build-apple-app.sh`（iOS / visionOS Simulator・実機向けビルドと `Info.plist` 検証）。
+  `apps/lobby-apple/ChronistaHubTests`（iOS Simulator 上での `HubStore`・`CreoUI` 6 スタイル × 外観モード 3 択（18 値）・UniFFI 結合検証）および `scripts/build-apple-app.sh`（iOS / visionOS Simulator・実機向けビルドと `Info.plist` 検証）。
