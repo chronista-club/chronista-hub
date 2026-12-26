@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""assets/brand/source.svg（案 B: Front Door）から全プラットフォームのアイコンを決定的に生成・検証する。
+"""assets/brand/source.svg（案 M3: Metaball Tetrahedron）から全プラットフォームのアイコンを決定的に生成・検証する。
 
     python3 scripts/brand_assets.py           # 生成（変化した file だけ書く）
     python3 scripts/brand_assets.py --check   # 書き換えず、コミット済みとの差（DRIFT）を報告して非ゼロで終わる
@@ -212,7 +212,7 @@ def generate():
     }
     manifest = {
         'version': 1,
-        'design': 'B: Front Door',
+        'design': 'M3: Metaball Tetrahedron',
         'source': SOURCE,
         'sourceSha256': hashlib.sha256(source).hexdigest(),
         'renderer': renderer_version,

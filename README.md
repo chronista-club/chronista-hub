@@ -166,7 +166,7 @@ curl -X POST http://localhost:3000/v1/events \
 - `crates/chronista-hub-lobby-ffi` — iOS / visionOS 向け UniFFI Rust ブリッジ（`AppleHubController`。[design 06](docs/design/06-lobby-apple.md)）
 - `apps/lobby-desktop` — Mac / Windows ネイティブデスクトップロビー（`apps/lobby-desktop/ui`: SolidJS 2 + `@chronista-club/creo-ui` の `<LobbySurface />` 単一 HTML バンドル、`apps/lobby-desktop/native`: `chronista-hub` バイナリ（旧名 `chronista-lobby`）と OS 非依存 `LobbyBridgeHost`。[design 05](docs/design/05-lobby-desktop.md) / [guide 04](docs/guide/04-lobby-desktop.md)）
 - `apps/lobby-apple` — iPhone / iPad（iOS）および Apple Vision Pro（visionOS）ネイティブ SwiftUI + `CreoUI` ロビーアプリ `Chronista Hub`（Bundle ID `tech.anycreative.hub`。[design 06](docs/design/06-lobby-apple.md) / [guide 05](docs/guide/05-lobby-apple.md)）
-- `assets/brand/` — ブランドアイコンの正本 `source.svg`（案 B: Front Door）と生成物（[README](assets/brand/README.md)）
+- `assets/brand/` — ブランドアイコンの正本 `source.svg`（案 M3: Metaball Tetrahedron）と生成物（[README](assets/brand/README.md)）
 - `migrations/` — SurrealQL migration（forward-only・冪等）
 - `scripts/` — `e2e.sh`（再起動永続化）/ `test-db-compat.sh`（SurrealDB 3.3.4 / 4.0.0）/ `smoke-image.sh` / `build-apple-app.sh`（iOS & visionOS 検証）/ `build-macos-app.sh`（デスクトップ `Chronista Hub.app`）/ `brand_assets.py`（ブランドアイコン生成・`--check`）/ `health.sh`
 - `docs/spec/` — Node Tree KDL spec・機能仕様、`docs/design/` — 実装設計、`docs/guide/` — 利用ガイド、`docs/adr/` — 設計判断の記録

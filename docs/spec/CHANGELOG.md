@@ -4,13 +4,13 @@
 
 ## [Unreleased]
 
-新ブランドアイコン（案 B: Front Door — 玄関アーチと灯り）を `assets/brand/source.svg` の単一正本にし、デスクトップのバイナリ名を `chronista-lobby` → `chronista-hub` に改名（`mem_1CiPm7Tzsra8hWyT9EJEjC`）。Unison protocol・REST・DB は不変。
+新ブランドアイコン（案 M3: Metaball Tetrahedron — 正四面体の 4 頂点ノード＋中心ゴールドコア＋メタボール外枠）を `assets/brand/source.svg` の単一正本にし、デスクトップのバイナリ名を `chronista-lobby` → `chronista-hub` に改名（`mem_1CiPm7Tzsra8hWyT9EJEjC`、`mem_1CiQS6T5L4XQtXg12CjUXJ`）。Unison protocol・REST・DB は不変。
 
 ### Changed
 
 - デスクトップ: bin `chronista-hub`（crate 名 `chronista-hub-lobby-desktop` は不変）。保存先の既定は `<OS local data dir>/chronista-hub`。ただし新ディレクトリが無く旧 `chronista-lobby` がある環境では旧ディレクトリを使い続ける（ログイン状態・テーマを失わない）。環境変数は `CHRONISTA_HUB_DESKTOP_DATA_DIR`（旧 `CHRONISTA_LOBBY_DATA_DIR` も受け付ける）。
 - デスクトップ: macOS は素のバイナリ起動でも Dock / `Cmd+Tab` にブランドアイコン、Windows はウィンドウアイコンを設定。`scripts/build-macos-app.sh` で `Chronista Hub.app`（`tech.anycreative.hub.desktop`、ad-hoc 署名）を組める。
-- iPhone / visionOS: AppIcon を Front Door に（iOS は角丸なし・alpha 無しの 1024、visionOS は 3 層スタック）。
+- iPhone / visionOS: AppIcon を Metaball Tetrahedron に（iOS は角丸なし・alpha 無しの 1024、visionOS は 3 層スタック）。
 - Web 面: `<link rel="icon">`（32）と `<link rel="apple-touch-icon">`（180）を hash 付き `/assets/*` で配信。
 - 生成は `python3 scripts/brand_assets.py`（`--check` で drift 検査）。詳細は `assets/brand/README.md`。
 

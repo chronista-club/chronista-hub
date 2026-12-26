@@ -24,7 +24,7 @@ cargo run -p chronista-hub-lobby-desktop --bin chronista-hub
 
 macOS と Windows ではネイティブウィンドウ（「Chronista Hub」）とトレイ（メニューバー）アイコンが起動する。ウィンドウを閉じてもトレイに常駐し、メニューの「Chronista Hub を終了」（macOS は `Cmd+Q` も可）で接続を閉じて終了する。Linux では `LobbyBridgeHost` ライブラリ・テストと `--version` / `--check-bundle` CLI が動作する。
 
-素のバイナリ（`cargo run` / `./target/debug/chronista-hub`）で起動しても、macOS は起動時に `NSApplication.applicationIconImage` へブランドアイコン（`apps/lobby-desktop/native/assets/icon-macos.png`）を設定するので、Dock と `Cmd+Tab` に Front Door アイコンが出る。Windows はウィンドウアイコンに `icon-window-64.png` を設定する。どちらも失敗時は warn ログだけで起動を続ける。
+素のバイナリ（`cargo run` / `./target/debug/chronista-hub`）で起動しても、macOS は起動時に `NSApplication.applicationIconImage` へブランドアイコン（`apps/lobby-desktop/native/assets/icon-macos.png`）を設定するので、Dock と `Cmd+Tab` にブランドアイコンが出る。Windows はウィンドウアイコンに `icon-window-64.png` を設定する。どちらも失敗時は warn ログだけで起動を続ける。
 
 ### macOS `.app` バンドル
 
@@ -37,7 +37,7 @@ open "target/release/bundle/Chronista Hub.app"
 
 ### ブランドアイコン
 
-アイコンの正本は `assets/brand/source.svg`（案 B: Front Door）。デスクトップ用の `AppIcon.icns`・`icon.ico`・`icon-macos.png`・`icon-window-64.png` は `python3 scripts/brand_assets.py` が生成してコミットする（手で編集しない。詳細は `assets/brand/README.md`）。
+アイコンの正本は `assets/brand/source.svg`（案 M3: Metaball Tetrahedron）。デスクトップ用の `AppIcon.icns`・`icon.ico`・`icon-macos.png`・`icon-window-64.png` は `python3 scripts/brand_assets.py` が生成してコミットする（手で編集しない。詳細は `assets/brand/README.md`）。
 
 ## 環境変数とデータ保存先
 
