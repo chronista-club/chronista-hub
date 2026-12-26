@@ -1,10 +1,10 @@
-# Chronista Hub ブランドアイコン（案 B: Front Door）
+# Chronista Hub ブランドアイコン（案 M3: Metaball Tetrahedron）
 
-玄関アーチと灯り。Hub は「みんなの扉が並ぶ場所」なので、開いた戸口（ティール / セージのアーチ）・その奥から差す光の道（アンバー）・在席を知らせる灯り（ゴールド）で表す。
+中心のゴールド Hub コアと、3D 正四面体の 4 頂点ノード（アンバー・スカイ・ティール・セージ）を、オフホワイト（`#fffbf5`）の $C^2$ Smooth-Min メタボール一体フレームで有機的に結ぶ図案（`mem_1CiQS6T5L4XQtXg12CjUXJ`）。
 
 ## 正本は `source.svg` ひとつ
 
-- `source.svg` — 1024×1024、角丸 `rx=229` の背景（ウォームダークのグラデーション + アンバーの放射光）に、256 viewBox の `<g id="hub-mark">` を `(96, 96)` へ 832 で配置したもの。
+- `source.svg` — 1024×1024、角丸 `rx=229` の背景（ウォームダークのグラデーション + ゴールド/セージの放射光）に、256 viewBox の `<g id="hub-mark">` を `(96, 96)` へ 832 で配置したもの。
 - 色と図形を変えるときは **`source.svg` だけ** を編集し、`python3 scripts/brand_assets.py` で全プラットフォームの生成物を作り直してコミットする。生成物を手で編集しない。
 - 生成には `resvg`（`brew install resvg`）と Python 標準ライブラリだけを使う。生成物はコミット済みなので、resvg の無い CI（Windows / Linux / Docker）はスクリプトを走らせずにビルドできる。
 
@@ -35,5 +35,5 @@ python3 scripts/brand_assets.py --check   # コミット済みとの差（DRIFT�
 - **iOS は角丸を描かない。** OS がマスクするので、角丸と透明の余白があると二重に丸まり、透過チャネルがあると App Store Connect で弾かれることがある。resvg の出力は常に RGBA なので、全 pixel が不透明であることを確かめてから RGB の PNG に書き直す（不透明でなければ生成が止まる）。
 - **macOS は一回り小さく描く。** Big Sur 以降の Dock アイコンは 1024 グリッドの中に 824 の本体 + 影の余白を取る。Vantage Point（`docs/design/74-brand-identity.md`）と同じ比率。
 - **ICNS / ICO は PNG エントリだけで組む。** `iconutil` や画像ライブラリに頼らず、OS 非依存でバイト一致に再生成できる。
-- **visionOS の 3 層スタック**（Back = 背景と放射光 / Middle = 2 つのアーチ / Front = 光の道・輪郭・灯り）は gitignore で、`apps/lobby-apple/scripts/make-appicons.swift` がビルドのたびに同じ座標で描く。座標を変えたら Swift 側も合わせる。
+- **visionOS の 3 層スタック**（Back = 背景・放射光・奥側の補助稜線 / Middle = オフホワイトのメタボールフレーム / Front = ゴールドの中心コアと 4 頂点ノード）は gitignore で、`apps/lobby-apple/scripts/make-appicons.swift` がビルドのたびに同じ座標で描く。座標を変えたら Swift 側も合わせる。
 - **Web** は hub-web の `scripts/build.mjs` が `favicon.png` / `apple-touch-icon.png` を内容 hash 付きの名前で `dist/assets/` に写し、サーバーが `/assets/*`（immutable）で返す。Docker の web-builder stage はこの 2 ファイルを `COPY` している。
