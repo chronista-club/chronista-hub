@@ -82,7 +82,7 @@ fn content_type(name: &str) -> &'static str {
     }
 }
 
-/// manifest.json は `{"js":"app.<hash>.js","css":"app.<hash>.css"}` だけの平たい JSON。
+/// manifest.json は `{"js":"app.<hash>.js","css":"app.<hash>.css","favicon":…,"appleTouchIcon":…}` の平たい JSON。
 fn manifest_value(manifest: &str, key: &str) -> String {
     let needle = format!("\"{key}\"");
     let at = manifest
@@ -118,6 +118,12 @@ fn main() {
         println!("cargo:rerun-if-changed={}", theme.display());
         inputs.push(theme);
     }
+    // ブランドアイコン（scripts/brand_assets.py の生成物）は hub-web の build.mjs が dist/assets へ写す。
+    for icon in ["favicon.png", "apple-touch-icon.png"] {
+        let path = manifest_dir.join("../../assets/brand/generated").join(icon);
+        println!("cargo:rerun-if-changed={}", path.display());
+        inputs.push(path);
+    }
 
     if !manifest.is_file() || inputs_newer_than(&inputs, &manifest) {
         match try_build_with_bun(&web_dir) {
@@ -138,6 +144,8 @@ fn main() {
     let manifest_text = std::fs::read_to_string(&manifest).expect("read dist/manifest.json");
     let js = manifest_value(&manifest_text, "js");
     let css = manifest_value(&manifest_text, "css");
+    let favicon = manifest_value(&manifest_text, "favicon");
+    let apple_touch_icon = manifest_value(&manifest_text, "appleTouchIcon");
 
     let assets_dir = dist.join("assets");
     let mut files: Vec<_> = std::fs::read_dir(&assets_dir)
@@ -147,7 +155,7 @@ fn main() {
         .filter(|p| p.is_file())
         .collect();
     files.sort();
-    for name in [&js, &css] {
+    for name in [&js, &css, &favicon, &apple_touch_icon] {
         assert!(
             assets_dir.join(name).is_file(),
             "dist/manifest.json names {name}, but dist/assets/{name} is missing"
@@ -157,6 +165,12 @@ fn main() {
     let mut code = String::new();
     writeln!(code, "pub const APP_JS: &str = {js:?};").unwrap();
     writeln!(code, "pub const APP_CSS: &str = {css:?};").unwrap();
+    writeln!(code, "pub const FAVICON: &str = {favicon:?};").unwrap();
+    writeln!(
+        code,
+        "pub const APPLE_TOUCH_ICON: &str = {apple_touch_icon:?};"
+    )
+    .unwrap();
     writeln!(code, "pub static ASSETS: &[(&str, &str, &[u8])] = &[").unwrap();
     for path in files {
         let name = path.file_name().unwrap().to_string_lossy().to_string();

@@ -1,0 +1,19 @@
+{
+  "version": 1,
+  "design": "B: Front Door",
+  "source": "assets/brand/source.svg",
+  "sourceSha256": "ac2f252b331186867a992e40adf67a26934fed83fa75de39344f6b61a484d96b",
+  "renderer": "0.51.0",
+  "files": {
+    "apps/lobby-apple/ChronistaHub/Assets.xcassets/AppIcon.appiconset/icon_1024x1024.png": "56f6992c6607e89c7ccb30a77e8d8b34b4735fe67cb1a79a99ea296c6a2cd977",
+    "apps/lobby-desktop/native/assets/AppIcon.icns": "cf1a170c86cc83e54ec967335b7038a9014d4c61893f13b22aa7414536f36e9a",
+    "apps/lobby-desktop/native/assets/icon-macos.png": "bb68abf611cb130f296d76b01de118e4b97ba5662b50e1c0b7932227ca5e1f4c",
+    "apps/lobby-desktop/native/assets/icon-window-64.png": "4e270ab4535767b33c541c25c57101536c6c02b6a4604d11973726a850bb0190",
+    "apps/lobby-desktop/native/assets/icon.ico": "9351faa5201157552ab1a2f3bb62ee4ce439b034ecefb1ec679b3b2439e7bdf7",
+    "assets/brand/generated/app-icon.png": "822c522fe15ad4ad0cef66ef4017a15300d426337c252c9642180704fd6b435d",
+    "assets/brand/generated/app-icon.svg": "a178f973149b88ed51554e2dd4d6593391948376c58c8bda3a3bcdcb4f88e48b",
+    "assets/brand/generated/apple-touch-icon.png": "fc07f387ec8c5d81872e6570caed7566b7218fc76ee73ebc427c044c6f422146",
+    "assets/brand/generated/favicon.png": "d487c3fde5bc94d3919affb83a43b10386b7f7c8bc5abd9c9d6cbd82c2833403",
+    "assets/brand/generated/mark.svg": "a5766acd35b3b74f1efd6624d6f372cb45df7398a38c87d5e9f63cbdfa236357"
+  }
+}

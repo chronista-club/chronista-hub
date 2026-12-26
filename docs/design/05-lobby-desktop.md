@@ -2,7 +2,7 @@
 
 > **Status**: Active
 > **Related**: [spec 03](../spec/03-unison-lobby.md)、[design 04](./04-unison-lobby-core.md)、[guide 04](../guide/04-lobby-desktop.md)
-> **対象**: `apps/lobby-desktop/ui`、`apps/lobby-desktop/native`（crate `chronista-hub-lobby-desktop`、bin `chronista-lobby`）
+> **対象**: `apps/lobby-desktop/ui`、`apps/lobby-desktop/native`（crate `chronista-hub-lobby-desktop`、bin `chronista-hub` — 旧名 `chronista-lobby`）
 
 ## 構成
 
@@ -51,3 +51,8 @@ flowchart LR
 - ウィンドウの閉じる操作（`WindowEvent::CloseRequested`）は、トレイアイコンが有効な場合はプロセスを終了せず `window.set_visible(false)` で隠して Unison 接続と在席を維持し、トレイの初期化に失敗している環境では孤立プロセスを残さずクリーンシャットダウンして終了する。
 - トレイ（メニューバー）アイコンは実行時の外部ファイル欠損を防ぐため、メモリ上で生成した 32×32 RGBA 画像を使う。メニュー項目「Hub を表示 / 隠す」で表示を切り替え、「Chronista Hub を終了」で `LobbyBridgeHost::shutdown()` を完了させてからイベントループを抜ける。
 - macOS では `WKWebView` 内のコピー＆ペースト（`Cmd+C/V/X/A`）を有効にするため、`muda::PredefinedMenuItem` による標準 `Edit` メニューを `init_for_nsapp()` で登録する。
+- アプリアイコンは `assets/brand/source.svg`（案 B: Front Door）から `scripts/brand_assets.py` が生成した PNG を `include_bytes!` で焼き込む（実行時に外部ファイルを読まない）。macOS は起動時に `NSApplication.setApplicationIconImage` で Dock 寸法補正版（`icon-macos.png`）を設定し、素のバイナリ起動でも Dock / `Cmd+Tab` に出す。Windows は `WindowBuilder::with_window_icon` に 64×64 版を渡す。どちらも失敗時は warn ログだけで起動を続ける。`.app` は `scripts/build-macos-app.sh` が組む（`CFBundleIconFile = AppIcon`）。
+
+## 保存先の改名（`chronista-lobby` → `chronista-hub`）
+
+bin 名に合わせて既定の保存先を `<OS local data dir>/chronista-hub` にした。ただし `resolve_default_data_dir` は、新ディレクトリがまだ無く旧 `chronista-lobby` がある環境では旧ディレクトリを返す。中身を移動しないのは、移動中のクラッシュで `tokens.json` を失うより旧名のまま読み続けるほうが安全なため。環境変数は `CHRONISTA_HUB_DESKTOP_DATA_DIR` を優先し、未設定なら旧 `CHRONISTA_LOBBY_DATA_DIR` を読む。

@@ -390,3 +390,44 @@ async fn persona_page_is_the_same_shell_and_opens_without_login_config() {
         assert!(body.contains("<h1>キャラクター</h1>"), "{body}");
     }
 }
+
+fn link_href(body: &str, prefix: &str) -> String {
+    body.split(prefix)
+        .nth(1)
+        .and_then(|s| s.split('"').next())
+        .unwrap_or_else(|| panic!("missing {prefix} in {body}"))
+        .to_string()
+}
+
+#[tokio::test]
+async fn brand_icons_are_linked_in_head_and_served_as_immutable_png() {
+    let w = web("shell_brand_icons", Some(configured())).await;
+    let (status, _, body) = w.page("/").await;
+    assert_eq!(status, StatusCode::OK);
+    let head = body.split("</head>").next().unwrap();
+
+    let favicon = link_href(
+        head,
+        "<link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"",
+    );
+    let touch = link_href(
+        head,
+        "<link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"",
+    );
+    for (href, stem, px) in [
+        (&favicon, "favicon.", 32u32),
+        (&touch, "apple-touch-icon.", 180),
+    ] {
+        // 内容 hash 付きの同一オリジン `/assets/*`（差し替えればファイル名ごと変わる）。
+        assert!(href.starts_with(&format!("/assets/{stem}")), "{href}");
+        assert!(href.ends_with(".png"), "{href}");
+        let (s, h, bytes) = w.get(href, None).await;
+        assert_eq!(s, StatusCode::OK, "{href}");
+        assert_eq!(h["content-type"], "image/png");
+        assert_eq!(h["cache-control"], "public, max-age=31536000, immutable");
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        let width = u32::from_be_bytes(bytes[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(bytes[20..24].try_into().unwrap());
+        assert_eq!((width, height), (px, px), "{href}");
+    }
+}

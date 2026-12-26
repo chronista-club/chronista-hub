@@ -13,6 +13,8 @@ COPY apps/hub-web/tsconfig.json apps/hub-web/tsconfig.json
 COPY apps/lobby-desktop/ui/src/theme.ts apps/lobby-desktop/ui/src/theme.ts
 COPY apps/lobby-desktop/ui/src/theme-menu.css apps/lobby-desktop/ui/src/theme-menu.css
 COPY apps/lobby-desktop/ui/src/components/ThemeMenu.tsx apps/lobby-desktop/ui/src/components/ThemeMenu.tsx
+# favicon / apple-touch-icon（scripts/brand_assets.py の生成物）を build.mjs が hash 付きで dist/assets へ写す。
+COPY assets/brand/generated/favicon.png assets/brand/generated/apple-touch-icon.png assets/brand/generated/
 RUN cd apps/hub-web && bun run build
 
 # builder/runtime の glibc 不一致による起動失敗を防ぐため、両方を trixie に固定する。
