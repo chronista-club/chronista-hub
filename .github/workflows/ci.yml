@@ -90,7 +90,7 @@ jobs:
         run: cargo test -p chronista-hub-lobby-desktop --lib --bins --locked
 
       - name: bundle smoke check
-        run: cargo run -p chronista-hub-lobby-desktop -- --check-bundle
+        run: cargo run -p chronista-hub-lobby-desktop --bin chronista-hub -- --check-bundle
 
   lobby-apple:
     name: lobby-apple (macOS / iOS & visionOS)

@@ -1,0 +1,14 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256"><g id="hub-mark" color="#fffbf5">
+      
+      <path d="M56 212 V112 A72 72 0 0 1 200 112 V212 Z" fill="#509a8f" />
+      
+      <path d="M84 212 V124 A44 44 0 0 1 172 124 V212 Z" fill="#66ac69" />
+      
+      <path d="M104 212 L116 144 A12 12 0 0 1 140 144 L152 212 Z" fill="#f98f3a" />
+      
+      <path d="M40 212 H216 M56 212 V112 A72 72 0 0 1 200 112 V212" fill="none" stroke="currentColor" stroke-width="14" stroke-linecap="round" stroke-linejoin="round" />
+      
+      <circle cx="128" cy="84" r="20" fill="#e2c675" stroke="currentColor" stroke-width="10" />
+    </g>
+  </svg>

@@ -171,6 +171,8 @@ pub(crate) async fn render(st: &AppState, mut shell: Shell) -> Response {
          <meta property=\"og:description\" content=\"{description}\">\
          <meta property=\"og:type\" content=\"{og_type}\">\
          <meta property=\"og:site_name\" content=\"Chronista Hub\">{og_url}\
+         <link rel=\"icon\" type=\"image/png\" sizes=\"32x32\" href=\"/assets/{favicon}\">\
+         <link rel=\"apple-touch-icon\" sizes=\"180x180\" href=\"/assets/{apple_touch_icon}\">\
          <link rel=\"stylesheet\" href=\"/assets/{css}\">\
          <script type=\"module\" src=\"/assets/{js}\"></script></head>\
          <body><div id=\"root\"><main class=\"hub-ssr\">{ssr}</main></div>\
@@ -178,6 +180,8 @@ pub(crate) async fn render(st: &AppState, mut shell: Shell) -> Response {
         og_type = shell.og_type,
         css = assets::APP_CSS,
         js = assets::APP_JS,
+        favicon = assets::FAVICON,
+        apple_touch_icon = assets::APPLE_TOUCH_ICON,
         ssr = shell.ssr,
         cfg = json_island(&cfg(st, &shell)),
     );

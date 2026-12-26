@@ -3,6 +3,7 @@
  *
  * - JS: `src/main.tsx` を esbuild + SolidJS 2 で ESM 1 本に束ねる（同一オリジン配信、CSP `script-src 'self'`）。
  * - CSS: Creo UI の tokens.css + components.css + shells + creo-character の styles.css + ロビー共有の `theme-menu.css` + `src/index.css` を 1 本に連結。
+ * - ブランドアイコン: `assets/brand/generated/{favicon,apple-touch-icon}.png`（`scripts/brand_assets.py` の生成物）を同じ命名で `dist/assets/` へ写す。
  * - ファイル名は内容の sha256 先頭 12 桁。サーバーは manifest を読んで `include_bytes!` で埋め込み、immutable で返す。
  */
 import { build, context } from "esbuild";
@@ -17,6 +18,7 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
 const DIST = resolve(ROOT, "dist");
 const WATCH = process.argv.includes("--watch");
+const BRAND = resolve(ROOT, "../../assets/brand/generated");
 
 const hash = (text) => createHash("sha256").update(text).digest("hex").slice(0, 12);
 
@@ -43,7 +45,14 @@ function emit(js) {
   mkdirSync(resolve(DIST, "assets"), { recursive: true });
   writeFileSync(resolve(DIST, "assets", jsName), js);
   writeFileSync(resolve(DIST, "assets", cssName), css);
-  writeFileSync(resolve(DIST, "manifest.json"), `${JSON.stringify({ js: jsName, css: cssName })}\n`);
+  const icon = (stem) => {
+    const png = readFileSync(resolve(BRAND, `${stem}.png`));
+    const name = `${stem}.${hash(png)}.png`;
+    writeFileSync(resolve(DIST, "assets", name), png);
+    return name;
+  };
+  const manifest = { js: jsName, css: cssName, favicon: icon("favicon"), appleTouchIcon: icon("apple-touch-icon") };
+  writeFileSync(resolve(DIST, "manifest.json"), `${JSON.stringify(manifest)}\n`);
   console.log(`[hub-web] dist/assets/${jsName} (${js.length} bytes), ${cssName} (${css.length} bytes)`);
 }
 

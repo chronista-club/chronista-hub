@@ -37,9 +37,9 @@ echo "==> Verified version parity: ${CARGO_VERSION}"
 # 2. Link CreoUI Swift package, generate AppIcons, generate UniFFI bindings, and run XcodeGen
 bash "${APPLE_DIR}/scripts/prepare-apple-deps.sh"
 
-if [[ ! -d "${APPLE_DIR}/ChronistaHub/Assets.xcassets" ]] || [[ ! -d "${APPLE_DIR}/ChronistaHub/AssetsVision.xcassets" ]]; then
-    swift "${APPLE_DIR}/scripts/make-appicons.swift"
-fi
+# 毎回走らせる: iOS の 1024 PNG（コミット済み・brand_assets.py の生成物）は触らず、
+# gitignore の visionOS 3 層スタックだけを現行の図案で描き直す（古い図案が手元に残らない）。
+swift "${APPLE_DIR}/scripts/make-appicons.swift"
 
 bash "${APPLE_DIR}/scripts/generate-bindings.sh"
 
