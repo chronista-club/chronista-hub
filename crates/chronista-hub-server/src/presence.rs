@@ -303,15 +303,21 @@ impl Caller {
     }
 
     pub fn viewer(&self, verified_machines: BTreeSet<String>) -> ViewerContext {
+        let mut groups: BTreeSet<String> = self
+            .memberships
+            .iter()
+            .map(|(org, _)| org.clone())
+            .chain(self.rooms.iter().cloned())
+            .collect();
+        for (org, role) in &self.memberships {
+            if crate::fields::is_org_active(Some(role.as_str())) {
+                groups.insert(org_active_group_id(org));
+            }
+        }
         ViewerContext {
             usr_id: Some(self.usr_id.clone()),
             legacy_sub: Some(self.sub.clone()),
-            groups: self
-                .memberships
-                .iter()
-                .map(|(org, _)| org.clone())
-                .chain(self.rooms.iter().cloned())
-                .collect(),
+            groups,
             verified_machines,
         }
     }
@@ -346,6 +352,10 @@ pub async fn resolve_caller(storage: &Storage, sub: &str) -> anyhow::Result<Call
     })
 }
 
+pub fn org_active_group_id(org_usr_id: &str) -> String {
+    format!("org_active:{org_usr_id}")
+}
+
 pub async fn refresh_viewer_groups(
     storage: &Storage,
     viewer: &mut ViewerContext,
@@ -354,12 +364,13 @@ pub async fn refresh_viewer_groups(
         viewer.groups.clear();
         return Ok(());
     };
-    let mut groups: BTreeSet<String> = storage
-        .orgs_of(user)
-        .await?
-        .into_iter()
-        .map(|(org, _)| org.usr_id)
-        .collect();
+    let mut groups = BTreeSet::new();
+    for (org, role) in storage.orgs_of(user).await? {
+        if crate::fields::is_org_active(Some(role.as_str())) {
+            groups.insert(org_active_group_id(&org.usr_id));
+        }
+        groups.insert(org.usr_id);
+    }
     groups.extend(storage.room_groups(user, &viewer.verified_machines).await?);
     viewer.groups = groups;
     Ok(())
@@ -664,6 +675,7 @@ fn sweep(map: &mut HashMap<Key, Entry>, now: Instant, grace: Duration) -> bool {
 struct HubInner {
     cfg: PresenceConfig,
     entries: Mutex<HashMap<Key, Entry>>,
+    fields_live: crate::fields::FieldLiveHub,
     version: watch::Sender<u64>,
     next_session: AtomicU64,
     membership_version: AtomicU64,
@@ -687,12 +699,50 @@ impl PresenceHub {
             inner: Arc::new(HubInner {
                 cfg,
                 entries: Mutex::new(HashMap::new()),
+                fields_live: crate::fields::FieldLiveHub::default(),
                 version: watch::channel(0).0,
                 next_session: AtomicU64::new(1),
                 membership_version: AtomicU64::new(0),
                 anchor: (Instant::now(), SystemTime::now()),
             }),
         }
+    }
+
+    pub fn fields_live(&self) -> &crate::fields::FieldLiveHub {
+        &self.inner.fields_live
+    }
+
+    pub fn instant_to_ms(&self, t: Instant) -> i64 {
+        self.ms(t)
+    }
+
+    pub fn rebind_existing_card(
+        &self,
+        kind: PresenceKind,
+        old_id: &str,
+        new_id: &str,
+        visibility: Visibility,
+        audience: Audience,
+        summary: PresenceSummary,
+    ) {
+        let now = Instant::now();
+        let mut map = self.lock();
+        sweep(&mut map, now, self.inner.cfg.grace);
+        let old_key = (kind, old_id.to_string());
+        let Some(mut entry) = map.remove(&old_key) else {
+            return;
+        };
+        entry.visibility = visibility;
+        entry.audience = if visibility == Visibility::Shared {
+            audience
+        } else {
+            Audience::default()
+        };
+        entry.summary = summary;
+        entry.updated_at = now;
+        map.insert((kind, new_id.to_string()), entry);
+        drop(map);
+        self.bump();
     }
 
     pub fn mailbox_watch(&self) -> watch::Receiver<u64> {
@@ -799,6 +849,11 @@ impl PresenceHub {
         id: &str,
         may_act_for: impl Fn(&str) -> bool,
     ) -> Result<bool, PresenceError> {
+        if kind == PresenceKind::ClubField && crate::fields::parse_field_address(id).is_some() {
+            return Err(bad(
+                "ledger field presence is managed via fields.CloseSession",
+            ));
+        }
         let now = Instant::now();
         let mut map = self.lock();
         let swept = sweep(&mut map, now, self.inner.cfg.grace);
@@ -846,6 +901,9 @@ impl PresenceHub {
         }
         changed |= sweep(&mut map, now, self.inner.cfg.grace);
         drop(map);
+        self.inner
+            .fields_live
+            .end_session(session, now, self.inner.cfg.grace);
         if changed {
             self.bump();
         }

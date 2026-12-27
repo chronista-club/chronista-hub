@@ -239,7 +239,15 @@ async fn check_machine_vocabulary_migration(db: &chronista_hub_server::db::Db, l
     db.conn().query(LEGACY_ROWS).await.unwrap().check().unwrap();
 
     let applied = run_pending_migrations(db, migrations_dir()).await.unwrap();
-    assert_eq!(applied, vec![MACHINE_VOCABULARY.to_string()], "{label}");
+    assert_eq!(
+        applied.first().map(String::as_str),
+        Some(MACHINE_VOCABULARY),
+        "{label}: {applied:?}"
+    );
+    assert!(
+        applied.iter().any(|m| m == "020_fields"),
+        "{label}: 020_fields must be applied: {applied:?}"
+    );
     assert_machine_vocabulary(db, label).await;
 
     let body =
@@ -253,6 +261,16 @@ async fn check_machine_vocabulary_migration(db: &chronista_hub_server::db::Db, l
             .check()
             .unwrap_or_else(|e| panic!("{label}: re-run {round} of 019 failed: {e}"));
         assert_machine_vocabulary(db, &format!("{label} re-run {round}")).await;
+    }
+
+    let fields_body = std::fs::read_to_string(migrations_dir().join("020_fields.surql")).unwrap();
+    for round in 0..2 {
+        db.conn()
+            .query(fields_body.as_str())
+            .await
+            .unwrap()
+            .check()
+            .unwrap_or_else(|e| panic!("{label}: re-run {round} of 020 failed: {e}"));
     }
 
     let err = db

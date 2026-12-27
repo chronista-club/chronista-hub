@@ -7,6 +7,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
 PORT="${PORT:-3999}"
+UNISON_ADDR="${CHRONISTA_HUB_UNISON_ADDR:-[::1]:0}"
 DB_DIR="$(mktemp -d)/hub.rocksdb"
 BIN="${CARGO_TARGET_DIR:-$ROOT/target}/debug/chronista-hub-server"
 
@@ -38,7 +39,7 @@ JSON
 echo "==> boot #1 (auto-migrate)"
 # STUB_AUTH_ALLOWED=true: e2e を hermetic に保つ (default は起動時に外部 JWKS を fetch する)。
 AUTO_MIGRATE_ENABLED=true STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR" CHRONISTA_HUB_PORT="$PORT" \
-  MIGRATIONS_DIR="$ROOT/migrations" "$BIN" >/tmp/hub-rust-1.log 2>&1 &
+  CHRONISTA_HUB_UNISON_ADDR="$UNISON_ADDR" MIGRATIONS_DIR="$ROOT/migrations" "$BIN" >/tmp/hub-rust-1.log 2>&1 &
 PID1=$!
 wait_health
 
@@ -57,6 +58,9 @@ echo "$BEFORE" | grep -q "atlas_e2e" || { echo "FAIL: resource not found before 
 MAILBOX_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJtYWlsYm94LWUyZSJ9.sig'
 AUTH="Authorization: Bearer $MAILBOX_JWT"
 ROOM=$(curl -fs -X POST "http://127.0.0.1:$PORT/v1/rooms" -H "$AUTH" -H 'Content-Type: application/json' -d '{"name":"Restart mailbox"}' | jq -er '.roomId')
+curl -fs -X PUT "http://127.0.0.1:$PORT/v1/me/handle" -H "$AUTH" -H 'Content-Type: application/json' -d '{"handle":"mailbox-e2e"}' >/dev/null
+curl -fs -X POST "http://127.0.0.1:$PORT/v1/fields" -H "$AUTH" -H 'Content-Type: application/json' -d '{"slug":"studio","title":"E2E Field","visibility":"public"}' | jq -e '.canonicalAddress == "@mailbox-e2e~studio"' >/dev/null
+JWKS_BEFORE=$(curl -fs "http://127.0.0.1:$PORT/.well-known/hub-jwks.json" | jq -er '.keys[0].kid')
 MAILBOX="http://127.0.0.1:$PORT/v1/rooms/$ROOM/messages"
 MSG=$(curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"erase","target":"agent@machine"}' | jq -er '.msgId')
 curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"offline delivery","target":"agent@machine"}' | jq -e '.seq == 2'
@@ -66,7 +70,8 @@ kill $PID1; wait $PID1 2>/dev/null || true
 PID1=""
 
 echo "==> boot #2 (no migrate, same DB dir)"
-STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR" CHRONISTA_HUB_PORT="$PORT" "$BIN" >/tmp/hub-rust-2.log 2>&1 &
+STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR" CHRONISTA_HUB_PORT="$PORT" \
+  CHRONISTA_HUB_UNISON_ADDR="$UNISON_ADDR" "$BIN" >/tmp/hub-rust-2.log 2>&1 &
 PID2=$!
 wait_health
 
@@ -75,6 +80,9 @@ AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$AFTER"
 curl -fs "$MAILBOX?after_seq=0&limit=1" -H "$AUTH" | jq -e '.lastSeq == 2 and .hasMore and .messages[0].seq == 1 and .messages[0].deleted and .messages[0].body == null and .messages[0].target == null'
 curl -fs "$MAILBOX?after_seq=1" -H "$AUTH" | jq -e '.lastSeq == 2 and (.hasMore | not) and .messages[0].body == "offline delivery" and .messages[0].target == "agent@machine"'
 curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"after restart"}' | jq -e '.seq == 3'
+curl -fs "http://127.0.0.1:$PORT/v1/fields/@mailbox-e2e~studio" | jq -e '.title == "E2E Field" and .liveness == "offline"' >/dev/null
+JWKS_AFTER=$(curl -fs "http://127.0.0.1:$PORT/.well-known/hub-jwks.json" | jq -er '.keys[0].kid')
+[[ "$JWKS_BEFORE" == "$JWKS_AFTER" ]] || { echo "FAIL: JWKS kid changed across restart ($JWKS_BEFORE != $JWKS_AFTER)"; exit 1; }
 
 echo "==> Web 面: Creo UI シェルと同一オリジン資産"
 PAGE=$(curl -fs -H 'Accept: text/html' "http://127.0.0.1:$PORT/@anycreative")

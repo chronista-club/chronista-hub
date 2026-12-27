@@ -295,13 +295,36 @@ pub async fn build_protocol_server(
 
     {
         let verifier = verifier.clone();
+        let product_tokens = crate::product_token::ProductTokenStore::new(storage.db().clone());
         server
             .enable_auth(move |cred: Vec<u8>| {
                 let verifier = verifier.clone();
+                let product_tokens = product_tokens.clone();
                 async move {
-                    let jwt = String::from_utf8(cred).ok()?;
-                    let hub_principal = verifier.verify_user_token(&jwt)?;
-                    let principal: unison::network::Principal = Arc::new(hub_principal);
+                    let tok = String::from_utf8(cred).ok()?;
+                    if let Some(user) = verifier.verify_user_token(&tok) {
+                        let principal: unison::network::Principal = Arc::new(user);
+                        return Some(principal);
+                    }
+                    if let Some(hash) = crate::product_token::ProductTokenStore::hash_of(&tok) {
+                        return match product_tokens.verify_hash(&hash).await {
+                            Ok(Some(_)) => {
+                                let principal: unison::network::Principal =
+                                    Arc::new(LiveProductToken { token_hash: hash });
+                                Some(principal)
+                            }
+                            Ok(None) => None,
+                            Err(e) => {
+                                tracing::error!(
+                                    error = %e,
+                                    "product token verification failed during Unison handshake"
+                                );
+                                None
+                            }
+                        };
+                    }
+                    let app = verifier.verify_app_token(&tok)?;
+                    let principal: unison::network::Principal = Arc::new(app);
                     Some(principal)
                 }
             })
@@ -428,6 +451,20 @@ pub async fn build_protocol_server(
     }
 
     {
+        let storage = storage.clone();
+        let hub = presence.clone();
+        let conns = conns.clone();
+        server
+            .register_channel("fields", move |ctx, stream| {
+                let storage = storage.clone();
+                let hub = hub.clone();
+                let conn = conns.get(&ctx);
+                async move { serve_fields(storage, hub, conn, ctx, stream).await }
+            })
+            .await;
+    }
+
+    {
         let relay_registry = relay_registry.clone();
         server
             .register_channel("relay", move |ctx, stream| {
@@ -451,7 +488,7 @@ pub async fn listen_unison(
     let handle = server.listener(addr).cert(cert_source).spawn().await?;
     tracing::info!(
         %addr,
-        "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, frontdoor, account, relay)"
+        "Unison surface listening (channels: unison.discovery, nodes, presence, rooms, frontdoor, account, fields, relay)"
     );
     Ok(handle)
 }
@@ -1524,6 +1561,165 @@ async fn handle_front_door(
         "ListFollowing" => fd::list_following(storage, me).await,
         "OpenDirectContact" => fd::open_direct_contact(storage, hub, me, &handle()?).await,
         other => anyhow::bail!("unknown method '{other}' on channel 'frontdoor'"),
+    }
+}
+
+#[derive(Debug, Clone)]
+struct LiveProductToken {
+    token_hash: String,
+}
+
+async fn serve_fields(
+    storage: Storage,
+    hub: PresenceHub,
+    conn: Arc<ConnState>,
+    ctx: Arc<ConnectionContext>,
+    stream: UnisonStream,
+) -> std::result::Result<(), NetworkError> {
+    let channel = UnisonChannel::new(stream);
+    let session = hub.new_session();
+    let product_tokens = crate::product_token::ProductTokenStore::new(storage.db().clone());
+    let result = loop {
+        match channel.recv().await {
+            Ok(msg) if msg.msg_type == MessageType::Request => {
+                let reply = async {
+                    let principal = ctx.principal().await;
+                    let caller = principal_caller(&storage, principal.as_ref()).await?;
+                    let (app_scopes, product_token_hash) = if let Some(p) = principal.as_ref() {
+                        if let Some(crate::auth::Principal::App { scopes, .. }) =
+                            p.downcast_ref::<crate::auth::Principal>()
+                        {
+                            (Some(scopes.clone()), None)
+                        } else if let Some(live_tok) = p.downcast_ref::<LiveProductToken>() {
+                            match product_tokens.verify_hash(&live_tok.token_hash).await? {
+                                Some(crate::auth::Principal::App { scopes, .. }) => {
+                                    (Some(scopes), Some(live_tok.token_hash.clone()))
+                                }
+                                _ => (None, None),
+                            }
+                        } else {
+                            (None, None)
+                        }
+                    } else {
+                        (None, None)
+                    };
+                    let payload = msg.payload_as_value()?;
+                    handle_fields(
+                        &storage,
+                        &hub,
+                        &conn,
+                        caller.as_ref(),
+                        app_scopes.as_deref(),
+                        product_token_hash.as_deref(),
+                        session,
+                        &msg.method,
+                        payload,
+                    )
+                    .await
+                }
+                .await
+                .unwrap_or_else(|e: anyhow::Error| error_reply(&storage, &e));
+                if channel
+                    .send_response(msg.id, &msg.method, &reply)
+                    .await
+                    .is_err()
+                {
+                    break Ok(());
+                }
+            }
+            Ok(_) => {}
+            Err(e) if e.is_normal_close() => break Ok(()),
+            Err(e) => break Err(e),
+        }
+    };
+    hub.end_session(session);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn handle_fields(
+    storage: &Storage,
+    hub: &PresenceHub,
+    conn: &ConnState,
+    caller: Option<&Caller>,
+    app_scopes: Option<&[String]>,
+    product_token_hash: Option<&str>,
+    session: SessionId,
+    method: &str,
+    payload: Value,
+) -> Result<Value> {
+    use crate::fields::ops;
+    use crate::storage::RoomFault;
+
+    let obj = payload.as_object().cloned().unwrap_or_default();
+    let _verification = conn.verification_gate.read().await;
+    let verified = conn.verified();
+
+    match method {
+        "GetJwks" => ops::get_jwks(storage).await,
+        "GetField" => ops::get_field(storage, hub, caller, &verified, None, &obj).await,
+        "ListFields" => {
+            for k in obj.keys() {
+                if k != "handle" {
+                    return Err(RoomFault::BadRequest.into());
+                }
+            }
+            ops::list_fields(
+                storage,
+                hub,
+                caller,
+                &verified,
+                obj.get("handle").and_then(Value::as_str),
+            )
+            .await
+        }
+        "Join" => {
+            let issuer = ops::resolve_hub_issuer(None);
+            ops::join_field(storage, hub, &issuer, caller, &verified, None, &obj).await
+        }
+        "OpenSession" => {
+            if caller.is_none() && app_scopes.is_none() {
+                anyhow::bail!("authentication required");
+            }
+            ops::open_session(
+                storage,
+                hub,
+                caller,
+                &verified,
+                app_scopes,
+                product_token_hash,
+                Session::Stream(session),
+                None,
+                &obj,
+            )
+            .await
+        }
+        "CloseSession" => {
+            if caller.is_none() && app_scopes.is_none() {
+                anyhow::bail!("authentication required");
+            }
+            ops::close_session(
+                storage,
+                hub,
+                caller,
+                &verified,
+                app_scopes,
+                product_token_hash,
+                None,
+                &obj,
+            )
+            .await
+        }
+        "CreateField" | "UpdateField" | "DeleteField" => {
+            let me = caller.ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
+            match method {
+                "CreateField" => ops::create_field(storage, hub, me, &verified, &obj).await,
+                "UpdateField" => ops::update_field(storage, hub, me, &verified, None, &obj).await,
+                "DeleteField" => ops::delete_field(storage, hub, me, &verified, None, &obj).await,
+                _ => unreachable!(),
+            }
+        }
+        other => anyhow::bail!("unknown method '{other}' on channel 'fields'"),
     }
 }
 
