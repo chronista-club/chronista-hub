@@ -429,7 +429,7 @@ impl LiveEntry {
 #[derive(Clone, Default)]
 pub struct FieldLiveHub {
     entries: Arc<Mutex<HashMap<String, LiveEntry>>>,
-    lifecycle_gate: Arc<tokio::sync::Mutex<()>>,
+    lifecycle_gate: Arc<tokio::sync::RwLock<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -442,9 +442,14 @@ pub struct FieldLiveUpsert {
 }
 
 impl FieldLiveHub {
-    /// 台帳の更新・削除と LIVE セッションの点灯・消灯・Presence 投影を直列化する。
-    pub async fn lock_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.lifecycle_gate.lock().await
+    /// 台帳の更新・削除と LIVE セッションの点灯・消灯・Presence 投影を排他直列化する。
+    pub async fn lock_lifecycle(&self) -> tokio::sync::RwLockWriteGuard<'_, ()> {
+        self.lifecycle_gate.write().await
+    }
+
+    /// `GetField` / `ListFields` / `Join` が台帳認可と LIVE 状態を一貫したスナップショットとして読むための共有ロック。
+    pub async fn read_lifecycle(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
+        self.lifecycle_gate.read().await
     }
 
     pub fn upsert(
@@ -1210,6 +1215,7 @@ pub mod ops {
         field_target: Option<&str>,
         obj: &Map<String, Value>,
     ) -> anyhow::Result<Value> {
+        let _gate = hub.fields_live().read_lifecycle().await;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
@@ -1246,6 +1252,7 @@ pub mod ops {
         verified_machines: &BTreeSet<String>,
         handle_filter: Option<&str>,
     ) -> anyhow::Result<Value> {
+        let _gate = hub.fields_live().read_lifecycle().await;
         let rows = match handle_filter.map(str::trim).filter(|s| !s.is_empty()) {
             Some(h) => {
                 let owner = storage
@@ -1506,6 +1513,7 @@ pub mod ops {
                 return Err(RoomFault::BadRequest.into());
             }
         }
+        let _gate = hub.fields_live().read_lifecycle().await;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))

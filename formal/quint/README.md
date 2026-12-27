@@ -290,6 +290,6 @@ Field 1 件について、台帳明示作成（案 B）・公開範囲変更・�
 |---|---|
 | `CreateField` / `UpdateVisibility` / `DeleteField` | `fields::ops::create_field` / `update_field` / `delete_field`（`storage/fields.rs`、削除時は `FieldLiveHub::remove` で LIVE も即消灯） |
 | `OpenSession` / `AbruptDisconnect` / `CloseSession` | `fields::ops::open_session`（未登録は `NotFound`、`can_host_field` 検査）、Unison チャネル切断時の `FieldLiveHub::end_session`（60s grace）、`fields::ops::close_session`（即消灯） |
-| `JoinField` | `fields::ops::join_field`（現在の台帳設定・現在の Org/Room メンバーシップ・現在の LIVE 状態を毎回評価し、EdDSA `join_token` を署名発行） |
+| `JoinField` | `fields::ops::join_field`（`FieldLiveHub::read_lifecycle` 共有ロック下で現在の台帳設定・現在の Org/Room メンバーシップ・現在の LIVE 状態を一貫したスナップショットとして評価し、EdDSA `join_token` を署名発行） |
 
-保証範囲: Field 1 件・viewer 4 種・grace 2 tick の有限構成を乱数シミュレーションで探索する。台帳の並行部分更新、Ed25519 暗号署名と DB 署名鍵の永続化、handle 改名時の複数セッション引き継ぎはモデル外とし、Rust 統合テスト（`crates/chronista-hub-server/tests/fields.rs`）で確かめる。
+保証範囲: Field 1 件・viewer 4 種・grace 2 tick の有限構成を乱数シミュレーションで探索する。台帳の並行部分更新、`FieldLiveHub` RwLock による `Join` と更新/LIVE 点灯の線形化、Ed25519 暗号署名と DB 署名鍵の永続化、handle 改名時の複数セッション引き継ぎはモデル外とし、Rust 統合テスト（`crates/chronista-hub-server/tests/fields.rs`）で確かめる。

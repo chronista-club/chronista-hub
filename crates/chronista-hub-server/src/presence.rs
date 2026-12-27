@@ -838,6 +838,11 @@ impl PresenceHub {
         id: &str,
         may_act_for: impl Fn(&str) -> bool,
     ) -> Result<bool, PresenceError> {
+        if kind == PresenceKind::ClubField && crate::fields::parse_field_address(id).is_some() {
+            return Err(bad(
+                "ledger field presence is managed via fields.CloseSession",
+            ));
+        }
         let now = Instant::now();
         let mut map = self.lock();
         let swept = sweep(&mut map, now, self.inner.cfg.grace);

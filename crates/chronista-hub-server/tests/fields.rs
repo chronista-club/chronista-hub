@@ -45,6 +45,7 @@ struct Live {
     st: Storage,
     db: Db,
     tokens: ProductTokenStore,
+    hub: PresenceHub,
     router: axum::Router,
     server: ServerHandle,
 }
@@ -79,12 +80,13 @@ async fn live(name: &str) -> Live {
             service: "chronista-hub".into(),
             version: "0.18.0".into(),
         },
-        hub,
+        hub.clone(),
     );
     Live {
         st,
         db,
         tokens,
+        hub,
         router,
         server,
     }
@@ -1002,13 +1004,39 @@ async fn concurrent_partial_patch_handle_rename_multi_stream_and_http_join_issue
     )
     .await;
     assert_eq!(open_b["liveness"], "connected");
+    // dana_b の切断処理完了を決定的に観測するためのマーカー Presence を同じ接続で張る
+    let pres_b = dana_b.open_channel("presence").await.unwrap();
+    let marker = call(
+        &pres_b,
+        "Upsert",
+        json!({ "kind": "machine", "id": "nd_dana_b_marker", "visibility": "private" }),
+    )
+    .await;
+    assert_eq!(marker["liveness"], "connected");
 
-    // Stream B を切断し、PresenceHub への end_session 反映を待つ
+    // Stream B を切断し、マーカーが grace に入った（= end_session が完了した）ことを確認する
+    drop(pres_b);
     drop(fields_b);
     dana_b.disconnect().await.unwrap();
-    tokio::time::sleep(Duration::from_millis(80)).await;
 
     let pres_ch = dana_a.open_channel("presence").await.unwrap();
+    timeout(WAIT, async {
+        loop {
+            let all = call(&pres_ch, "List", json!({ "kind": "machine" })).await;
+            let in_grace = all["presence"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c["id"] == "nd_dana_b_marker" && c["liveness"] == "grace");
+            if in_grace {
+                break;
+            }
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .expect("dana_b end_session must transition marker to grace");
+
     let pres_list = call(&pres_ch, "List", json!({ "kind": "club-field" })).await;
     let cards = pres_list["presence"].as_array().unwrap();
     assert_eq!(cards.len(), 1, "{cards:?}");
@@ -1061,5 +1089,155 @@ async fn concurrent_partial_patch_handle_rename_multi_stream_and_http_join_issue
     assert!(
         pres_after_del["presence"].as_array().unwrap().is_empty(),
         "deleted field must never leave an orphan LIVE presence card: {pres_after_del}"
+    );
+}
+
+#[tokio::test]
+async fn revoked_product_token_presence_leave_guard_and_join_lifecycle_gate() {
+    use chronista_hub_server::fields::{FieldEndpoint, FieldLiveUpsert};
+    use chronista_hub_server::model::Visibility;
+    use chronista_hub_server::presence::Session;
+    use chronista_hub_server::storage::FieldPatch;
+
+    let h = live("fields-round2-hardening").await;
+    let _alice = h.person("sub|alice", "alice").await;
+
+    let alice_c = h.client(Some("sub|alice")).await;
+    let alice_f = alice_c.open_channel("fields").await.unwrap();
+    let created = call(
+        &alice_f,
+        "CreateField",
+        json!({
+            "slug": "live",
+            "title": "Alice Live",
+            "visibility": "public"
+        }),
+    )
+    .await;
+    let field_id = created["fieldId"].as_str().unwrap().to_string();
+
+    // 1) 既存 Unison 接続の Product Token が revoke された後は OpenSession / CloseSession を拒否すること
+    let tok = h
+        .tokens
+        .issue(
+            "club-field",
+            &["host_field:@alice~live".into()],
+            Some(1),
+            None,
+        )
+        .await
+        .unwrap();
+    let headless_c = h.client(Some(&tok.token)).await;
+    let headless_f = headless_c.open_channel("fields").await.unwrap();
+    let opened = call(
+        &headless_f,
+        "OpenSession",
+        json!({ "field": "@alice~live", "endpoints": ["[::1]:7879"] }),
+    )
+    .await;
+    assert_eq!(opened["liveness"], "connected");
+
+    // 2) presence.Leave / DELETE /v1/presence/club-field/@alice~live は台帳由来カードを壊さず拒否すること
+    let alice_pres = alice_c.open_channel("presence").await.unwrap();
+    let leave_unison = call(
+        &alice_pres,
+        "Leave",
+        json!({ "kind": "club-field", "id": "@alice~live" }),
+    )
+    .await;
+    assert!(
+        leave_unison["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("CloseSession"),
+        "presence.Leave must reject ledger field cards: {leave_unison}"
+    );
+    let (st_http_leave, _) = h
+        .http(
+            "DELETE",
+            "/v1/presence/club-field/@alice~live",
+            Some("sub|alice"),
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st_http_leave, StatusCode::BAD_REQUEST);
+    let pres_cards = call(&alice_pres, "List", json!({ "kind": "club-field" })).await;
+    assert_eq!(pres_cards["presence"].as_array().unwrap().len(), 1);
+
+    // トークン失効前なら CloseSession 成功、失効後は同一 Unison 接続のままでも OpenSession 拒否
+    let closed = call(
+        &headless_f,
+        "CloseSession",
+        json!({ "field": "@alice~live" }),
+    )
+    .await;
+    assert_eq!(closed["closed"], true);
+    assert!(h.tokens.revoke("club-field", &tok.token_id).await.unwrap());
+    let reopened_after_revoke = call(
+        &headless_f,
+        "OpenSession",
+        json!({ "field": "@alice~live", "endpoints": ["[::1]:7879"] }),
+    )
+    .await;
+    assert!(
+        reopened_after_revoke.get("error").is_some(),
+        "revoked product token must not open session over existing Unison connection: {reopened_after_revoke}"
+    );
+
+    // 3) Join が lifecycle gate を待ち、public+offline → private+LIVE 遷移の途中で古い public と新しい LIVE を混合しないこと
+    let write_guard = h.hub.fields_live().lock_lifecycle().await;
+    let router = h.router.clone();
+    let mut join_task = tokio::spawn(async move {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/fields/@alice~live/join")
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, bytes)
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut join_task)
+            .await
+            .is_err(),
+        "Join must block while lifecycle write gate is held"
+    );
+
+    // write gate 保持中に private 降格 + 新 LIVE エンドポイント点灯を完了してから解放する
+    h.st.update_field(
+        &field_id,
+        FieldPatch {
+            visibility: Some(Visibility::Private),
+            ..Default::default()
+        },
+    )
+    .await
+    .unwrap();
+    h.hub.fields_live().upsert(
+        FieldLiveUpsert {
+            field_id: field_id.clone(),
+            presence_card_id: "@alice~live".into(),
+            endpoints: vec![FieldEndpoint {
+                addr: "10.0.0.99:7879".into(),
+                cert_sha256: None,
+                sni: None,
+            }],
+            occupancy: None,
+            performer: None,
+        },
+        Session::Lease,
+        h.hub.config(),
+    );
+    drop(write_guard);
+
+    let (st_guest_join, body_bytes) = join_task.await.unwrap();
+    assert_eq!(
+        st_guest_join,
+        StatusCode::NOT_FOUND,
+        "Guest Join must never observe stale public with post-transition private LIVE endpoints: {}",
+        String::from_utf8_lossy(&body_bytes)
     );
 }

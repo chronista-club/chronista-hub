@@ -306,9 +306,22 @@ pub async fn build_protocol_server(
                         let principal: unison::network::Principal = Arc::new(user);
                         return Some(principal);
                     }
-                    if let Ok(Some(app)) = product_tokens.verify(&tok).await {
-                        let principal: unison::network::Principal = Arc::new(app);
-                        return Some(principal);
+                    if let Some(hash) = crate::product_token::ProductTokenStore::hash_of(&tok) {
+                        return match product_tokens.verify_hash(&hash).await {
+                            Ok(Some(_)) => {
+                                let principal: unison::network::Principal =
+                                    Arc::new(LiveProductToken { token_hash: hash });
+                                Some(principal)
+                            }
+                            Ok(None) => None,
+                            Err(e) => {
+                                tracing::error!(
+                                    error = %e,
+                                    "product token verification failed during Unison handshake"
+                                );
+                                None
+                            }
+                        };
                     }
                     let app = verifier.verify_app_token(&tok)?;
                     let principal: unison::network::Principal = Arc::new(app);
@@ -1551,6 +1564,11 @@ async fn handle_front_door(
     }
 }
 
+#[derive(Debug, Clone)]
+struct LiveProductToken {
+    token_hash: String,
+}
+
 async fn serve_fields(
     storage: Storage,
     hub: PresenceHub,
@@ -1560,19 +1578,29 @@ async fn serve_fields(
 ) -> std::result::Result<(), NetworkError> {
     let channel = UnisonChannel::new(stream);
     let session = hub.new_session();
+    let product_tokens = crate::product_token::ProductTokenStore::new(storage.db().clone());
     let result = loop {
         match channel.recv().await {
             Ok(msg) if msg.msg_type == MessageType::Request => {
                 let reply = async {
                     let principal = ctx.principal().await;
                     let caller = principal_caller(&storage, principal.as_ref()).await?;
-                    let app_scopes = principal
-                        .as_ref()
-                        .and_then(|p| p.downcast_ref::<crate::auth::Principal>())
-                        .and_then(|p| match p {
-                            crate::auth::Principal::App { scopes, .. } => Some(scopes.clone()),
-                            crate::auth::Principal::User { .. } => None,
-                        });
+                    let app_scopes = if let Some(p) = principal.as_ref() {
+                        if let Some(crate::auth::Principal::App { scopes, .. }) =
+                            p.downcast_ref::<crate::auth::Principal>()
+                        {
+                            Some(scopes.clone())
+                        } else if let Some(live_tok) = p.downcast_ref::<LiveProductToken>() {
+                            match product_tokens.verify_hash(&live_tok.token_hash).await? {
+                                Some(crate::auth::Principal::App { scopes, .. }) => Some(scopes),
+                                _ => None,
+                            }
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    };
                     let payload = msg.payload_as_value()?;
                     handle_fields(
                         &storage,
