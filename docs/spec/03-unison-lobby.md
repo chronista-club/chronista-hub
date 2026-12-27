@@ -22,7 +22,7 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 
 - 対象: Unison `account` チャネル（本人プロフィール・呼び名・初回 handle）、`rooms` の Organization 7 RPC・
   Room 管理 7 RPC、Rust SDK の型付き API、`chronista-hub-lobby-core`（PKCE 認証・既読カーソル・`LobbyEngine`）、
-  デスクトップ GUI 本体（`apps/lobby-desktop` — SolidJS 2 + Creo UI 埋め込みバンドル `<LobbySurface />` と macOS / Windows ネイティブシェル `chronista-lobby`）、
+  デスクトップ GUI 本体（`apps/lobby-desktop` — SolidJS 2 + Creo UI 埋め込みバンドル `<LobbySurface />` と macOS / Windows ネイティブシェル `chronista-hub`（旧名 `chronista-lobby`））、
   および Apple ネイティブアプリ本体（`crates/chronista-hub-lobby-ffi` + `apps/lobby-apple` — iOS / visionOS SwiftUI + `CreoUI` アプリ `Chronista Hub`）。
 - 対象外: Remote MCP `/mcp`、
   handle の改名（30 日クールダウン・100 日取り置きは Web `/settings` に委ねる）。DB migration は追加しない。

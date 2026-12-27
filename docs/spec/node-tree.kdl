@@ -273,7 +273,7 @@ api {
     rooms {
         endpoint "POST /rooms" auth="user-jwt" description="name 1..100 文字。 optional org には active membership 必須"
         endpoint "GET /rooms" auth="user-jwt" description="アクセス可能な Room と本人宛て pending invites"
-        endpoint "GET /rooms/{room_id}" auth="user-jwt" description="直接/Org active member のみ。 members/machines/invites"
+        endpoint "GET /rooms/{room_id}" auth="user-jwt" description="直接/Org active member のみ。 members/machines/machineHandles/invites"
         endpoint "POST /rooms/{room_id}/messages" auth="user-jwt" description="body 1..4000 Unicode scalar values、任意target 1..128 制御文字不可。201 RoomMessage、atomic seq"
         endpoint "GET /rooms/{room_id}/messages" auth="user-jwt" description="after_seq=0、limit=100 (1..200)。seq > after_seq 昇順。messages/hasMore/lastSeq"
         endpoint "DELETE /rooms/{room_id}/messages/{msg_id}" auth="user-jwt" description="本人/Machine所有者代理/Room管理者。body/target消去、seq保持、冪等tombstone"
@@ -914,13 +914,15 @@ room-mailbox {
     storage "room_message" migration="016_room_mailbox.surql,019_machine_vocabulary.surql"
     deletion "tombstone" preserves="seq,senderKind,senderId,createdAt" clears="body,target"
     catch-up "after_seq" comparison=">" order="ascending"
-    display-names protocol-version="0.14.0" additive=#true migration=#false description="ID は正本のまま。表示用の名前を optional で添え、引けなければ key ごと省く。行ごとに問い合わせない一括解決（購読の新着は解決済みの値を引き継ぐ）" {
-        message "senderHandle" from="user.handle" when="senderKind=human"
+    display-names protocol-version="0.16.0" additive=#true migration=#false description="ID は正本のまま。表示用の名前を optional で添え、引けなければ key ごと省く。行ごとに問い合わせない一括解決（購読の新着は解決済みの値を引き継ぐ）" {
+        message "senderHandle" from="user.handle (human) | hub_resource(vp-node:<senderId>).handle (machine)"
         org-invite "orgHandle,inviterHandle,inviteeHandle"
         room-invite "roomName,inviterHandle,inviteeHandle" room-name-from="room.name"
         member "memberHandle"
+        room-machines "machineHandles" from="hub_resource(vp-node:<nodeId>).handle"
     }
-    unison-channel "rooms" protocol-version="0.15.0" auth="user-jwt" {
+    unison-channel "rooms" protocol-version="0.16.0" auth="user-jwt" {
+        // 0.16.0 (spec 02、 additive): Machine 発言にも senderHandle (vp-node:<senderId>.handle) を付与、 GetRoom に machineHandles ({ nodeId: handle }) を追加
         // 0.15.0 (breaking、 migration 019_machine_vocabulary.surql): Machine 語彙へ統一 — AddMachine / RemoveMachine、 as_machine、 GetRoom.machines、 senderKind "machine"、 table room_machine (CHANGELOG 参照)
         // 0.14.0 (spec 02): RoomMessage に senderHandle、invites / members に表示用 handle・roomName（additive・optional）
         // 0.11.0 (spec 04): ResolveRoom / ListMessages / SubscribeRoom は公開 standard Room なら未ログインでも読める（guest-read）
@@ -941,7 +943,7 @@ room-mailbox {
         request "UpdateRoom" description="room_id/name?/slug?(null で外す)/is_public?。Room owner か Org owner/admin（団体 Room の公開化・slug 付与は団体 owner/admin だけ）。非公開化で Guest・非メンバーの購読は revoked。direct は公開・slug 不可"
         request "ResolveRoom" auth="guest-read" description="room_id か handle+slug（@handle#slug）。公開 standard は誰にでも、他は読める人だけ（見えなければ not found）。ownerHandle 付き"
         request "JoinPublicRoom" description="room_id か handle+slug。公開 standard Room に招待なしで member として冪等参加。管理者に外された人（room_ban）は forbidden"
-        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 Machine。members/invites/machines"
+        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 Machine。members/invites/machines/machineHandles"
         request "InviteRoomMember" description="room_id/user。inviteeUser。room_ban 中の相手は管理者だけが招待でき、承認で解除。direct は招待不可"
         request "AcceptRoomInvite" description="room_id。accepted"
         request "CancelRoomInvite" description="room_id/user。cancelled"

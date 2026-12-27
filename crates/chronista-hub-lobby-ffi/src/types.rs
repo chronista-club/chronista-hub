@@ -404,6 +404,7 @@ pub struct AppleRoomDetail {
     pub room: AppleRoom,
     pub members: Vec<AppleMember>,
     pub machines: Vec<String>,
+    pub machine_handles: HashMap<String, String>,
     pub invites: Vec<AppleInvite>,
 }
 
@@ -413,6 +414,7 @@ impl From<RoomDetail> for AppleRoomDetail {
             room: v.room.into(),
             members: v.members.into_iter().map(Into::into).collect(),
             machines: v.machines,
+            machine_handles: v.machine_handles.into_iter().collect(),
             invites: v.invites.into_iter().map(Into::into).collect(),
         }
     }
@@ -445,7 +447,7 @@ pub struct AppleRoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
-    /// 表示用 `@handle`（Machine の発言・handle 未取得・旧サーバーは `None`）。`sender_id` が正本。
+    /// 表示用 handle（Human は `user.handle`、Machine は `nodes` の `handle`、未解決・旧サーバーは `None`）。`sender_id` が正本。
     pub sender_handle: Option<String>,
 }
 

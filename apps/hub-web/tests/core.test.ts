@@ -2,7 +2,13 @@ import { describe, expect, test } from "bun:test";
 import { appRemoteUrl, readConfig } from "../src/config";
 import { unisonEndpoints } from "../src/endpoints";
 import { roomSlugFromHash, safeReturnTo } from "../src/route";
-import { classifyRoomEvent, mergeMessages, senderLabel } from "../src/room-events";
+import {
+  classifyRoomEvent,
+  enrolledMachineHandles,
+  mergeMessages,
+  resolveMessageTarget,
+  senderLabel,
+} from "../src/room-events";
 import {
   beginLogin,
   completeLogin,
@@ -179,8 +185,29 @@ describe("room events", () => {
     // 旧サーバー（senderHandle 無し）・handle 未取得は従来どおり短い ID
     expect(senderLabel(m("human", "usr_bob1234"), "usr_me")).toBe("…1234");
     expect(senderLabel(m("human", "usr_bob1234", ""), "usr_me")).toBe("…1234");
-    // Machine の発言は人として解決しない（Hub の senderKind は "machine"）
+    // Machine の発言は人として解決せず、senderHandle があればマシン名を併記する
     expect(senderLabel(m("machine", "nd_machine"), "usr_me")).toBe("Machine");
+    expect(senderLabel(m("machine", "nd_machine", "mito-mac.local"), "usr_me")).toBe(
+      "@mito-mac.local (Machine)",
+    );
+  });
+  test("resolveMessageTarget maps enrolled machine mentions and ignores human mentions", () => {
+    const handles = enrolledMachineHandles(["nd_1", "nd_2"], {
+      nd_1: "mito-mac.local",
+      nd_2: "mito-mba.local",
+    });
+    expect(handles).toEqual(["mito-mac.local", "mito-mba.local"]);
+    expect(resolveMessageTarget("agent@mito-mac.local", "@mito-mba hi", handles)).toBe(
+      "agent@mito-mac.local",
+    );
+    expect(resolveMessageTarget(null, "@machine 状況は？", handles)).toBe("agent@machine");
+    expect(resolveMessageTarget(null, "@mito-mac.local ビルドして", handles)).toBe(
+      "agent@mito-mac.local",
+    );
+    expect(resolveMessageTarget(null, "@mito-mba バッテリーは？", handles)).toBe(
+      "agent@mito-mba.local",
+    );
+    expect(resolveMessageTarget(null, "@bob こんにちは", handles)).toBeNull();
   });
 });
 

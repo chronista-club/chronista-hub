@@ -84,6 +84,70 @@ pub fn build_protocol_response(path: &str) -> wry::http::Response<Cow<'static, [
     }
 }
 
+/// Dock / `Cmd+Tab` 用のブランドアイコン（1024 透明キャンバスの (100,100) に 824 角丸 — macOS の寸法補正版）。
+/// 生成元は `assets/brand/source.svg`（`python3 scripts/brand_assets.py`）。
+#[cfg(target_os = "macos")]
+pub const MACOS_DOCK_ICON_PNG: &[u8] = include_bytes!("../assets/icon-macos.png");
+
+/// Windows のウィンドウ（タイトルバー・タスクバー）用 64x64 ブランドアイコン。
+pub const WINDOW_ICON_PNG: &[u8] = include_bytes!("../assets/icon-window-64.png");
+
+/// 同梱 PNG を `(RGBA8, width, height)` に戻す（`tao::window::Icon::from_rgba` が受け取る形）。
+pub fn decode_png_rgba(bytes: &[u8]) -> anyhow::Result<(Vec<u8>, u32, u32)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    decoder.set_transformations(
+        png::Transformations::normalize_to_color8() | png::Transformations::ALPHA,
+    );
+    let mut reader = decoder.read_info()?;
+    let size = reader
+        .output_buffer_size()
+        .ok_or_else(|| anyhow::anyhow!("PNG output buffer size overflows"))?;
+    let mut buf = vec![0u8; size];
+    let info = reader.next_frame(&mut buf)?;
+    anyhow::ensure!(
+        info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight,
+        "brand icon must decode to RGBA8 (got {:?} / {:?})",
+        info.color_type,
+        info.bit_depth
+    );
+    buf.truncate(info.buffer_size());
+    Ok((buf, info.width, info.height))
+}
+
+/// `cargo run` や素の `./target/debug/chronista-hub` で起動しても、Dock と `Cmd+Tab` に汎用の白いアイコンでなく
+/// ブランドアイコンを出す。`.app` バンドル（`CFBundleIconFile`）では同じ絵を上書きするだけ。メインスレッドで呼ぶ。
+#[cfg(target_os = "macos")]
+fn apply_macos_dock_icon() -> anyhow::Result<()> {
+    use objc2::{AllocAnyThread, MainThreadMarker};
+    use objc2_app_kit::{NSApplication, NSImage};
+    use objc2_foundation::NSData;
+
+    let mtm = MainThreadMarker::new()
+        .ok_or_else(|| anyhow::anyhow!("Dock icon must be set on the main thread"))?;
+    let data = NSData::with_bytes(MACOS_DOCK_ICON_PNG);
+    let image = NSImage::initWithData(NSImage::alloc(), &data)
+        .ok_or_else(|| anyhow::anyhow!("NSImage rejected the embedded icon PNG"))?;
+    let app = NSApplication::sharedApplication(mtm);
+    // SAFETY: メインスレッド（mtm で保証）から、生存中の NSImage を渡している。
+    unsafe { app.setApplicationIconImage(Some(&image)) };
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn windows_window_icon() -> Option<tao::window::Icon> {
+    let icon = decode_png_rgba(WINDOW_ICON_PNG).and_then(|(rgba, w, h)| {
+        tao::window::Icon::from_rgba(rgba, w, h)
+            .map_err(|e| anyhow::anyhow!("window icon creation failed: {e}"))
+    });
+    match icon {
+        Ok(icon) => Some(icon),
+        Err(e) => {
+            tracing::warn!(error = %e, "failed to load window icon; using the default");
+            None
+        }
+    }
+}
+
 /// Generates a 32x32 RGBA ambient lamp icon in memory so runtime tray setup
 /// never depends on external `.ico` / `.png` file paths.
 pub fn generate_tray_icon() -> anyhow::Result<Icon> {
@@ -272,8 +336,10 @@ pub fn run() -> anyhow::Result<()> {
     let window = WindowBuilder::new()
         .with_title("Chronista Hub")
         .with_inner_size(LogicalSize::new(980.0, 680.0))
-        .with_min_inner_size(LogicalSize::new(360.0, 480.0))
-        .build(&event_loop)?;
+        .with_min_inner_size(LogicalSize::new(360.0, 480.0));
+    #[cfg(target_os = "windows")]
+    let window = window.with_window_icon(windows_window_icon());
+    let window = window.build(&event_loop)?;
 
     // Store WebView2 / WKWebView user data under `<data_dir>/webview` rather than beside the binary.
     let mut web_context = WebContext::new(Some(webview_data_dir));
@@ -305,14 +371,22 @@ pub fn run() -> anyhow::Result<()> {
         *control_flow = ControlFlow::Wait;
 
         match event {
-            Event::NewEvents(StartCause::Init) => match build_tray(&toggle_id, &quit_id) {
-                Ok(handles) => {
-                    tray_handles = Some(handles);
+            Event::NewEvents(StartCause::Init) => {
+                // Init は applicationDidFinishLaunching の後に届く。起動処理に上書きされないようここで設定し、
+                // 失敗しても起動は止めない。
+                #[cfg(target_os = "macos")]
+                if let Err(e) = apply_macos_dock_icon() {
+                    tracing::warn!(error = %e, "failed to set Dock icon; using the default");
                 }
-                Err(e) => {
-                    tracing::warn!(error = %e, "failed to initialize system tray icon");
+                match build_tray(&toggle_id, &quit_id) {
+                    Ok(handles) => {
+                        tray_handles = Some(handles);
+                    }
+                    Err(e) => {
+                        tracing::warn!(error = %e, "failed to initialize system tray icon");
+                    }
                 }
-            },
+            }
             Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
@@ -419,6 +493,31 @@ mod tests {
             let resp = build_protocol_response(miss);
             assert_eq!(resp.status().as_u16(), 404, "expected 404 for {miss}");
         }
+    }
+
+    #[test]
+    fn embedded_brand_icons_decode_to_rgba8() {
+        let (rgba, w, h) = decode_png_rgba(WINDOW_ICON_PNG).unwrap();
+        assert_eq!((w, h), (64, 64));
+        assert_eq!(rgba.len(), 64 * 64 * 4);
+        let alpha = rgba.iter().skip(3).step_by(4);
+        assert!(
+            alpha.clone().any(|a| *a == 0) && alpha.clone().any(|a| *a == 255),
+            "window icon keeps rounded transparent corners around an opaque body"
+        );
+
+        #[cfg(target_os = "macos")]
+        {
+            let (dock, w, h) = decode_png_rgba(MACOS_DOCK_ICON_PNG).unwrap();
+            assert_eq!((w, h), (1024, 1024));
+            // Dock 寸法補正: 1024 キャンバスの外周 100px は透明（中身は (100,100) に 824）。
+            let alpha_at = |x: usize, y: usize| dock[(y * 1024 + x) * 4 + 3];
+            assert_eq!(alpha_at(50, 512), 0);
+            assert_eq!(alpha_at(512, 50), 0);
+            assert_eq!(alpha_at(512, 512), 255);
+        }
+
+        assert!(decode_png_rgba(b"not a png").is_err());
     }
 
     #[test]

@@ -15,6 +15,23 @@ pub const DEFAULT_OIDC_CLIENT_ID: &str = "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm";
 /// Registered loopback port for native PKCE callback (`http://127.0.0.1:32800/callback`).
 pub const DEFAULT_CALLBACK_PORT: u16 = 32800;
 pub const DEFAULT_THEME: &str = "oldschool-dark";
+/// `<OS local data dir>/` 配下の保存ディレクトリ名（bin 名 `chronista-hub` と揃える）。
+pub const DATA_DIR_NAME: &str = "chronista-hub";
+/// 改名前（bin `chronista-lobby`）の保存ディレクトリ名。既にあれば使い続ける。
+pub const LEGACY_DATA_DIR_NAME: &str = "chronista-lobby";
+
+/// 既定の保存ディレクトリ。新しい `chronista-hub` がまだ無く、旧 `chronista-lobby` が既にある環境では
+/// 旧ディレクトリを返す（改名前にログインした `tokens.json` と `ui-prefs.json` を孤児にしないため）。
+/// 中身は移さない: 移動中のクラッシュでトークンを失うより、旧名のまま読み続けるほうが安全。
+pub fn resolve_default_data_dir(base_dir: &Path) -> PathBuf {
+    let current = base_dir.join(DATA_DIR_NAME);
+    let legacy = base_dir.join(LEGACY_DATA_DIR_NAME);
+    if !current.exists() && legacy.is_dir() {
+        legacy
+    } else {
+        current
+    }
+}
 
 /// Persisted theme values: 6 Creo UI families × 3 appearance modes (`{family}-{mode}`).
 /// `system` is resolved by the WebView UI against `prefers-color-scheme`.
@@ -81,7 +98,7 @@ impl Default for DesktopConfig {
             oidc_audience: DEFAULT_AUDIENCE.to_string(),
             oidc_client_id: DEFAULT_OIDC_CLIENT_ID.to_string(),
             callback_port: DEFAULT_CALLBACK_PORT,
-            data_dir: base_dir.join("chronista-lobby"),
+            data_dir: resolve_default_data_dir(&base_dir),
             trust_anchors: TrustAnchors::System,
             login_timeout: Duration::from_secs(300),
             connect_timeout: Duration::from_secs(15),
@@ -124,7 +141,9 @@ impl DesktopConfig {
                 anyhow::anyhow!("invalid CHRONISTA_HUB_CALLBACK_PORT '{port_raw}': {e}")
             })?;
         }
-        if let Some(dir) = non_empty("CHRONISTA_LOBBY_DATA_DIR") {
+        if let Some(dir) = non_empty("CHRONISTA_HUB_DESKTOP_DATA_DIR")
+            .or_else(|| non_empty("CHRONISTA_LOBBY_DATA_DIR"))
+        {
             cfg.data_dir = PathBuf::from(dir);
         }
         if non_empty("CHRONISTA_HUB_INSECURE_LOCAL_TLS")
@@ -247,6 +266,69 @@ mod tests {
         let cfg = DesktopConfig::from_map(&map).unwrap();
         assert_eq!(cfg.callback_port, 0);
         assert_eq!(cfg.unison_endpoint, "127.0.0.1:12879");
+    }
+
+    fn unique_temp_base(label: &str) -> PathBuf {
+        std::env::temp_dir().join(format!(
+            "chronista-hub-datadir-{label}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    #[test]
+    fn fresh_install_uses_new_chronista_hub_data_dir() {
+        let base = unique_temp_base("fresh");
+        std::fs::create_dir_all(&base).unwrap();
+        assert_eq!(resolve_default_data_dir(&base), base.join("chronista-hub"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn existing_legacy_chronista_lobby_dir_is_kept_until_new_dir_exists() {
+        let base = unique_temp_base("legacy");
+        std::fs::create_dir_all(base.join(LEGACY_DATA_DIR_NAME)).unwrap();
+        assert_eq!(
+            resolve_default_data_dir(&base),
+            base.join("chronista-lobby"),
+            "signed-in tokens.json / ui-prefs.json under the old dir must not be orphaned"
+        );
+
+        std::fs::create_dir_all(base.join(DATA_DIR_NAME)).unwrap();
+        assert_eq!(resolve_default_data_dir(&base), base.join("chronista-hub"));
+        let _ = std::fs::remove_dir_all(base);
+    }
+
+    #[test]
+    fn data_dir_env_prefers_new_name_and_accepts_legacy_name() {
+        let mut map = HashMap::new();
+        map.insert(
+            "CHRONISTA_LOBBY_DATA_DIR".into(),
+            "/tmp/legacy-lobby".into(),
+        );
+        assert_eq!(
+            DesktopConfig::from_map(&map).unwrap().data_dir,
+            PathBuf::from("/tmp/legacy-lobby")
+        );
+
+        map.insert(
+            "CHRONISTA_HUB_DESKTOP_DATA_DIR".into(),
+            "/tmp/hub-desktop".into(),
+        );
+        assert_eq!(
+            DesktopConfig::from_map(&map).unwrap().data_dir,
+            PathBuf::from("/tmp/hub-desktop")
+        );
+
+        map.insert("CHRONISTA_HUB_DESKTOP_DATA_DIR".into(), "  ".into());
+        assert_eq!(
+            DesktopConfig::from_map(&map).unwrap().data_dir,
+            PathBuf::from("/tmp/legacy-lobby"),
+            "blank new var falls back to the legacy var"
+        );
     }
 
     #[test]

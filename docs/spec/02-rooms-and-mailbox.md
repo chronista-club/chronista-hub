@@ -39,10 +39,10 @@ Room に招き入れる Machine も所有者の意思を必要とする。
   現在のアクセス権が必要。退出・除名・Machine 除外後、開いている購読も最新の権限で再評価し、
   見えなくなったカードは内容を含まない `removed` として通知する。
 
-### 表示名（protocol 0.14.0）
+### 表示名（protocol 0.14.0 / 0.16.0）
 
-招待・メンバー行は ID（`orgUser` / `roomId` / `inviterUser` / `inviteeUser` / `memberUser`）を正本のまま返し、
-表示用の名前を additive な optional として添える。名前が引けないときは key ごと省く。DB migration は無い（既存の `user.handle` / `room.name` から解決）。
+招待・メンバー・在籍 Machine 行は ID（`orgUser` / `roomId` / `inviterUser` / `inviteeUser` / `memberUser` / `machines` の `nd_...`）を正本のまま返し、
+表示用の名前を additive な optional として添える。名前が引けないときは key ごと省く。DB migration は無い（既存の `user.handle` / `room.name` / `hub_resource` の `vp-node` `handle` から解決）。
 
 | 行 | 添える項目 |
 |---|---|
@@ -50,24 +50,25 @@ Room に招き入れる Machine も所有者の意思を必要とする。
 | Room 招待（`ListRooms` / `GET /v1/rooms` の `invites`） | `roomName`, `inviterHandle`, `inviteeHandle` |
 | `GetOrg` / `GetRoom` の `members` | `memberHandle` |
 | `GetOrg` / `GetRoom` の `invites` | `inviterHandle`, `inviteeHandle` |
+| `GetRoom` / `GET /v1/rooms/{room}`（0.16.0） | `machineHandles`（`{ nodeId: handle }`、未登録 Machine は含めない） |
 
-参加・辞退・除名のコマンドは引き続き ID を渡す。
+参加・辞退・除名・Machine 追加/除外のコマンドは引き続き ID を渡す。
 
 ## Mailbox
 
 Room はテキストを永続保存し、Room ごとに 1 から連続する `seq` を割り当てる。
 採番・認可・保存は同一トランザクション。失敗した投稿は seq を消費しない。
 本文は trim 後 1..=4000 Unicode scalar values。任意の `target` は trim 後 1..=128 scalar values、
-制御文字不可。target は `agent@machine` 等の宛先ヒントであり、配信対象やアクセス権を変えない。
+制御文字不可。target は `agent@machine`（在籍する全 Machine Agent 宛て）や `agent@<machine_handle>`（特定の在籍 Machine Agent 宛て）等の宛先ヒントであり、配信対象やアクセス権を変えない。
 
 `RoomMessage` の JSON は camelCase:
 `msgId`, `roomId`, `seq`, `senderKind` (`human` / `machine`), `senderId`,
 `body`, `target`, `deleted`, `createdAt`, `deletedAt`。
 Human の senderId は `usr_...`、Machine は所有者検証済みの `nd_...`。
-表示用に、人の発言には `senderHandle`（送信者の `user.handle`）を添える（protocol 0.14.0）。
-Machine の発言・handle 未取得の人には付けない（key ごと省く）。tombstone にも付く（`senderId` は元から公開している）。
+表示用に、人の発言には送信者の `user.handle`（protocol 0.14.0）、Machine の発言には `hub_resource`（`vp-node:<senderId>`）の `handle`（protocol 0.16.0）を `senderHandle` として添える。
+handle 未取得の人・`nodes` 未登録（または `Unregister` 済み）の Machine には付けない（key ごと省く）。tombstone にも付く（`senderId` は元から公開している）。
 `senderId` が同一性・認可の正本で、`senderHandle` は表示専用。全返却経路（投稿・一覧・削除・SSE / Unison の snapshot と新着）に付き、
-送信者は `user` から一括で引く（行ごとに問い合わせない。購読の新着は送出前の読み直しで引き直さず、一括解決済みの値を引き継ぐ）。旧 Hub 相手のクライアントは `senderHandle` が無い前提で ID に落とす。
+送信者は `user` および `hub_resource` から一括で引く（行ごとに問い合わせない。購読の新着は送出前の読み直しで引き直さず、一括解決済みの値を引き継ぐ）。旧 Hub 相手のクライアントは `senderHandle` が無い前提で ID に落とす。
 削除は tombstone を残し、seq・送信者・作成時刻を維持する。
 DB 本文は空文字、target は NONE に消し、JSON body/target は null、deleted は true とする。
 再削除は同じ tombstone を返す。単独最後の Room owner 退出による Room 削除はメッセージも同時に消す。
@@ -112,3 +113,4 @@ HTTP/Unison とも、退出・除名・Machine 除外・検証喪失・Room 削�
 
 - 2026-12-09: PR 2-1 の境界と PR 2-2 の範囲を定義。
 - 2026-12-09: PR 2-2 の永続郵便受け、HTTP/SSE・Unison、共通 Rust SDK を Active 化。
+- 2026-12-27: protocol 0.16.0 で Machine 発言の `senderHandle` と `GetRoom.machineHandles`、およびマシン単位宛先ヒント `agent@<machine_handle>` を定義（`mem_1CiRN68B4vBZQ8exNaPVyi`）。

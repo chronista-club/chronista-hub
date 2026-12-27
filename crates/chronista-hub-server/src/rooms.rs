@@ -341,9 +341,14 @@ pub mod ops {
         let scope = MembershipScope::Room(room.to_string());
         let mut v = json!(found);
         let (members, invites) = storage.scope_roster(&scope, true).await?;
+        let machine_ids = storage.room_machines(room).await?;
+        let machine_handles = storage
+            .handles_by_node_id(machine_ids.iter().cloned().collect())
+            .await?;
         v["members"] = json!(members);
         v["invites"] = json!(invites);
-        v["machines"] = json!(storage.room_machines(room).await?);
+        v["machines"] = json!(machine_ids);
+        v["machineHandles"] = json!(machine_handles);
         Ok(v)
     }
 

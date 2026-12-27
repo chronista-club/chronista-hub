@@ -145,35 +145,59 @@ struct RoomChatView: View {
 
     private func senderDisplay(for msg: AppleRoomMessage) -> String {
         let detail = store.hostState.activeRoomDetail
-        let members = detail?.room.roomId == msg.roomId ? detail?.members ?? [] : []
-        return HubDisplayNames.sender(msg, me: store.me, members: members)
+        let sameRoom = detail?.room.roomId == msg.roomId
+        let members = sameRoom ? detail?.members ?? [] : []
+        let machineHandles = sameRoom ? detail?.machineHandles ?? [:] : [:]
+        return HubDisplayNames.sender(
+            msg,
+            me: store.me,
+            members: members,
+            machineHandles: machineHandles
+        )
     }
 
     private var composerBar: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-            HStack(spacing: CreoUITokens.spacingXs) {
-                targetChip(label: "→ Machine Agent", active: store.targetAgentMachine) {
-                    store.targetAgentMachine.toggle()
-                    if store.targetAgentMachine {
-                        store.showCustomTarget = false
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: CreoUITokens.spacingXs) {
+                    targetChip(label: "→ Machine Agent", active: store.targetAgentMachine) {
+                        store.targetAgentMachine.toggle()
+                        if store.targetAgentMachine {
+                            store.selectedMachineHandle = nil
+                            store.showCustomTarget = false
+                        }
+                    }
+
+                    ForEach(store.activeRoomMachineHandles, id: \.self) { handle in
+                        targetChip(
+                            label: "→ @\(handle)",
+                            active: store.selectedMachineHandle == handle
+                        ) {
+                            if store.selectedMachineHandle == handle {
+                                store.selectedMachineHandle = nil
+                            } else {
+                                store.selectedMachineHandle = handle
+                                store.targetAgentMachine = false
+                                store.showCustomTarget = false
+                            }
+                        }
+                    }
+
+                    targetChip(label: "宛先指定…", active: store.showCustomTarget) {
+                        store.showCustomTarget.toggle()
+                        if store.showCustomTarget {
+                            store.targetAgentMachine = false
+                            store.selectedMachineHandle = nil
+                        }
                     }
                 }
+            }
 
-                targetChip(label: "宛先指定…", active: store.showCustomTarget) {
-                    store.showCustomTarget.toggle()
-                    if store.showCustomTarget {
-                        store.targetAgentMachine = false
-                    }
-                }
-
-                if store.showCustomTarget {
-                    CreoTextField("agent@...", text: $store.customTargetDraft, size: .s)
-                        .frame(maxWidth: 180)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                }
-
-                Spacer()
+            if store.showCustomTarget {
+                CreoTextField("agent@...", text: $store.customTargetDraft, size: .s)
+                    .frame(maxWidth: 220)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
             }
 
             HStack(alignment: .bottom, spacing: CreoUITokens.spacingS) {

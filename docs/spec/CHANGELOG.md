@@ -4,6 +4,30 @@
 
 ## [Unreleased]
 
+Room チャットの Machine Agent 表示名解決と個別マシン `@` 宛先指定に対応（[spec 02](./02-rooms-and-mailbox.md)、`mem_1CiRN68B4vBZQ8exNaPVyi`、`mem_1CiRN8bc8K9sTKcW4HMh9X`）。
+
+### Added
+
+- Unison protocol **`0.16.0`**（additive・後方互換、DB migration なし）:
+  - `RoomMessage.senderHandle` — `senderKind == "machine"` の発言にも `hub_resource`（`vp-node:<senderId>`）の `handle` を一括解決して添える（未登録・`Unregister` 済みは省略）。
+  - `GetRoom.machineHandles`（REST `GET /v1/rooms/{room}` も同様）— Room に在籍する Machine の `{ nodeId: handle }` マップを返す（`machines` の `nd_...` 配列は認可・操作 ID の正本のまま）。
+- SDK `RoomDetail.machine_handles`（`#[serde(default)]`）、lobby FFI `AppleRoomDetail.machine_handles`。
+- iPhone / visionOS・Mac / Windows・Web のチャット入力欄に、全体宛て `→ Machine Agent`（`agent@machine`）に加えて在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）と、本文先頭 `@<handle>` / `@<short_host>` 手打ち時の `target` 自動補完を追加（人間のメンバー `@handle` には反応しない）。
+
+### Changed
+
+- 3 面のチャット表示と Room 管理画面で、Machine の発言者・在籍一覧を `nd_...` 生 ID ではなく `@<handle>`（Web は `@<handle> (Machine)`）優先で表示。
+
+新ブランドアイコン（案 M3: Metaball Tetrahedron — 正四面体の 4 頂点ノード＋中心ゴールドコア＋メタボール外枠）を `assets/brand/source.svg` の単一正本にし、デスクトップのバイナリ名を `chronista-lobby` → `chronista-hub` に改名（`mem_1CiPm7Tzsra8hWyT9EJEjC`、`mem_1CiQS6T5L4XQtXg12CjUXJ`）。Unison protocol・REST・DB は不変。
+
+### Changed
+
+- デスクトップ: bin `chronista-hub`（crate 名 `chronista-hub-lobby-desktop` は不変）。保存先の既定は `<OS local data dir>/chronista-hub`。ただし新ディレクトリが無く旧 `chronista-lobby` がある環境では旧ディレクトリを使い続ける（ログイン状態・テーマを失わない）。環境変数は `CHRONISTA_HUB_DESKTOP_DATA_DIR`（旧 `CHRONISTA_LOBBY_DATA_DIR` も受け付ける）。
+- デスクトップ: macOS は素のバイナリ起動でも Dock / `Cmd+Tab` にブランドアイコン、Windows はウィンドウアイコンを設定。`scripts/build-macos-app.sh` で `Chronista Hub.app`（`tech.anycreative.hub.desktop`、ad-hoc 署名）を組める。
+- iPhone / visionOS: AppIcon を Metaball Tetrahedron に（iOS は角丸なし・alpha 無しの 1024、visionOS は 3 層スタック）。
+- Web 面: `<link rel="icon">`（32）と `<link rel="apple-touch-icon">`（180）を hash 付き `/assets/*` で配信。
+- 生成は `python3 scripts/brand_assets.py`（`--check` で drift 検査）。詳細は `assets/brand/README.md`。
+
 `world` 語彙を外し、VP の接続先を **Machine** に統一（VP Blueprint `mem_1CiNFUVpbbDWNQUouB1BRy` の `@handle → (#place) → Machine`、`mem_1CiNvuzwJF54uGC9H3WfBA`）。旧語彙の互換は持たない。
 
 ### Changed
