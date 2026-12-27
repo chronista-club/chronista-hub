@@ -1585,21 +1585,23 @@ async fn serve_fields(
                 let reply = async {
                     let principal = ctx.principal().await;
                     let caller = principal_caller(&storage, principal.as_ref()).await?;
-                    let app_scopes = if let Some(p) = principal.as_ref() {
+                    let (app_scopes, product_token_hash) = if let Some(p) = principal.as_ref() {
                         if let Some(crate::auth::Principal::App { scopes, .. }) =
                             p.downcast_ref::<crate::auth::Principal>()
                         {
-                            Some(scopes.clone())
+                            (Some(scopes.clone()), None)
                         } else if let Some(live_tok) = p.downcast_ref::<LiveProductToken>() {
                             match product_tokens.verify_hash(&live_tok.token_hash).await? {
-                                Some(crate::auth::Principal::App { scopes, .. }) => Some(scopes),
-                                _ => None,
+                                Some(crate::auth::Principal::App { scopes, .. }) => {
+                                    (Some(scopes), Some(live_tok.token_hash.clone()))
+                                }
+                                _ => (None, None),
                             }
                         } else {
-                            None
+                            (None, None)
                         }
                     } else {
-                        None
+                        (None, None)
                     };
                     let payload = msg.payload_as_value()?;
                     handle_fields(
@@ -1608,6 +1610,7 @@ async fn serve_fields(
                         &conn,
                         caller.as_ref(),
                         app_scopes.as_deref(),
+                        product_token_hash.as_deref(),
                         session,
                         &msg.method,
                         payload,
@@ -1640,6 +1643,7 @@ async fn handle_fields(
     conn: &ConnState,
     caller: Option<&Caller>,
     app_scopes: Option<&[String]>,
+    product_token_hash: Option<&str>,
     session: SessionId,
     method: &str,
     payload: Value,
@@ -1683,6 +1687,7 @@ async fn handle_fields(
                 caller,
                 &verified,
                 app_scopes,
+                product_token_hash,
                 Session::Stream(session),
                 None,
                 &obj,
@@ -1693,7 +1698,17 @@ async fn handle_fields(
             if caller.is_none() && app_scopes.is_none() {
                 anyhow::bail!("authentication required");
             }
-            ops::close_session(storage, hub, caller, &verified, app_scopes, None, &obj).await
+            ops::close_session(
+                storage,
+                hub,
+                caller,
+                &verified,
+                app_scopes,
+                product_token_hash,
+                None,
+                &obj,
+            )
+            .await
         }
         "CreateField" | "UpdateField" | "DeleteField" => {
             let me = caller.ok_or_else(|| anyhow::anyhow!("user authentication required"))?;

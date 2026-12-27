@@ -35,7 +35,7 @@ flowchart LR
 ```
 
 - **Data / Calculations / Actions の分離**:
-  - `fields.rs` 冒頭に純粋計算核（`parse_field_address`、`can_manage_field`、`can_host_field`、`can_access_field`、`derive_join_role`、`admit_join`）を置き、`formal/lean/FieldAuthzCore.lean` の分岐順と 1 対 1 に対応させる。
+  - `fields.rs` 冒頭に認可の純粋計算核（`can_manage_field`、`can_host_field`、`can_access_field`、`derive_join_role`、`admit_join`）を置き、`formal/lean/FieldAuthzCore.lean` の認可判定と対応させる（`parse_field_address` の文字列正規化、および `admit_join` の拒否理由 `NotFound` / `NotLive` の区別は Rust 側の責務とし、Lean 側は `Option JoinRole` への射影として証明する）。
   - `storage/fields.rs` が SurrealDB トランザクション（台帳 CRUD と署名鍵 seed の初回アトミック初期化）を担う。
   - `fields::ops` が HTTP（`/v1/fields/*`・`/.well-known/hub-jwks.json`）と Unison `fields` チャネルの両方から呼ばれる共通 Action 層となり、`FieldLiveHub` と `PresenceHub` を同期させる。
 

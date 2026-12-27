@@ -700,6 +700,42 @@ pub mod ops {
         }
     }
 
+    async fn fresh_caller(
+        storage: &Storage,
+        caller: &Caller,
+        verified_machines: &BTreeSet<String>,
+    ) -> anyhow::Result<Caller> {
+        if caller.is_guest() {
+            return Ok(caller.clone());
+        }
+        let memberships = storage
+            .orgs_of(&caller.usr_id)
+            .await?
+            .into_iter()
+            .map(|(org, role)| (org.usr_id, role))
+            .collect();
+        let rooms = storage
+            .room_groups(&caller.usr_id, verified_machines)
+            .await?;
+        Ok(Caller {
+            usr_id: caller.usr_id.clone(),
+            sub: caller.sub.clone(),
+            memberships,
+            rooms,
+        })
+    }
+
+    async fn fresh_optional_caller(
+        storage: &Storage,
+        caller: Option<&Caller>,
+        verified_machines: &BTreeSet<String>,
+    ) -> anyhow::Result<Option<Caller>> {
+        match caller {
+            None => Ok(None),
+            Some(c) => Ok(Some(fresh_caller(storage, c, verified_machines).await?)),
+        }
+    }
+
     fn org_role_for<'a>(caller: &'a Caller, owner_usr_id: &str) -> Option<&'a str> {
         caller
             .memberships
@@ -907,6 +943,7 @@ pub mod ops {
         };
         let owner_handle = owner.handle.clone().ok_or(RoomFault::Forbidden)?;
         let field_owner = FieldOwner::from_user(&owner);
+        let caller = &fresh_caller(storage, caller, verified_machines).await?;
         let groups = member_groups_for(Some(caller));
         let viewer = build_viewer(Some(caller), &owner.usr_id, verified_machines, &groups);
         if !can_manage_field(&field_owner, &viewer) {
@@ -1005,6 +1042,7 @@ pub mod ops {
             }
         }
         let _gate = hub.fields_live().lock_lifecycle().await;
+        let caller = &fresh_caller(storage, caller, verified_machines).await?;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
@@ -1066,6 +1104,9 @@ pub mod ops {
             };
         }
         if let Some(v) = obj.get("visibility") {
+            if v.is_null() {
+                return Err(RoomFault::BadRequest.into());
+            }
             patch.visibility = Some(parse_field_visibility(Some(v))?);
         }
         let effective_vis = patch.visibility.unwrap_or(resolved.row.visibility);
@@ -1160,6 +1201,7 @@ pub mod ops {
         obj: &Map<String, Value>,
     ) -> anyhow::Result<Value> {
         let _gate = hub.fields_live().lock_lifecycle().await;
+        let caller = &fresh_caller(storage, caller, verified_machines).await?;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
@@ -1216,18 +1258,26 @@ pub mod ops {
         obj: &Map<String, Value>,
     ) -> anyhow::Result<Value> {
         let _gate = hub.fields_live().read_lifecycle().await;
-        let target_str = field_target.or_else(|| {
-            obj.get("field")
-                .or_else(|| obj.get("field_id"))
-                .and_then(Value::as_str)
-        });
-        let resolved = resolve_target(
-            storage,
-            target_str,
-            obj.get("handle").and_then(Value::as_str),
-            obj.get("slug").and_then(Value::as_str),
-        )
-        .await?;
+        let (resolved, refreshed_caller) = loop {
+            let mem_ver = hub.membership_version();
+            let c = fresh_optional_caller(storage, caller, verified_machines).await?;
+            let target_str = field_target.or_else(|| {
+                obj.get("field")
+                    .or_else(|| obj.get("field_id"))
+                    .and_then(Value::as_str)
+            });
+            let r = resolve_target(
+                storage,
+                target_str,
+                obj.get("handle").and_then(Value::as_str),
+                obj.get("slug").and_then(Value::as_str),
+            )
+            .await?;
+            if hub.membership_version() == mem_ver {
+                break (r, c);
+            }
+        };
+        let caller = refreshed_caller.as_ref();
         let groups = member_groups_for(caller);
         let viewer = build_viewer(caller, &resolved.owner.usr_id, verified_machines, &groups);
         let aud = resolved.row.audience.clone().unwrap_or_default();
@@ -1253,6 +1303,8 @@ pub mod ops {
         handle_filter: Option<&str>,
     ) -> anyhow::Result<Value> {
         let _gate = hub.fields_live().read_lifecycle().await;
+        let refreshed_caller = fresh_optional_caller(storage, caller, verified_machines).await?;
+        let caller = refreshed_caller.as_ref();
         let rows = match handle_filter.map(str::trim).filter(|s| !s.is_empty()) {
             Some(h) => {
                 let owner = storage
@@ -1310,6 +1362,7 @@ pub mod ops {
         caller: Option<&Caller>,
         verified_machines: &BTreeSet<String>,
         app_scopes: Option<&[String]>,
+        product_token_hash: Option<&str>,
         session: Session,
         field_target: Option<&str>,
         obj: &Map<String, Value>,
@@ -1344,6 +1397,20 @@ pub mod ops {
         };
 
         let _gate = hub.fields_live().lock_lifecycle().await;
+        let refreshed_caller = fresh_optional_caller(storage, caller, verified_machines).await?;
+        let caller = refreshed_caller.as_ref();
+        let live_scopes = if let Some(hash) = product_token_hash {
+            match crate::product_token::ProductTokenStore::new(storage.db().clone())
+                .verify_hash(hash)
+                .await?
+            {
+                Some(Principal::App { scopes, .. }) => Some(scopes),
+                _ => anyhow::bail!("authentication required"),
+            }
+        } else {
+            app_scopes.map(|s| s.to_vec())
+        };
+        let app_scopes = live_scopes.as_deref();
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
@@ -1433,16 +1500,32 @@ pub mod ops {
         Ok(field_json(&resolved, hub, is_manager))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn close_session(
         storage: &Storage,
         hub: &PresenceHub,
         caller: Option<&Caller>,
         verified_machines: &BTreeSet<String>,
         app_scopes: Option<&[String]>,
+        product_token_hash: Option<&str>,
         field_target: Option<&str>,
         obj: &Map<String, Value>,
     ) -> anyhow::Result<Value> {
         let _gate = hub.fields_live().lock_lifecycle().await;
+        let refreshed_caller = fresh_optional_caller(storage, caller, verified_machines).await?;
+        let caller = refreshed_caller.as_ref();
+        let live_scopes = if let Some(hash) = product_token_hash {
+            match crate::product_token::ProductTokenStore::new(storage.db().clone())
+                .verify_hash(hash)
+                .await?
+            {
+                Some(Principal::App { scopes, .. }) => Some(scopes),
+                _ => anyhow::bail!("authentication required"),
+            }
+        } else {
+            app_scopes.map(|s| s.to_vec())
+        };
+        let app_scopes = live_scopes.as_deref();
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
@@ -1514,38 +1597,45 @@ pub mod ops {
             }
         }
         let _gate = hub.fields_live().read_lifecycle().await;
-        let target_str = field_target.or_else(|| {
-            obj.get("field")
-                .or_else(|| obj.get("field_id"))
-                .and_then(Value::as_str)
-        });
-        let resolved = resolve_target(
-            storage,
-            target_str,
-            obj.get("handle").and_then(Value::as_str),
-            obj.get("slug").and_then(Value::as_str),
-        )
-        .await?;
+        let (resolved, refreshed_caller, live, role) = loop {
+            let mem_ver = hub.membership_version();
+            let refreshed = fresh_optional_caller(storage, caller, verified_machines).await?;
+            let c = refreshed.as_ref();
+            let target_str = field_target.or_else(|| {
+                obj.get("field")
+                    .or_else(|| obj.get("field_id"))
+                    .and_then(Value::as_str)
+            });
+            let r = resolve_target(
+                storage,
+                target_str,
+                obj.get("handle").and_then(Value::as_str),
+                obj.get("slug").and_then(Value::as_str),
+            )
+            .await?;
 
-        let groups = member_groups_for(caller);
-        let viewer = build_viewer(caller, &resolved.owner.usr_id, verified_machines, &groups);
-        let aud = resolved.row.audience.clone().unwrap_or_default();
-        let policy = FieldAuthzPolicy {
-            owner: resolved.field_owner(),
-            visibility: resolved.row.visibility,
-            audience: &aud,
-            linked_room: resolved.row.room_id.as_deref(),
-            performer_users: &resolved.row.performer_users,
+            let groups = member_groups_for(c);
+            let viewer = build_viewer(c, &r.owner.usr_id, verified_machines, &groups);
+            let aud = r.row.audience.clone().unwrap_or_default();
+            let policy = FieldAuthzPolicy {
+                owner: r.field_owner(),
+                visibility: r.row.visibility,
+                audience: &aud,
+                linked_room: r.row.room_id.as_deref(),
+                performer_users: &r.row.performer_users,
+            };
+            let lv = hub.fields_live().get(&r.row.field_id, hub.config().grace);
+            if hub.membership_version() != mem_ver {
+                continue;
+            }
+            let role = match admit_join(&policy, lv.is_some(), &viewer) {
+                Ok(role) => role,
+                Err(FieldJoinDeny::NotFound) => return Err(RoomFault::NotFound.into()),
+                Err(FieldJoinDeny::NotLive) => return Err(FieldFault::NotLive.into()),
+            };
+            break (r, refreshed, lv.expect("checked lv.is_some()"), role);
         };
-        let live = hub
-            .fields_live()
-            .get(&resolved.row.field_id, hub.config().grace);
-        let role = match admit_join(&policy, live.is_some(), &viewer) {
-            Ok(r) => r,
-            Err(FieldJoinDeny::NotFound) => return Err(RoomFault::NotFound.into()),
-            Err(FieldJoinDeny::NotLive) => return Err(FieldFault::NotLive.into()),
-        };
-        let live = live.expect("checked live.is_some()");
+        let caller = refreshed_caller.as_ref();
 
         let (sub, caller_handle, persona) = match caller {
             Some(c) if !c.is_guest() => {
@@ -1728,7 +1818,7 @@ async fn optional_caller(
 async fn host_auth(
     st: &FieldsHttpState,
     headers: &HeaderMap,
-) -> Result<(Option<Caller>, Option<Vec<String>>), FieldsApiError> {
+) -> Result<(Option<Caller>, Option<Vec<String>>, Option<String>), FieldsApiError> {
     let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
     let app_token = headers.get("x-app-token").and_then(|v| v.to_str().ok());
     match authenticate(
@@ -1741,10 +1831,15 @@ async fn host_auth(
     )
     .await
     {
-        Ok(Principal::User { user_id }) => {
-            Ok((Some(resolve_caller(&st.app.storage, &user_id).await?), None))
+        Ok(Principal::User { user_id }) => Ok((
+            Some(resolve_caller(&st.app.storage, &user_id).await?),
+            None,
+            None,
+        )),
+        Ok(Principal::App { scopes, .. }) => {
+            let hash = app_token.and_then(crate::product_token::ProductTokenStore::hash_of);
+            Ok((None, Some(scopes), hash))
         }
-        Ok(Principal::App { scopes, .. }) => Ok((None, Some(scopes))),
         Err(crate::auth::AuthError::Unavailable) => {
             Err(FieldsApiError::Auth(Box::new(crate::app::db_unavailable())))
         }
@@ -1855,7 +1950,7 @@ async fn http_open_session(
     Path(field): Path<String>,
     Json(body): Json<Value>,
 ) -> FieldsApiResult {
-    let (caller, scopes) = host_auth(&st, &headers).await?;
+    let (caller, scopes, tok_hash) = host_auth(&st, &headers).await?;
     let obj = body.as_object().ok_or(RoomFault::BadRequest)?;
     let empty = BTreeSet::new();
     let v = ops::open_session(
@@ -1864,6 +1959,7 @@ async fn http_open_session(
         caller.as_ref(),
         &empty,
         scopes.as_deref(),
+        tok_hash.as_deref(),
         Session::Lease,
         Some(&field),
         obj,
@@ -1877,7 +1973,7 @@ async fn http_close_session(
     headers: HeaderMap,
     Path(field): Path<String>,
 ) -> FieldsApiResult {
-    let (caller, scopes) = host_auth(&st, &headers).await?;
+    let (caller, scopes, tok_hash) = host_auth(&st, &headers).await?;
     let empty = BTreeSet::new();
     let v = ops::close_session(
         &st.app.storage,
@@ -1885,6 +1981,7 @@ async fn http_close_session(
         caller.as_ref(),
         &empty,
         scopes.as_deref(),
+        tok_hash.as_deref(),
         Some(&field),
         &Map::new(),
     )

@@ -1241,3 +1241,86 @@ async fn revoked_product_token_presence_leave_guard_and_join_lifecycle_gate() {
         String::from_utf8_lossy(&body_bytes)
     );
 }
+
+#[tokio::test]
+async fn stale_pre_gate_membership_cannot_join_private_org_field_opened_after_removal() {
+    use chronista_hub_server::fields::{FieldEndpoint, FieldLiveUpsert};
+    use chronista_hub_server::presence::Session;
+    use chronista_hub_server::storage::MembershipScope;
+
+    let h = live("fields-membership-recheck-in-gate").await;
+    let alice = h.person("sub|alice", "alice").await;
+    let bob = h.person("sub|bob", "bob").await;
+    h.st.add_member(ANYCREATIVE, &alice, "owner").await.unwrap();
+    h.st.add_member(ANYCREATIVE, &bob, "member").await.unwrap();
+
+    let (_, created) = h
+        .http(
+            "POST",
+            "/v1/fields",
+            Some("sub|alice"),
+            None,
+            Some(json!({
+                "handle": "anycreative",
+                "slug": "hq",
+                "title": "Org HQ",
+                "visibility": "private"
+            })),
+        )
+        .await;
+    let field_id = created["fieldId"].as_str().unwrap().to_string();
+
+    // write gate を握った状態で Bob が HTTP Join を開始すると、optional_caller は先に解決されてから
+    // read_lifecycle で待機する。待機中に Bob の除名と LIVE 点灯が完了したとき、古い Caller で入場できてはならない。
+    let write_guard = h.hub.fields_live().lock_lifecycle().await;
+    let router = h.router.clone();
+    let bob_bearer = format!("Bearer {}", jwt("sub|bob"));
+    let mut bob_join = tokio::spawn(async move {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/v1/fields/@anycreative~hq/join")
+            .header("authorization", bob_bearer)
+            .body(Body::empty())
+            .unwrap();
+        let resp = router.oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        (status, bytes)
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut bob_join)
+            .await
+            .is_err(),
+        "Bob Join must block on read_lifecycle after pre-gate optional_caller resolution"
+    );
+
+    // Bob を Org から除名してから Field を LIVE 点灯する（Bob が有効メンバーかつ LIVE だった瞬間は一度もない）
+    h.st.remove_member(&MembershipScope::Org(ANYCREATIVE.into()), &alice, &bob)
+        .await
+        .unwrap();
+    h.hub.bump_memberships();
+    h.hub.fields_live().upsert(
+        FieldLiveUpsert {
+            field_id,
+            presence_card_id: "@anycreative~hq".into(),
+            endpoints: vec![FieldEndpoint {
+                addr: "10.0.0.88:7879".into(),
+                cert_sha256: None,
+                sni: None,
+            }],
+            occupancy: None,
+            performer: None,
+        },
+        Session::Lease,
+        h.hub.config(),
+    );
+    drop(write_guard);
+
+    let (st_bob_join, body) = bob_join.await.unwrap();
+    assert_eq!(
+        st_bob_join,
+        StatusCode::NOT_FOUND,
+        "Removed org member must not get join_token from pre-gate Caller snapshot: {}",
+        String::from_utf8_lossy(&body)
+    );
+}
