@@ -340,9 +340,82 @@ impl HttpFieldsClient {
         self.send(Method::POST, "/v1/fields", Some(body)).await
     }
 
+    pub async fn list_fields(&self, handle: Option<&str>) -> Result<Vec<FieldRecord>, SdkError> {
+        #[derive(Deserialize)]
+        struct List {
+            fields: Vec<FieldRecord>,
+        }
+        let mut url = self.url("/v1/fields")?;
+        if let Some(h) = handle {
+            url.query_pairs_mut().append_pair("handle", h);
+        }
+        let mut req = self.http.request(Method::GET, url);
+        if let Some(tok) = &self.bearer {
+            req = req.bearer_auth(tok);
+        }
+        if let Some(app) = &self.app_token {
+            req = req.header("x-app-token", app);
+        }
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        let val = read_json_response(resp).await?;
+        let l: List = parse_reply(val)?;
+        Ok(l.fields)
+    }
+
     pub async fn get_field(&self, field: &str) -> Result<FieldRecord, SdkError> {
         self.send(Method::GET, &format!("/v1/fields/{field}"), None)
             .await
+    }
+
+    pub async fn update_field(
+        &self,
+        field: &str,
+        patch: &FieldUpdate,
+    ) -> Result<FieldRecord, SdkError> {
+        self.send(
+            Method::PATCH,
+            &format!("/v1/fields/{field}"),
+            Some(Value::Object(patch.to_map())),
+        )
+        .await
+    }
+
+    pub async fn delete_field(&self, field: &str) -> Result<bool, SdkError> {
+        #[derive(Deserialize)]
+        struct Deleted {
+            deleted: bool,
+        }
+        let d: Deleted = self
+            .send(Method::DELETE, &format!("/v1/fields/{field}"), None)
+            .await?;
+        Ok(d.deleted)
+    }
+
+    pub async fn open_session(
+        &self,
+        req: &OpenFieldSessionRequest,
+    ) -> Result<FieldRecord, SdkError> {
+        let body = serde_json::to_value(req).map_err(|e| SdkError::Protocol(e.to_string()))?;
+        self.send(
+            Method::PUT,
+            &format!("/v1/fields/{}/session", req.field),
+            Some(body),
+        )
+        .await
+    }
+
+    pub async fn close_session(&self, field: &str) -> Result<bool, SdkError> {
+        #[derive(Deserialize)]
+        struct Closed {
+            closed: bool,
+        }
+        let c: Closed = self
+            .send(Method::DELETE, &format!("/v1/fields/{field}/session"), None)
+            .await?;
+        Ok(c.closed)
     }
 
     pub async fn join_field(&self, field: &str) -> Result<FieldJoinTicket, SdkError> {

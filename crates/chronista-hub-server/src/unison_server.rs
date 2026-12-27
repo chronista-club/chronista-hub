@@ -1642,10 +1642,7 @@ async fn handle_fields(
             .await
         }
         "Join" => {
-            let issuer = std::env::var("HUB_PUBLIC_URL")
-                .ok()
-                .filter(|s| !s.trim().is_empty())
-                .unwrap_or_else(|| ops::DEFAULT_ISSUER.to_string());
+            let issuer = ops::resolve_hub_issuer(None);
             ops::join_field(storage, hub, &issuer, caller, &verified, None, &obj).await
         }
         "OpenSession" => {
@@ -1656,6 +1653,7 @@ async fn handle_fields(
                 storage,
                 hub,
                 caller,
+                &verified,
                 app_scopes,
                 Session::Stream(session),
                 None,
@@ -1667,7 +1665,7 @@ async fn handle_fields(
             if caller.is_none() && app_scopes.is_none() {
                 anyhow::bail!("authentication required");
             }
-            ops::close_session(storage, hub, caller, app_scopes, None, &obj).await
+            ops::close_session(storage, hub, caller, &verified, app_scopes, None, &obj).await
         }
         "CreateField" | "UpdateField" | "DeleteField" => {
             let me = caller.ok_or_else(|| anyhow::anyhow!("user authentication required"))?;

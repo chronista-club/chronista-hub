@@ -20,8 +20,7 @@
 
 ```rust
 use chronista_hub_sdk::{
-    CreateFieldRequest, FieldEndpoint, FieldVisibility, OpenFieldSessionRequest,
-    UnisonFieldsSession,
+    CreateFieldRequest, FieldEndpoint, OpenFieldSessionRequest, UnisonFieldsSession, Visibility,
 };
 
 let client = unison::ProtocolClient::insecure_localhost()?; // 本番は信頼アンカーを使用
@@ -35,7 +34,7 @@ let created = fields
         handle: None, // 本人名義（組織なら Some("anycreative".into())）
         slug: "studio".into(),
         title: "Mako Studio Session".into(),
-        visibility: Some(FieldVisibility::Shared),
+        visibility: Some(Visibility::Shared),
         room_id: Some("rm_...".into()), // 同じ名義の #room メンバーにも開放
         ..Default::default()
     })

@@ -47,7 +47,7 @@ flowchart LR
    - record id: `type::record('field', $field_id)`（`fld_<random>`）
    - `slug_key`: `"{owner_user}~{slug}"` に `UNIQUE` インデックスを張り、名義内一意性と `@handle` 改名耐性を両立する（`room.slug_key` と同じ設計）。
    - `audience`: `option<object>`（`users` / `machines` / `groups` がそれぞれ `option<array<string>>`。SurrealDB 3.3.4 / 4.0.0 両対応の `014` + `019` パターン）。
-   - `room_id`: `option<string>`。設定時は同一トランザクション内で対象 Room が実在・`kind != 'direct'`・同一名義（`org_user ?? created_by == owner_user`）であることを検証する。
+   - `room_id`: `option<string>`。新規指定・変更時のみ同一 SurrealQL トランザクション内で対象 Room が実在・`kind != 'direct'`・同一名義（`org_user ?? created_by == owner_user`）であることを検証する（`room_id` に触れない部分更新では再検証しないため、後から関連 Room が削除されても公開範囲の `private` 降格やタイトル変更は妨げられない）。
    - `performer_users`: `array<string> DEFAULT []`（上限 32 件）。
 
 2. **`hub_signing_key` テーブル（`SCHEMAFULL`）**:
@@ -59,11 +59,11 @@ flowchart LR
 
 - **Unison `fields` チャネル（protocol `0.17.0`）と HTTP 対応**:
   - `CreateField` / `POST /v1/fields`: `{ handle?, slug, title, description?, visibility?, audience?, room_id?, performer_users? }`（`handle` 省略時は個人の handle）。
-  - `UpdateField` / `PATCH /v1/fields/{field}`: 台帳の部分更新。LIVE 点灯中なら `FieldLiveHub` と `PresenceHub` の可視性・タイトルも即座に更新し、`PresenceHub::bump_memberships()` で購読を再評価させる。
-  - `DeleteField` / `DELETE /v1/fields/{field}`: 台帳削除と同時に `FieldLiveHub` / `PresenceHub` から即削除。
-  - `GetField` / `GET /v1/fields/{field}`: Guest-safe（`public` は未ログイン可、非公開で権限外は `not found`）。台帳情報に現在の `liveness`（`"offline"` | `"connected"` | `"grace"`）・`occupancy`・`performer` を添えて返す（生 `endpoints` は含めない）。
-  - `ListFields` / `GET /v1/fields`: `handle` 指定時はその名義の可視 Field 一覧、省略時は呼び出し元がアクセス可能な Field（自分の名義 + 所属 Org 名義 + 指名演者 Field）一覧を LIVE 状態付きで返す。
-  - `OpenSession` / `PUT /v1/fields/{field}/session`: ホスト認可（User JWT または `host_field` scope の Product Token）を通し、`FieldLiveHub` に `endpoints`（`addr` + optional `cert_sha256` / `sni`）を登録する。Unison はチャネル切断で 60 秒 `grace`、HTTP は 60 秒 lease 満了で 60 秒（または lease 期限をセッション終了とした）`grace` に入る。
+  - `UpdateField` / `PATCH /v1/fields/{field}`: 台帳の部分更新。SurrealQL トランザクション内で最新行 `$existing` を読み出して変更フラグの立った列のみを更新するため、並行 PATCH が未指定列（`visibility` 等）を巻き戻さない。LIVE 点灯中なら `FieldLiveHub` と `PresenceHub` の可視性・タイトルも即座に更新し、`PresenceHub::bump_memberships()` で購読を再評価させる。
+  - `DeleteField` / `DELETE /v1/fields/{field}`: 台帳削除と同時に `FieldLiveHub` / `PresenceHub` から即削除。`FieldLiveHub::lock_lifecycle` ミューテックスで `UpdateField` / `DeleteField` / `OpenSession` / `CloseSession` を直列化し、削除済み台帳の LIVE 再生成や古い公開範囲の投影を防ぐ。また閲覧権（`can_access_field`）のない呼び出し元には変更系・セッション系でも `not found` を返し、非公開 Field の存在を漏らさない。
+  - `GetField` / `GET /v1/fields/{field}`: Guest-safe（`public` は未ログイン可、非公開で権限外は `not found`）。台帳情報に現在の `liveness`（`"offline"` | `"connected"` | `"grace"`）・`occupancy`・`performer` を添えて返す（生 `endpoints` は含めない。`audience` / `performerUsers` は `can_manage_field` を満たす管理者のみに返す）。
+  - `ListFields` / `GET /v1/fields`: `handle` 指定時はその名義の可視 Field 一覧、省略時は呼び出し元がアクセス可能なすべての Field（`public` Field + 自分の名義 / 所属 Org 名義 + 関連 Room / `audience` / 指名演者として共有された Field）一覧を LIVE 状態付きで返す。
+  - `OpenSession` / `PUT /v1/fields/{field}/session`: ホスト認可（User JWT または `host_field` scope の Product Token）を通し、`FieldLiveHub` に `endpoints`（`addr` + optional `cert_sha256` / `sni`）を登録する。名義の `@handle` 改名後に追加セッションが張られた場合も `PresenceHub::rebind_existing_card` で既存ストリーム集合を保ったまま新アドレスへ付け替える。Unison はチャネル切断で 60 秒 `grace`、HTTP は 60 秒 lease 満了で 60 秒（または lease 期限をセッション終了とした）`grace` に入る。
   - `CloseSession` / `DELETE /v1/fields/{field}/session`: ホスト認可を通し、`grace` を残さず即座に消灯する。
   - `Join` / `POST /v1/fields/{field}/join`: Guest-safe（`public` 会場のみ未ログイン可）。現在の台帳・メンバーシップ・LIVE 状態を評価し、`{ field, endpoints, joinToken, role, expiresAt }` を返す。個人の `CreoPersona` が保存されていれば `persona: { display_name: name, color: style.accent }` をクレームに添える。
   - `GetJwks` / `GET /.well-known/hub-jwks.json`: `{ "keys": [{ "kty": "OKP", "crv": "Ed25519", "x": "...", "kid": "...", "use": "sig", "alg": "EdDSA" }] }`。

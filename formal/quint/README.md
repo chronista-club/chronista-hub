@@ -292,4 +292,4 @@ Field 1 件について、台帳明示作成（案 B）・公開範囲変更・�
 | `OpenSession` / `AbruptDisconnect` / `CloseSession` | `fields::ops::open_session`（未登録は `NotFound`、`can_host_field` 検査）、Unison チャネル切断時の `FieldLiveHub::end_session`（60s grace）、`fields::ops::close_session`（即消灯） |
 | `JoinField` | `fields::ops::join_field`（現在の台帳設定・現在の Org/Room メンバーシップ・現在の LIVE 状態を毎回評価し、EdDSA `join_token` を署名発行） |
 
-保証範囲: Field 1 件・viewer 4 種・grace 2 tick の有限構成を乱数シミュレーションで探索する。複数 Field の同時更新、Ed25519 暗号署名、JWKS ローテーションは Rust 単体/統合テスト（`crates/chronista-hub-server/tests/fields.rs`）で確かめる。
+保証範囲: Field 1 件・viewer 4 種・grace 2 tick の有限構成を乱数シミュレーションで探索する。台帳の並行部分更新、Ed25519 暗号署名と DB 署名鍵の永続化、handle 改名時の複数セッション引き継ぎはモデル外とし、Rust 統合テスト（`crates/chronista-hub-server/tests/fields.rs`）で確かめる。

@@ -6,16 +6,20 @@ use std::sync::Arc;
 use anyhow::Result;
 use base64::Engine;
 use chronista_hub_sdk::{
-    CreateFieldRequest, FieldEndpoint, FieldJoinRole, FieldLiveness, FieldUpdate,
+    CreateFieldRequest, FieldEndpoint, FieldJoinRole, FieldLiveness, FieldUpdate, HttpFieldsClient,
     OpenFieldSessionRequest, UnisonFieldsSession, Visibility,
 };
+use chronista_hub_server::app::{AppState, build_router_with_presence};
 use chronista_hub_server::auth::StubVerifier;
 use chronista_hub_server::config::UnisonCert;
 use chronista_hub_server::db::{connect_mem, run_pending_migrations};
+use chronista_hub_server::event_log::EventLog;
 use chronista_hub_server::presence::PresenceHub;
+use chronista_hub_server::product_token::ProductTokenStore;
 use chronista_hub_server::storage::Storage;
 use chronista_hub_server::unison_server::spawn_unison_with_presence;
 use serde_json::json;
+use tokio::net::TcpListener;
 use unison::{ProtocolClient, ServerHandle};
 
 fn user_jwt(sub: &str) -> String {
@@ -132,5 +136,98 @@ async fn sdk_creates_field_opens_live_session_and_issues_join_tickets() -> Resul
 
     assert!(mako_fields.close_session("@mako~studio").await?);
     assert!(mako_fields.delete_field("@mako~studio").await?);
+    Ok(())
+}
+
+#[tokio::test]
+async fn http_fields_client_crud_and_app_token_session() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "fields-sdk-http").await?;
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    run_pending_migrations(&db, &migrations).await?;
+    let storage = Storage::new(db.clone());
+    let tokens = ProductTokenStore::new(db.clone());
+    let presence = PresenceHub::default();
+    let router = build_router_with_presence(
+        AppState {
+            storage: storage.clone(),
+            event_log: EventLog::new(db),
+            verifier: Arc::new(StubVerifier),
+            product_tokens: tokens.clone(),
+            admin_key: None,
+            issuer: "https://id.creo-memories.in/".into(),
+            settings: None,
+            service: "chronista-hub".into(),
+            version: "0.18.0".into(),
+        },
+        presence,
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await?;
+    let base_url = format!("http://{}", listener.local_addr()?);
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let mako_id = storage.ensure_user("mako").await?.usr_id;
+    storage.claim_handle(&mako_id, "mako").await?;
+
+    let owner_http = HttpFieldsClient::new(&base_url, Some(user_jwt("mako")))?;
+    let created = owner_http
+        .create_field(&CreateFieldRequest {
+            handle: None,
+            slug: "club".into(),
+            title: "Club Night".into(),
+            visibility: Some(Visibility::Public),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(created.canonical_address, "@mako~club");
+
+    let listed = owner_http.list_fields(Some("mako")).await?;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].canonical_address, "@mako~club");
+
+    let updated = owner_http
+        .update_field(
+            "@mako~club",
+            &FieldUpdate {
+                title: Some("Club Night Updated".into()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    assert_eq!(updated.title, "Club Night Updated");
+
+    let host_tok = tokens
+        .issue(
+            "club-field",
+            &["host_field:@mako~club".into()],
+            Some(1),
+            None,
+        )
+        .await?;
+    let headless_http = HttpFieldsClient::new(&base_url, None)?.with_app_token(host_tok.token);
+    let opened = headless_http
+        .open_session(&OpenFieldSessionRequest {
+            field: "@mako~club".into(),
+            endpoints: vec![FieldEndpoint::addr("127.0.0.1:7879")],
+            occupancy: Some(4),
+            performer: Some("@mako".into()),
+        })
+        .await?;
+    assert_eq!(opened.liveness, FieldLiveness::Connected);
+    assert!(opened.audience.is_none() && opened.performer_users.is_none());
+
+    let guest_http = HttpFieldsClient::new(&base_url, None)?;
+    let ticket = guest_http.join_field("@mako~club").await?;
+    assert_eq!(ticket.role, FieldJoinRole::Audience);
+    assert_eq!(ticket.endpoints[0].addr, "127.0.0.1:7879");
+
+    assert!(headless_http.close_session("@mako~club").await?);
+    assert_eq!(
+        owner_http.get_field("@mako~club").await?.liveness,
+        FieldLiveness::Offline
+    );
+    assert!(owner_http.delete_field("@mako~club").await?);
     Ok(())
 }

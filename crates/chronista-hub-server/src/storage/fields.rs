@@ -132,32 +132,10 @@ impl Storage {
         Ok(out)
     }
 
-    pub async fn validate_linked_room(
-        &self,
-        owner_user: &str,
-        room_id: &str,
-    ) -> anyhow::Result<()> {
-        let Some(room) = self.get_room(room_id).await? else {
-            return Err(RoomFault::BadRequest.into());
-        };
-        if room.kind == "direct" {
-            return Err(RoomFault::BadRequest.into());
-        }
-        let room_owner = room.org_user.as_deref().unwrap_or(&room.created_by);
-        if room_owner != owner_user {
-            return Err(RoomFault::BadRequest.into());
-        }
-        Ok(())
-    }
-
     pub async fn create_field(&self, input: NewField) -> anyhow::Result<FieldRow> {
         let slug = canonical_room_slug(&input.slug).ok_or(RoomFault::BadRequest)?;
         let title = validate_field_title(&input.title)?;
         let description = validate_field_description(input.description.as_deref())?;
-        if let Some(room_id) = input.room_id.as_deref() {
-            self.validate_linked_room(&input.owner_user, room_id)
-                .await?;
-        }
         let field_id = new_field_id();
         let slug_key = format!("{}~{}", input.owner_user, slug);
         let (has_audience, audience_val) = match (&input.visibility, &input.audience) {
@@ -175,6 +153,13 @@ impl Storage {
 
         self.room_transaction(
             "BEGIN TRANSACTION;
+             IF $has_room {
+                 LET $rm = (SELECT * FROM ONLY type::record('room', $room_id));
+                 IF $rm = NONE { THROW 'rooms:bad_request'; };
+                 IF ($rm.kind ?? 'standard') = 'direct' OR ($rm.org_user ?? $rm.created_by) != $owner_user {
+                     THROW 'rooms:bad_request';
+                 };
+             };
              IF array::len((SELECT VALUE field_id FROM field WHERE slug_key = $slug_key)) > 0 {
                  THROW 'rooms:conflict';
              };
@@ -223,90 +208,95 @@ impl Storage {
         field_id: &str,
         patch: FieldPatch,
     ) -> anyhow::Result<FieldRow> {
-        let current = self
-            .get_field_by_id(field_id)
-            .await?
-            .ok_or(RoomFault::NotFound)?;
-
-        let slug = match patch.slug {
-            Some(s) => canonical_room_slug(&s).ok_or(RoomFault::BadRequest)?,
-            None => current.slug.clone(),
+        let (patch_slug, slug_val) = match patch.slug {
+            Some(s) => (true, canonical_room_slug(&s).ok_or(RoomFault::BadRequest)?),
+            None => (false, String::new()),
         };
-        let title = match patch.title {
-            Some(t) => validate_field_title(&t)?,
-            None => current.title.clone(),
+        let (patch_title, title_val) = match patch.title {
+            Some(t) => (true, validate_field_title(&t)?),
+            None => (false, String::new()),
         };
-        let description = match patch.description {
-            Some(d) => validate_field_description(d.as_deref())?,
-            None => current.description.clone(),
+        let (patch_desc, has_desc, desc_val) = match patch.description {
+            Some(d) => match validate_field_description(d.as_deref())? {
+                Some(s) => (true, true, s),
+                None => (true, false, String::new()),
+            },
+            None => (false, false, String::new()),
         };
-        let visibility = patch.visibility.unwrap_or(current.visibility);
-        let raw_audience = match patch.audience {
-            Some(a) => a,
-            None => {
-                if visibility == Visibility::Shared {
-                    current.audience.clone()
-                } else {
-                    None
+        let (patch_vis, vis_val) = match patch.visibility {
+            Some(v) => (true, v),
+            None => (false, Visibility::Private),
+        };
+        let (patch_aud, has_audience, audience_val) = match patch.audience {
+            Some(Some(a)) if !a.is_empty() => (true, true, serde_json::to_value(a)?),
+            Some(_) => (true, false, json!({})),
+            None => (false, false, json!({})),
+        };
+        let (patch_room, has_room, room_val) = match patch.room_id {
+            Some(Some(r)) => (true, true, r),
+            Some(None) => (true, false, String::new()),
+            None => (false, false, String::new()),
+        };
+        let (patch_perf, perf_val) = match patch.performer_users {
+            Some(p) => {
+                if p.len() > MAX_PERFORMERS {
+                    return Err(RoomFault::BadRequest.into());
                 }
+                (true, p)
             }
+            None => (false, Vec::new()),
         };
-        let (has_audience, audience_val) = match (&visibility, &raw_audience) {
-            (Visibility::Shared, Some(a)) if !a.is_empty() => (true, serde_json::to_value(a)?),
-            _ => (false, json!({})),
-        };
-        let room_id = match patch.room_id {
-            Some(r) => r,
-            None => current.room_id.clone(),
-        };
-        if let Some(rid) = room_id.as_deref() {
-            self.validate_linked_room(&current.owner_user, rid).await?;
-        }
-        let (has_desc, desc_val) = match &description {
-            Some(d) => (true, d.as_str()),
-            None => (false, ""),
-        };
-        let (has_room, room_val) = match &room_id {
-            Some(r) => (true, r.as_str()),
-            None => (false, ""),
-        };
-        let performer_users = patch.performer_users.unwrap_or(current.performer_users);
-        if performer_users.len() > MAX_PERFORMERS {
-            return Err(RoomFault::BadRequest.into());
-        }
-        let slug_key = format!("{}~{}", current.owner_user, slug);
 
         self.room_transaction(
             "BEGIN TRANSACTION;
              LET $existing = (SELECT * FROM ONLY type::record('field', $field_id));
              IF $existing = NONE { THROW 'rooms:not_found'; };
-             IF array::len((SELECT VALUE field_id FROM field WHERE slug_key = $slug_key AND field_id != $field_id)) > 0 {
+             LET $next_slug = IF $patch_slug { $slug } ELSE { $existing.slug };
+             LET $next_slug_key = $existing.owner_user + '~' + $next_slug;
+             IF array::len((SELECT VALUE field_id FROM field WHERE slug_key = $next_slug_key AND field_id != $field_id)) > 0 {
                  THROW 'rooms:conflict';
              };
+             IF $patch_room AND $has_room {
+                 LET $rm = (SELECT * FROM ONLY type::record('room', $room_id));
+                 IF $rm = NONE { THROW 'rooms:bad_request'; };
+                 IF ($rm.kind ?? 'standard') = 'direct' OR ($rm.org_user ?? $rm.created_by) != $existing.owner_user {
+                     THROW 'rooms:bad_request';
+                 };
+             };
+             LET $next_vis = IF $patch_vis { $visibility } ELSE { $existing.visibility };
+             IF $patch_aud AND $has_audience AND $next_vis != 'shared' {
+                 THROW 'rooms:bad_request';
+             };
              UPDATE type::record('field', $field_id) SET
-                 slug = $slug,
-                 slug_key = $slug_key,
-                 title = $title,
-                 description = IF $has_desc THEN $description ELSE NONE END,
-                 visibility = $visibility,
-                 audience = IF $has_audience THEN $audience ELSE NONE END,
-                 room_id = IF $has_room THEN $room_id ELSE NONE END,
-                 performer_users = $performer_users,
+                 slug = $next_slug,
+                 slug_key = $next_slug_key,
+                 title = IF $patch_title { $title } ELSE { title },
+                 description = IF $patch_desc { IF $has_desc { $description } ELSE { NONE } } ELSE { description },
+                 visibility = $next_vis,
+                 audience = IF $next_vis != 'shared' { NONE } ELSE { IF $patch_aud { IF $has_audience { $audience } ELSE { NONE } } ELSE { audience } },
+                 room_id = IF $patch_room { IF $has_room { $room_id } ELSE { NONE } } ELSE { room_id },
+                 performer_users = IF $patch_perf { $performer_users } ELSE { performer_users },
                  updated_at = time::now();
              COMMIT TRANSACTION;",
             json!({
                 "field_id": field_id,
-                "slug": slug,
-                "slug_key": slug_key,
-                "title": title,
+                "patch_slug": patch_slug,
+                "slug": slug_val,
+                "patch_title": patch_title,
+                "title": title_val,
+                "patch_desc": patch_desc,
                 "has_desc": has_desc,
                 "description": desc_val,
-                "visibility": visibility,
+                "patch_vis": patch_vis,
+                "visibility": vis_val,
+                "patch_aud": patch_aud,
                 "has_audience": has_audience,
                 "audience": audience_val,
+                "patch_room": patch_room,
                 "has_room": has_room,
                 "room_id": room_val,
-                "performer_users": performer_users,
+                "patch_perf": patch_perf,
+                "performer_users": perf_val,
             }),
         )
         .await?;

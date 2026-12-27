@@ -251,7 +251,10 @@ module fields {
     .then(OpenSession("owner"))
     .then(AbruptDisconnect)
     .then(UpdateVisibility("private"))
-    .expect(canAccessCurrent(s, "guest") == false)
+    .then(
+      if (LIVE_AUTHZ_ON_JOIN) JoinField("guest").fail()
+      else JoinField("guest").expect(s.unauthorizedJoins.contains("guest"))
+    )
 }
 
 module fieldsCurrent {

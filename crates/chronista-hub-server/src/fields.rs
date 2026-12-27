@@ -429,6 +429,7 @@ impl LiveEntry {
 #[derive(Clone, Default)]
 pub struct FieldLiveHub {
     entries: Arc<Mutex<HashMap<String, LiveEntry>>>,
+    lifecycle_gate: Arc<tokio::sync::Mutex<()>>,
 }
 
 #[derive(Debug, Clone)]
@@ -441,6 +442,11 @@ pub struct FieldLiveUpsert {
 }
 
 impl FieldLiveHub {
+    /// 台帳の更新・削除と LIVE セッションの点灯・消灯・Presence 投影を直列化する。
+    pub async fn lock_lifecycle(&self) -> tokio::sync::MutexGuard<'_, ()> {
+        self.lifecycle_gate.lock().await
+    }
+
     pub fn upsert(
         &self,
         input: FieldLiveUpsert,
@@ -658,6 +664,20 @@ pub mod ops {
     use super::*;
 
     pub const DEFAULT_ISSUER: &str = "https://hub.chronista.club";
+
+    /// `join_token` の `iss` クレームに載せる Hub の正規 URL を解決する（IdP の `CREO_ID_ISSUER` とは混同しない）。
+    pub fn resolve_hub_issuer(settings: Option<&crate::config::SettingsConfig>) -> String {
+        if let Some(s) = settings
+            && !s.public_url.trim().is_empty()
+        {
+            return s.public_url.trim().trim_end_matches('/').to_string();
+        }
+        std::env::var("HUB_PUBLIC_URL")
+            .ok()
+            .map(|s| s.trim().trim_end_matches('/').to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| DEFAULT_ISSUER.to_string())
+    }
 
     pub struct ResolvedField {
         pub row: FieldRow,
@@ -979,6 +999,7 @@ pub mod ops {
                 return Err(RoomFault::BadRequest.into());
             }
         }
+        let _gate = hub.fields_live().lock_lifecycle().await;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
@@ -1003,6 +1024,17 @@ pub mod ops {
             verified_machines,
             &groups,
         );
+        let cur_aud = resolved.row.audience.clone().unwrap_or_default();
+        let policy = FieldAuthzPolicy {
+            owner: resolved.field_owner(),
+            visibility: resolved.row.visibility,
+            audience: &cur_aud,
+            linked_room: resolved.row.room_id.as_deref(),
+            performer_users: &resolved.row.performer_users,
+        };
+        if !can_access_field(&policy, &viewer) {
+            return Err(RoomFault::NotFound.into());
+        }
         if !can_manage_field(&resolved.field_owner(), &viewer) {
             return Err(RoomFault::Forbidden.into());
         }
@@ -1122,6 +1154,7 @@ pub mod ops {
         field_target: Option<&str>,
         obj: &Map<String, Value>,
     ) -> anyhow::Result<Value> {
+        let _gate = hub.fields_live().lock_lifecycle().await;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
@@ -1141,6 +1174,17 @@ pub mod ops {
             verified_machines,
             &groups,
         );
+        let cur_aud = resolved.row.audience.clone().unwrap_or_default();
+        let policy = FieldAuthzPolicy {
+            owner: resolved.field_owner(),
+            visibility: resolved.row.visibility,
+            audience: &cur_aud,
+            linked_room: resolved.row.room_id.as_deref(),
+            performer_users: &resolved.row.performer_users,
+        };
+        if !can_access_field(&policy, &viewer) {
+            return Err(RoomFault::NotFound.into());
+        }
         if !can_manage_field(&resolved.field_owner(), &viewer) {
             return Err(RoomFault::Forbidden.into());
         }
@@ -1252,10 +1296,12 @@ pub mod ops {
         Ok(json!({ "fields": fields }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub async fn open_session(
         storage: &Storage,
         hub: &PresenceHub,
         caller: Option<&Caller>,
+        verified_machines: &BTreeSet<String>,
         app_scopes: Option<&[String]>,
         session: Session,
         field_target: Option<&str>,
@@ -1269,37 +1315,6 @@ pub mod ops {
                 return Err(RoomFault::BadRequest.into());
             }
         }
-        let target_str = field_target.or_else(|| {
-            obj.get("field")
-                .or_else(|| obj.get("field_id"))
-                .and_then(Value::as_str)
-        });
-        // 案 B: 未登録の Field は自動作成せず RoomFault::NotFound を返す
-        let resolved = resolve_target(
-            storage,
-            target_str,
-            obj.get("handle").and_then(Value::as_str),
-            obj.get("slug").and_then(Value::as_str),
-        )
-        .await?;
-
-        let host_actor = match (caller, app_scopes) {
-            (Some(c), _) if !c.is_guest() => HostActor::Human {
-                usr_id: &c.usr_id,
-                org_role: org_role_for(c, &resolved.owner.usr_id),
-            },
-            (_, Some(scopes)) => HostActor::HostToken { scopes },
-            _ => HostActor::Anonymous,
-        };
-        if !can_host_field(
-            &resolved.field_owner(),
-            &resolved.owner_handle,
-            &resolved.row.slug,
-            &host_actor,
-        ) {
-            return Err(RoomFault::Forbidden.into());
-        }
-
         let endpoints = FieldEndpoint::parse_list(obj.get("endpoints"))?;
         let occupancy = match obj.get("occupancy") {
             None | Some(Value::Null) => None,
@@ -1321,55 +1336,13 @@ pub mod ops {
             Some(_) => return Err(RoomFault::BadRequest.into()),
         };
 
-        let card_id = resolved.canonical_address();
-        let cfg = hub.config();
-        let (old_card_id, snap) = hub.fields_live().upsert(
-            FieldLiveUpsert {
-                field_id: resolved.row.field_id.clone(),
-                presence_card_id: card_id.clone(),
-                endpoints,
-                occupancy,
-                performer: performer.clone(),
-            },
-            session,
-            cfg,
-        );
-        if let Some(old_id) = old_card_id {
-            hub.remove(PresenceKind::ClubField, &old_id);
-        }
-        let (p_vis, p_aud) = effective_presence_policy(&resolved);
-        hub.upsert_authoritative(
-            PresenceUpsert {
-                kind: PresenceKind::ClubField,
-                id: card_id,
-                owner: resolved.row.owner_user.clone(),
-                visibility: p_vis,
-                audience: p_aud,
-                summary: PresenceSummary::ClubField(ClubFieldSummary {
-                    title: Some(resolved.row.title.clone()),
-                    occupancy: snap.occupancy,
-                    performer: snap.performer,
-                    endpoint: None,
-                }),
-            },
-            session,
-        );
-        Ok(field_json(&resolved, hub, true))
-    }
-
-    pub async fn close_session(
-        storage: &Storage,
-        hub: &PresenceHub,
-        caller: Option<&Caller>,
-        app_scopes: Option<&[String]>,
-        field_target: Option<&str>,
-        obj: &Map<String, Value>,
-    ) -> anyhow::Result<Value> {
+        let _gate = hub.fields_live().lock_lifecycle().await;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
                 .and_then(Value::as_str)
         });
+        // 案 B: 未登録の Field は自動作成せず RoomFault::NotFound を返す
         let resolved = resolve_target(
             storage,
             target_str,
@@ -1378,6 +1351,16 @@ pub mod ops {
         )
         .await?;
 
+        let groups = member_groups_for(caller);
+        let viewer = build_viewer(caller, &resolved.owner.usr_id, verified_machines, &groups);
+        let cur_aud = resolved.row.audience.clone().unwrap_or_default();
+        let policy = FieldAuthzPolicy {
+            owner: resolved.field_owner(),
+            visibility: resolved.row.visibility,
+            audience: &cur_aud,
+            linked_room: resolved.row.room_id.as_deref(),
+            performer_users: &resolved.row.performer_users,
+        };
         let host_actor = match (caller, app_scopes) {
             (Some(c), _) if !c.is_guest() => HostActor::Human {
                 usr_id: &c.usr_id,
@@ -1392,6 +1375,107 @@ pub mod ops {
             &resolved.row.slug,
             &host_actor,
         ) {
+            if !can_access_field(&policy, &viewer) {
+                return Err(RoomFault::NotFound.into());
+            }
+            return Err(RoomFault::Forbidden.into());
+        }
+
+        let card_id = resolved.canonical_address();
+        let cfg = hub.config();
+        let (old_card_id, snap) = hub.fields_live().upsert(
+            FieldLiveUpsert {
+                field_id: resolved.row.field_id.clone(),
+                presence_card_id: card_id.clone(),
+                endpoints,
+                occupancy,
+                performer: performer.clone(),
+            },
+            session,
+            cfg,
+        );
+        let (p_vis, p_aud) = effective_presence_policy(&resolved);
+        let summary = PresenceSummary::ClubField(ClubFieldSummary {
+            title: Some(resolved.row.title.clone()),
+            occupancy: snap.occupancy,
+            performer: snap.performer,
+            endpoint: None,
+        });
+        if let Some(old_id) = old_card_id {
+            hub.rebind_existing_card(
+                PresenceKind::ClubField,
+                &old_id,
+                &card_id,
+                p_vis,
+                p_aud.clone(),
+                summary.clone(),
+            );
+        }
+        hub.upsert_authoritative(
+            PresenceUpsert {
+                kind: PresenceKind::ClubField,
+                id: card_id,
+                owner: resolved.row.owner_user.clone(),
+                visibility: p_vis,
+                audience: p_aud,
+                summary,
+            },
+            session,
+        );
+        let is_manager = can_manage_field(&resolved.field_owner(), &viewer);
+        Ok(field_json(&resolved, hub, is_manager))
+    }
+
+    pub async fn close_session(
+        storage: &Storage,
+        hub: &PresenceHub,
+        caller: Option<&Caller>,
+        verified_machines: &BTreeSet<String>,
+        app_scopes: Option<&[String]>,
+        field_target: Option<&str>,
+        obj: &Map<String, Value>,
+    ) -> anyhow::Result<Value> {
+        let _gate = hub.fields_live().lock_lifecycle().await;
+        let target_str = field_target.or_else(|| {
+            obj.get("field")
+                .or_else(|| obj.get("field_id"))
+                .and_then(Value::as_str)
+        });
+        let resolved = resolve_target(
+            storage,
+            target_str,
+            obj.get("handle").and_then(Value::as_str),
+            obj.get("slug").and_then(Value::as_str),
+        )
+        .await?;
+
+        let groups = member_groups_for(caller);
+        let viewer = build_viewer(caller, &resolved.owner.usr_id, verified_machines, &groups);
+        let cur_aud = resolved.row.audience.clone().unwrap_or_default();
+        let policy = FieldAuthzPolicy {
+            owner: resolved.field_owner(),
+            visibility: resolved.row.visibility,
+            audience: &cur_aud,
+            linked_room: resolved.row.room_id.as_deref(),
+            performer_users: &resolved.row.performer_users,
+        };
+        let host_actor = match (caller, app_scopes) {
+            (Some(c), _) if !c.is_guest() => HostActor::Human {
+                usr_id: &c.usr_id,
+                org_role: org_role_for(c, &resolved.owner.usr_id),
+            },
+            (_, Some(scopes)) => HostActor::HostToken { scopes },
+            _ => HostActor::Anonymous,
+        };
+        if !can_host_field(
+            &resolved.field_owner(),
+            &resolved.owner_handle,
+            &resolved.row.slug,
+            &host_actor,
+        ) {
+            if !can_access_field(&policy, &viewer) {
+                return Err(RoomFault::NotFound.into());
+            }
             return Err(RoomFault::Forbidden.into());
         }
 
@@ -1765,10 +1849,12 @@ async fn http_open_session(
 ) -> FieldsApiResult {
     let (caller, scopes) = host_auth(&st, &headers).await?;
     let obj = body.as_object().ok_or(RoomFault::BadRequest)?;
+    let empty = BTreeSet::new();
     let v = ops::open_session(
         &st.app.storage,
         &st.hub,
         caller.as_ref(),
+        &empty,
         scopes.as_deref(),
         Session::Lease,
         Some(&field),
@@ -1784,10 +1870,12 @@ async fn http_close_session(
     Path(field): Path<String>,
 ) -> FieldsApiResult {
     let (caller, scopes) = host_auth(&st, &headers).await?;
+    let empty = BTreeSet::new();
     let v = ops::close_session(
         &st.app.storage,
         &st.hub,
         caller.as_ref(),
+        &empty,
         scopes.as_deref(),
         Some(&field),
         &Map::new(),
@@ -1803,16 +1891,11 @@ async fn http_join_field(
 ) -> FieldsApiResult {
     let caller = optional_caller(&st, &headers).await?;
     let empty = BTreeSet::new();
-    let issuer = st
-        .app
-        .settings
-        .as_ref()
-        .map(|s| s.public_url.as_str())
-        .unwrap_or(&st.app.issuer);
+    let issuer = ops::resolve_hub_issuer(st.app.settings.as_ref());
     let v = ops::join_field(
         &st.app.storage,
         &st.hub,
-        issuer,
+        &issuer,
         caller.as_ref(),
         &empty,
         Some(&field),

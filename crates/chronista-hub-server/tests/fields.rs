@@ -74,7 +74,7 @@ async fn live(name: &str) -> Live {
             verifier: Arc::new(StubVerifier),
             product_tokens: tokens.clone(),
             admin_key: None,
-            issuer: "https://hub.chronista.club".into(),
+            issuer: "https://id.creo-memories.in/".into(),
             settings: None,
             service: "chronista-hub".into(),
             version: "0.18.0".into(),
@@ -625,5 +625,441 @@ async fn org_field_roles_public_guest_join_and_host_token_scopes() {
         &jwks,
         ticket_via_old["joinToken"].as_str().unwrap(),
         "@mako-new~personal",
+    );
+}
+
+#[tokio::test]
+async fn linked_room_deletion_does_not_block_visibility_downgrade_or_title_update() {
+    let h = live("fields-deleted-linked-room").await;
+    let _alice = h.person("sub|alice", "alice").await;
+
+    let alice_c = h.client(Some("sub|alice")).await;
+    let rooms_ch = alice_c.open_channel("rooms").await.unwrap();
+    let room = call(
+        &rooms_ch,
+        "CreateRoom",
+        json!({ "name": "Temp Room", "slug": "temp" }),
+    )
+    .await;
+    let room_id = room["roomId"].as_str().unwrap().to_string();
+
+    let fields_ch = alice_c.open_channel("fields").await.unwrap();
+    let created = call(
+        &fields_ch,
+        "CreateField",
+        json!({
+            "slug": "stage",
+            "title": "Public Stage",
+            "visibility": "public",
+            "room_id": room_id
+        }),
+    )
+    .await;
+    assert!(created.get("error").is_none(), "{created}");
+    let opened = call(
+        &fields_ch,
+        "OpenSession",
+        json!({ "field": "@alice~stage", "endpoints": ["[::1]:7879"] }),
+    )
+    .await;
+    assert_eq!(opened["liveness"], "connected");
+
+    // 最後のオーナーが退出して関連 Room が削除される
+    let left = call(
+        &rooms_ch,
+        "RemoveRoomMember",
+        json!({ "room_id": room_id, "user": "me" }),
+    )
+    .await;
+    assert!(left.get("error").is_none(), "{left}");
+    assert!(h.st.get_room(&room_id).await.unwrap().is_none());
+
+    // room_id に触れずに visibility=private への降格および title 変更ができること
+    let (st_priv, body_priv) = h
+        .http(
+            "PATCH",
+            "/v1/fields/@alice~stage",
+            Some("sub|alice"),
+            None,
+            Some(json!({ "visibility": "private" })),
+        )
+        .await;
+    assert_eq!(st_priv, StatusCode::OK, "{body_priv}");
+    assert_eq!(body_priv["visibility"], "private");
+
+    let (st_title, body_title) = h
+        .http(
+            "PATCH",
+            "/v1/fields/@alice~stage",
+            Some("sub|alice"),
+            None,
+            Some(json!({ "title": "Closed Stage" })),
+        )
+        .await;
+    assert_eq!(st_title, StatusCode::OK, "{body_title}");
+    assert_eq!(body_title["title"], "Closed Stage");
+
+    // Guest の Join は即遮断される
+    let (st_guest_join, _) = h
+        .http("POST", "/v1/fields/@alice~stage/join", None, None, None)
+        .await;
+    assert_eq!(st_guest_join, StatusCode::NOT_FOUND);
+
+    // 新たに存在しない room_id を明示指定した場合は 400、null での解除は 200
+    let (st_bad_room, _) = h
+        .http(
+            "PATCH",
+            "/v1/fields/@alice~stage",
+            Some("sub|alice"),
+            None,
+            Some(json!({ "room_id": "rm_nonexistent" })),
+        )
+        .await;
+    assert_eq!(st_bad_room, StatusCode::BAD_REQUEST);
+
+    let (st_clear_room, cleared) = h
+        .http(
+            "PATCH",
+            "/v1/fields/@alice~stage",
+            Some("sub|alice"),
+            None,
+            Some(json!({ "room_id": null })),
+        )
+        .await;
+    assert_eq!(st_clear_room, StatusCode::OK);
+    assert!(cleared["roomId"].is_null());
+}
+
+#[tokio::test]
+async fn existence_non_disclosure_and_owner_detail_redaction() {
+    let h = live("fields-existence-nondisclosure").await;
+    let alice = h.person("sub|alice", "alice").await;
+    let bob = h.person("sub|bob", "bob").await;
+    let _perf = h.person("sub|perf", "perf").await;
+    let _outsider = h.person("sub|outsider", "outsider").await;
+    h.st.add_member(ANYCREATIVE, &alice, "owner").await.unwrap();
+    h.st.add_member(ANYCREATIVE, &bob, "member").await.unwrap();
+
+    // 1) private 会場 @alice~secret と shared 会場 @alice~band (performer: @perf)
+    let (st_c1, _) = h
+        .http(
+            "POST",
+            "/v1/fields",
+            Some("sub|alice"),
+            None,
+            Some(json!({ "slug": "secret", "title": "Secret", "visibility": "private" })),
+        )
+        .await;
+    assert_eq!(st_c1, StatusCode::CREATED);
+
+    let (st_c2, _) = h
+        .http(
+            "POST",
+            "/v1/fields",
+            Some("sub|alice"),
+            None,
+            Some(json!({
+                "slug": "band",
+                "title": "Band",
+                "visibility": "shared",
+                "performer_users": ["@perf"]
+            })),
+        )
+        .await;
+    assert_eq!(st_c2, StatusCode::CREATED);
+
+    // 2) Org の private 会場 @anycreative~vault (performer: @perf)
+    let (st_c3, _) = h
+        .http(
+            "POST",
+            "/v1/fields",
+            Some("sub|alice"),
+            None,
+            Some(json!({
+                "handle": "anycreative",
+                "slug": "vault",
+                "title": "Org Vault",
+                "visibility": "private",
+                "performer_users": ["@perf"]
+            })),
+        )
+        .await;
+    assert_eq!(st_c3, StatusCode::CREATED);
+
+    // 閲覧権のない部外者は PATCH / DELETE / PUT session / DELETE session でも 404 (未登録と区別不能)
+    for target in ["@alice~secret", "@alice~band", "@anycreative~vault"] {
+        let (st_patch, _) = h
+            .http(
+                "PATCH",
+                &format!("/v1/fields/{target}"),
+                Some("sub|outsider"),
+                None,
+                Some(json!({ "title": "Probe" })),
+            )
+            .await;
+        assert_eq!(st_patch, StatusCode::NOT_FOUND, "PATCH {target}");
+
+        let (st_del, _) = h
+            .http(
+                "DELETE",
+                &format!("/v1/fields/{target}"),
+                Some("sub|outsider"),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(st_del, StatusCode::NOT_FOUND, "DELETE {target}");
+
+        let (st_open, _) = h
+            .http(
+                "PUT",
+                &format!("/v1/fields/{target}/session"),
+                Some("sub|outsider"),
+                None,
+                Some(json!({ "endpoints": ["[::1]:7879"] })),
+            )
+            .await;
+        assert_eq!(st_open, StatusCode::NOT_FOUND, "PUT session {target}");
+
+        let (st_close, _) = h
+            .http(
+                "DELETE",
+                &format!("/v1/fields/{target}/session"),
+                Some("sub|outsider"),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(st_close, StatusCode::NOT_FOUND, "DELETE session {target}");
+    }
+
+    // 別スコープの Product Token も非公開 Field に対しては 404 を返す
+    let wrong_tok = h
+        .tokens
+        .issue(
+            "club-field",
+            &["host_field:@anycreative~other".into()],
+            Some(1),
+            None,
+        )
+        .await
+        .unwrap();
+    let (st_tok_secret, _) = h
+        .http(
+            "PUT",
+            "/v1/fields/@alice~secret/session",
+            None,
+            Some(&wrong_tok.token),
+            Some(json!({ "endpoints": ["[::1]:7879"] })),
+        )
+        .await;
+    assert_eq!(st_tok_secret, StatusCode::NOT_FOUND);
+
+    // 閲覧権はあるが管理・ホスト権がない @perf は @alice~band に対して 403 Forbidden
+    for (method, path, body) in [
+        (
+            "PATCH",
+            "/v1/fields/@alice~band",
+            Some(json!({ "title": "X" })),
+        ),
+        ("DELETE", "/v1/fields/@alice~band", None),
+        (
+            "PUT",
+            "/v1/fields/@alice~band/session",
+            Some(json!({ "endpoints": ["[::1]:7879"] })),
+        ),
+        ("DELETE", "/v1/fields/@alice~band/session", None),
+    ] {
+        let (st, _) = h.http(method, path, Some("sub|perf"), None, body).await;
+        assert_eq!(st, StatusCode::FORBIDDEN, "{method} {path}");
+    }
+
+    // Org の一般 member @bob と host_field Product Token は OpenSession 成功時に管理詳細 (audience / performerUsers) を見ない
+    let (st_bob_open, bob_opened) = h
+        .http(
+            "PUT",
+            "/v1/fields/@anycreative~vault/session",
+            Some("sub|bob"),
+            None,
+            Some(json!({ "endpoints": ["[::1]:7879"] })),
+        )
+        .await;
+    assert_eq!(st_bob_open, StatusCode::OK);
+    assert!(
+        bob_opened.get("audience").is_none() && bob_opened.get("performerUsers").is_none(),
+        "non-manager org member must not receive owner details: {bob_opened}"
+    );
+
+    let vault_tok = h
+        .tokens
+        .issue(
+            "club-field",
+            &["host_field:@anycreative~vault".into()],
+            Some(1),
+            None,
+        )
+        .await
+        .unwrap();
+    let (st_tok_open, tok_opened) = h
+        .http(
+            "PUT",
+            "/v1/fields/@anycreative~vault/session",
+            None,
+            Some(&vault_tok.token),
+            Some(json!({ "endpoints": ["[::1]:7879"] })),
+        )
+        .await;
+    assert_eq!(st_tok_open, StatusCode::OK);
+    assert!(
+        tok_opened.get("audience").is_none() && tok_opened.get("performerUsers").is_none(),
+        "headless host token must not receive owner details: {tok_opened}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_partial_patch_handle_rename_multi_stream_and_http_join_issuer() {
+    use chronista_hub_server::model::Visibility;
+    use chronista_hub_server::storage::FieldPatch;
+
+    let h = live("fields-concurrency-rename-issuer").await;
+    let _dana = h.person("sub|dana", "dana").await;
+
+    let dana_a = h.client(Some("sub|dana")).await;
+    let rooms_ch = dana_a.open_channel("rooms").await.unwrap();
+    let room = call(
+        &rooms_ch,
+        "CreateRoom",
+        json!({ "name": "Dana Room", "slug": "chat" }),
+    )
+    .await;
+    let room_id = room["roomId"].as_str().unwrap().to_string();
+
+    let fields_a = dana_a.open_channel("fields").await.unwrap();
+    let created = call(
+        &fields_a,
+        "CreateField",
+        json!({
+            "slug": "stage",
+            "title": "Initial Title",
+            "visibility": "public",
+            "room_id": room_id
+        }),
+    )
+    .await;
+    let field_id = created["fieldId"].as_str().unwrap().to_string();
+
+    // 1) 並行する部分更新 (visibility -> private と title 更新) が互いを巻き戻さないこと
+    let (r_priv, r_title) = tokio::join!(
+        h.st.update_field(
+            &field_id,
+            FieldPatch {
+                visibility: Some(Visibility::Private),
+                ..Default::default()
+            },
+        ),
+        h.st.update_field(
+            &field_id,
+            FieldPatch {
+                title: Some("Updated Concurrently".into()),
+                ..Default::default()
+            },
+        )
+    );
+    r_priv.unwrap();
+    r_title.unwrap();
+    let after_concurrent = h.st.get_field_by_id(&field_id).await.unwrap().unwrap();
+    assert_eq!(after_concurrent.visibility, Visibility::Private);
+    assert_eq!(after_concurrent.title, "Updated Concurrently");
+
+    // public に戻して LIVE マルチストリーム + handle 改名を検証する
+    call(
+        &fields_a,
+        "UpdateField",
+        json!({ "field": "@dana~stage", "visibility": "public" }),
+    )
+    .await;
+
+    // 2) Stream A が LIVE 中に handle を改名し、その後 Stream B が新 handle で OpenSession して切断しても
+    //    Stream A が生きている限り PresenceHub のカードも connected を保つこと
+    let open_a = call(
+        &fields_a,
+        "OpenSession",
+        json!({ "field": "@dana~stage", "endpoints": ["[::1]:7879"] }),
+    )
+    .await;
+    assert_eq!(open_a["liveness"], "connected");
+
+    let acct = dana_a.open_channel("account").await.unwrap();
+    let renamed = call(&acct, "ChangeHandle", json!({ "handle": "dana-renamed" })).await;
+    assert_eq!(renamed["handle"], "dana-renamed");
+
+    let dana_b = h.client(Some("sub|dana")).await;
+    let fields_b = dana_b.open_channel("fields").await.unwrap();
+    let open_b = call(
+        &fields_b,
+        "OpenSession",
+        json!({ "field": "@dana-renamed~stage", "endpoints": ["[::1]:7880"] }),
+    )
+    .await;
+    assert_eq!(open_b["liveness"], "connected");
+
+    // Stream B を切断し、PresenceHub への end_session 反映を待つ
+    drop(fields_b);
+    dana_b.disconnect().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+
+    let pres_ch = dana_a.open_channel("presence").await.unwrap();
+    let pres_list = call(&pres_ch, "List", json!({ "kind": "club-field" })).await;
+    let cards = pres_list["presence"].as_array().unwrap();
+    assert_eq!(cards.len(), 1, "{cards:?}");
+    assert_eq!(cards[0]["id"], "@dana-renamed~stage");
+    assert_eq!(
+        cards[0]["liveness"], "connected",
+        "Stream A is still alive so PresenceHub card must remain connected: {cards:?}"
+    );
+
+    // 3) HTTP Join の iss が IdP (st.app.issuer) ではなく Hub の正規 URL になること
+    let (_, jwks) = h
+        .http("GET", "/.well-known/hub-jwks.json", None, None, None)
+        .await;
+    let (st_join, http_ticket) = h
+        .http(
+            "POST",
+            "/v1/fields/@dana-renamed~stage/join",
+            None,
+            None,
+            None,
+        )
+        .await;
+    assert_eq!(st_join, StatusCode::OK, "{http_ticket}");
+    let claims = verify_club_field_join_token(
+        &jwks,
+        http_ticket["joinToken"].as_str().unwrap(),
+        "@dana-renamed~stage",
+    );
+    assert_eq!(claims["iss"], "https://hub.chronista.club");
+
+    // 4) OpenSession と DeleteField が並行しても削除後に孤児 LIVE カードが残らないこと
+    let (_r_open, (st_del, _)) = tokio::join!(
+        h.http(
+            "PUT",
+            "/v1/fields/@dana-renamed~stage/session",
+            Some("sub|dana"),
+            None,
+            Some(json!({ "endpoints": ["[::1]:7881"] })),
+        ),
+        h.http(
+            "DELETE",
+            "/v1/fields/@dana-renamed~stage",
+            Some("sub|dana"),
+            None,
+            None,
+        )
+    );
+    assert_eq!(st_del, StatusCode::OK);
+    let pres_after_del = call(&pres_ch, "List", json!({ "kind": "club-field" })).await;
+    assert!(
+        pres_after_del["presence"].as_array().unwrap().is_empty(),
+        "deleted field must never leave an orphan LIVE presence card: {pres_after_del}"
     );
 }
