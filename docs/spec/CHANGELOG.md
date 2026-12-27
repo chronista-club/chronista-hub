@@ -4,6 +4,17 @@
 
 ## [Unreleased]
 
+Field（`@handle~slug`）永続台帳・LIVE セッション点灯・入場認可と短命 EdDSA `join_token` / JWKS 配布に対応（[spec 07](./07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`）。
+
+### Added
+
+- Unison protocol **`0.17.0`**（additive、DB migration `020_fields.surql`）:
+  - `fields` チャネル新設: `CreateField` / `UpdateField` / `DeleteField` / `GetField` / `ListFields`（台帳 CRUD、案 B により明示作成のみ）、`OpenSession` / `CloseSession`（LIVE 点灯と切断時 60s grace、`PresenceKind::ClubField` への `endpoint` 非露出連動、Product Token `host_field` スコープ対応）、`Join`（LIVE 中の認可通過者に `endpoints` と `club-field` 準拠の短命 EdDSA `join_token`［`role: performer | audience`、`CreoPersona` 要約付き］を発行）、`GetJwks`。
+  - HTTP: `GET /.well-known/hub-jwks.json`（RFC 8037 `OKP` `Ed25519` JWK Set）、`/v1/fields`・`/v1/fields/{field}`・`/v1/fields/{field}/session`・`/v1/fields/{field}/join`。
+  - DB（migration 020、forward-only・冪等）: `field` テーブル（`slug_key` `<owner_user>~<slug>` 一意）および `hub_signing_key` テーブル。
+  - SDK: `chronista-hub-sdk` に `UnisonFieldsSession` / `HttpFieldsClient` と Field 型一式を追加。
+  - 形式検証: `formal/lean/FieldAuthzCore.lean`（16 定理・0 axioms）および `formal/quint/fields.qnt`（6 モード比較検査）。
+
 Room チャットの Machine Agent 表示名解決と個別マシン `@` 宛先指定に対応（[spec 02](./02-rooms-and-mailbox.md)、`mem_1CiRN68B4vBZQ8exNaPVyi`、`mem_1CiRN8bc8K9sTKcW4HMh9X`）。
 
 ### Added

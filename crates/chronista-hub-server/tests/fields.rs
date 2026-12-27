@@ -1,0 +1,629 @@
+// mem_1CiPkzLnMFjtEA9YExBquk / mem_1CiPkzY3WARbhovkJQ3bUe — Field (@handle~slug) 台帳・LIVE セッション・Join EdDSA join_token・JWKS 統合テスト
+mod common;
+
+use std::{path::Path, sync::Arc, time::Duration};
+
+use aws_lc_rs::signature::{ED25519, UnparsedPublicKey};
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use chronista_hub_server::{
+    app::{AppState, build_router_with_presence},
+    auth::StubVerifier,
+    config::UnisonCert,
+    db::{Db, run_pending_migrations},
+    event_log::EventLog,
+    presence::PresenceHub,
+    product_token::ProductTokenStore,
+    storage::Storage,
+    unison_server::spawn_unison_with_presence,
+};
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tokio::time::timeout;
+use tower::ServiceExt;
+use unison::{ProtocolClient, ServerHandle, network::channel::UnisonChannel};
+
+const WAIT: Duration = Duration::from_secs(5);
+const ANYCREATIVE: &str = "usr_vspVZdfCBo2YG3DN";
+
+fn jwt(sub: &str) -> String {
+    let b64 = |s: &str| URL_SAFE_NO_PAD.encode(s);
+    format!(
+        "{}.{}.sig",
+        b64(r#"{"alg":"none"}"#),
+        b64(&json!({ "sub": sub }).to_string())
+    )
+}
+
+fn migrations() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations")
+}
+
+struct Live {
+    st: Storage,
+    db: Db,
+    tokens: ProductTokenStore,
+    router: axum::Router,
+    server: ServerHandle,
+}
+
+async fn live(name: &str) -> Live {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = common::connect_test("chronista", name).await.unwrap();
+    run_pending_migrations(&db, &migrations()).await.unwrap();
+    let st = Storage::new(db.clone());
+    let tokens = ProductTokenStore::new(db.clone());
+    let hub = PresenceHub::default();
+    let server = spawn_unison_with_presence(
+        "[::1]:0",
+        UnisonCert::Dev,
+        None,
+        Arc::new(StubVerifier),
+        true,
+        st.clone(),
+        hub.clone(),
+    )
+    .await
+    .unwrap();
+    let router = build_router_with_presence(
+        AppState {
+            storage: st.clone(),
+            event_log: EventLog::new(db.clone()),
+            verifier: Arc::new(StubVerifier),
+            product_tokens: tokens.clone(),
+            admin_key: None,
+            issuer: "https://hub.chronista.club".into(),
+            settings: None,
+            service: "chronista-hub".into(),
+            version: "0.18.0".into(),
+        },
+        hub,
+    );
+    Live {
+        st,
+        db,
+        tokens,
+        router,
+        server,
+    }
+}
+
+impl Live {
+    async fn client(&self, cred: Option<&str>) -> ProtocolClient {
+        let client = ProtocolClient::insecure_localhost().unwrap();
+        let addr = self.server.local_addr().to_string();
+        match cred {
+            Some(c) if c.starts_with("cht_") || c.starts_with("app:") => client
+                .connect_with_credential(&addr, c.as_bytes())
+                .await
+                .unwrap(),
+            Some(u) => client
+                .connect_with_credential(&addr, jwt(u).as_bytes())
+                .await
+                .unwrap(),
+            None => client.connect(&addr).await.unwrap(),
+        }
+        client
+    }
+
+    async fn person(&self, sub: &str, handle: &str) -> String {
+        let id = self.st.ensure_user(sub).await.unwrap().usr_id;
+        self.st.claim_handle(&id, handle).await.unwrap();
+        id
+    }
+
+    async fn http(
+        &self,
+        method: &str,
+        uri: &str,
+        bearer_sub: Option<&str>,
+        app_token: Option<&str>,
+        body: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut req = Request::builder().method(method).uri(uri);
+        if let Some(sub) = bearer_sub {
+            req = req.header("authorization", format!("Bearer {}", jwt(sub)));
+        }
+        if let Some(tok) = app_token {
+            req = req.header("x-app-token", tok);
+        }
+        let req = match body {
+            Some(b) => req
+                .header("content-type", "application/json")
+                .body(Body::from(b.to_string())),
+            None => req.body(Body::empty()),
+        }
+        .unwrap();
+        let resp = self.router.clone().oneshot(req).await.unwrap();
+        let status = resp.status();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let val = if bytes.is_empty() {
+            Value::Null
+        } else {
+            serde_json::from_slice(&bytes)
+                .unwrap_or_else(|_| json!({ "raw": String::from_utf8_lossy(&bytes) }))
+        };
+        (status, val)
+    }
+}
+
+async fn call(ch: &UnisonChannel, method: &str, payload: Value) -> Value {
+    timeout(WAIT, ch.request(method, &payload))
+        .await
+        .unwrap()
+        .unwrap()
+}
+
+/// club-field `src/auth.rs` と同じ契約で EdDSA `join_token` を JWKS だけでオフライン検証する。
+fn verify_club_field_join_token(jwks: &Value, token: &str, expected_field: &str) -> Value {
+    let parts: Vec<&str> = token.split('.').collect();
+    assert_eq!(parts.len(), 3, "JWT must have 3 segments");
+    let header: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[0]).unwrap()).unwrap();
+    assert_eq!(header["alg"], "EdDSA");
+    assert!(header.get("crit").is_none());
+    let kid = header["kid"].as_str().expect("JWT header must carry kid");
+
+    let keys = jwks["keys"].as_array().expect("JWKS keys array");
+    let jwk = keys
+        .iter()
+        .find(|k| k["kid"].as_str() == Some(kid))
+        .expect("matching kid in JWKS");
+    assert_eq!(jwk["kty"], "OKP");
+    assert_eq!(jwk["crv"], "Ed25519");
+    assert_eq!(jwk["alg"], "EdDSA");
+    assert_eq!(jwk["use"], "sig");
+    let pub_bytes = URL_SAFE_NO_PAD.decode(jwk["x"].as_str().unwrap()).unwrap();
+    assert_eq!(pub_bytes.len(), 32);
+
+    let signed = format!("{}.{}", parts[0], parts[1]);
+    let sig = URL_SAFE_NO_PAD.decode(parts[2]).unwrap();
+    UnparsedPublicKey::new(&ED25519, &pub_bytes)
+        .verify(signed.as_bytes(), &sig)
+        .expect("Ed25519 signature must verify");
+
+    let claims: Value = serde_json::from_slice(&URL_SAFE_NO_PAD.decode(parts[1]).unwrap()).unwrap();
+    assert_eq!(claims["aud"], "club-field");
+    assert_eq!(claims["field"], expected_field);
+    let sub = claims["sub"].as_str().expect("sub string");
+    assert!(
+        !sub.is_empty()
+            && !sub
+                .chars()
+                .any(|c| c == '.' || c.is_whitespace() || c.is_control()),
+        "sub must satisfy club-field slot boundary rule: {sub}"
+    );
+    assert!(claims["exp"].as_i64().unwrap() > claims["nbf"].as_i64().unwrap_or(0));
+    claims
+}
+
+#[tokio::test]
+async fn plan_b_rejects_unregistered_open_session_and_normalizes_fullwidth_tilde() {
+    let h = live("fields-plan-b").await;
+    let _alice = h.person("sub|alice", "alice").await;
+
+    let c = h.client(Some("sub|alice")).await;
+    let ch = c.open_channel("fields").await.unwrap();
+
+    // 案 B: 未登録の @alice~studio に対する OpenSession は自動作成せず not found
+    let denied = call(
+        &ch,
+        "OpenSession",
+        json!({
+            "field": "@alice~studio",
+            "endpoints": [{ "addr": "[::1]:7879" }]
+        }),
+    )
+    .await;
+    assert_eq!(denied["error"], "not found");
+
+    // 明示作成後は全角チルダ（〜 / ～）でも参照・OpenSession が通る
+    let created = call(
+        &ch,
+        "CreateField",
+        json!({
+            "slug": "studio",
+            "title": "Alice Studio"
+        }),
+    )
+    .await;
+    assert!(created.get("error").is_none(), "{created}");
+    assert_eq!(created["canonicalAddress"], "@alice~studio");
+    assert_eq!(created["visibility"], "private");
+    assert_eq!(created["liveness"], "offline");
+
+    let got = call(&ch, "GetField", json!({ "field": "@alice〜studio" })).await;
+    assert_eq!(got["fieldId"], created["fieldId"]);
+    let got_fw = call(&ch, "GetField", json!({ "field": "@alice～studio" })).await;
+    assert_eq!(got_fw["fieldId"], created["fieldId"]);
+}
+
+#[tokio::test]
+async fn live_lifecycle_grace_close_presence_sync_and_join_roles() {
+    let h = live("fields-lifecycle-join").await;
+    let alice = h.person("sub|alice", "alice").await;
+    let perf = h.person("sub|perf", "perf").await;
+    let listener = h.person("sub|listener", "listener").await;
+    let _outsider = h.person("sub|outsider", "outsider").await;
+
+    // Alice に CreoPersona を設定して join_token の persona 要約も確かめる
+    let alice_client = h.client(Some("sub|alice")).await;
+    let acct = alice_client.open_channel("account").await.unwrap();
+    let persona_res = call(
+        &acct,
+        "SetPersona",
+        json!({
+            "persona": {
+                "schemaVersion": 1,
+                "typeId": "creo-cloud",
+                "name": "Alice Cloud",
+                "style": {
+                    "cloud": { "body": "#ffffff", "face": "#f5f5f5", "back": "#dddddd" },
+                    "eye": { "iris": "#223344", "pupil": "#111111", "size": 1.0, "pupilSize": 0.5, "highlightOpacity": 0.5 },
+                    "mouth": { "style": "smile", "color": "#332211", "size": 1.0 },
+                    "cheek": { "color": "#ff99aa", "opacity": 0.4 },
+                    "accent": "#ff8800",
+                    "scale": 1.0
+                },
+                "temperament": { "kimochi": 0.6, "tension": 0.5, "natsuki": 0.7 },
+                "seed": 42
+            }
+        }),
+    )
+    .await;
+    assert!(persona_res.get("error").is_none(), "{persona_res}");
+
+    // 同じ名義の #room を作成し、listener を招待・承認させる
+    let rooms_ch = alice_client.open_channel("rooms").await.unwrap();
+    let room = call(
+        &rooms_ch,
+        "CreateRoom",
+        json!({ "name": "Studio Chat", "slug": "chat" }),
+    )
+    .await;
+    let room_id = room["roomId"].as_str().unwrap().to_string();
+    call(
+        &rooms_ch,
+        "InviteRoomMember",
+        json!({ "room_id": room_id, "user": "@listener" }),
+    )
+    .await;
+    let listener_client = h.client(Some("sub|listener")).await;
+    let listener_rooms = listener_client.open_channel("rooms").await.unwrap();
+    call(
+        &listener_rooms,
+        "AcceptRoomInvite",
+        json!({ "room_id": room_id }),
+    )
+    .await;
+
+    // @alice~jam を shared（関連 room + 指名演者 @perf）で作成
+    let alice_fields = alice_client.open_channel("fields").await.unwrap();
+    let field = call(
+        &alice_fields,
+        "CreateField",
+        json!({
+            "slug": "jam",
+            "title": "Late Night Jam",
+            "description": "24/48 spatial session",
+            "visibility": "shared",
+            "room_id": room_id,
+            "performer_users": ["@perf"]
+        }),
+    )
+    .await;
+    assert!(field.get("error").is_none(), "{field}");
+    assert_eq!(field["canonicalAddress"], "@alice~jam");
+
+    // 休止中の Join は拒否される
+    let offline_join = call(&alice_fields, "Join", json!({ "field": "@alice~jam" })).await;
+    assert!(
+        offline_join["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not live"),
+        "{offline_join}"
+    );
+
+    // 指名演者 @perf は演奏はできるが OpenSession（会場ホスト乗っ取り）は forbidden
+    let perf_client = h.client(Some("sub|perf")).await;
+    let perf_fields = perf_client.open_channel("fields").await.unwrap();
+    let hijack = call(
+        &perf_fields,
+        "OpenSession",
+        json!({
+            "field": "@alice~jam",
+            "endpoints": [{ "addr": "198.51.100.9:7879" }]
+        }),
+    )
+    .await;
+    assert_eq!(hijack["error"], "forbidden");
+
+    // オーナー Alice が別接続（ホスト用チャネル）で OpenSession → LIVE 点灯
+    let host_client = h.client(Some("sub|alice")).await;
+    let host_ch = host_client.open_channel("fields").await.unwrap();
+    let opened = call(
+        &host_ch,
+        "OpenSession",
+        json!({
+            "field": "@alice~jam",
+            "endpoints": [
+                { "addr": "100.64.0.10:7879", "cert_sha256": "aa".repeat(32) },
+                { "addr": "[::1]:7879" }
+            ],
+            "occupancy": 2,
+            "performer": "@alice + @perf"
+        }),
+    )
+    .await;
+    assert!(opened.get("error").is_none(), "{opened}");
+    assert_eq!(opened["liveness"], "connected");
+
+    // GetField および Presence カードには LIVE が出るが、生 endpoints は露出しない
+    let listener_fields = listener_client.open_channel("fields").await.unwrap();
+    let view = call(
+        &listener_fields,
+        "GetField",
+        json!({ "field": "@alice~jam" }),
+    )
+    .await;
+    assert_eq!(view["liveness"], "connected");
+    assert_eq!(view["occupancy"], 2);
+    assert!(
+        view.get("endpoints").is_none(),
+        "GetField must not leak raw endpoints"
+    );
+
+    let pres_ch = listener_client.open_channel("presence").await.unwrap();
+    let pres_list = call(&pres_ch, "List", json!({ "kind": "club-field" })).await;
+    let cards = pres_list["presence"].as_array().unwrap();
+    assert_eq!(cards.len(), 1);
+    assert_eq!(cards[0]["id"], "@alice~jam");
+    assert!(
+        cards[0]["summary"].get("endpoint").is_none() || cards[0]["summary"]["endpoint"].is_null()
+    );
+
+    // HTTP JWKS と Unison GetJwks が一致し、Join トークンが Ed25519 オフライン検証を通る
+    let (jwks_status, http_jwks) = h
+        .http("GET", "/.well-known/hub-jwks.json", None, None, None)
+        .await;
+    assert_eq!(jwks_status, StatusCode::OK);
+    let unison_jwks = call(&alice_fields, "GetJwks", json!({})).await;
+    assert_eq!(http_jwks, unison_jwks);
+
+    // 1) Alice (owner) -> performer + persona 要約付き
+    let t_alice = call(&alice_fields, "Join", json!({ "field": "@alice~jam" })).await;
+    assert_eq!(t_alice["role"], "performer");
+    assert_eq!(t_alice["endpoints"].as_array().unwrap().len(), 2);
+    let c_alice = verify_club_field_join_token(
+        &http_jwks,
+        t_alice["joinToken"].as_str().unwrap(),
+        "@alice~jam",
+    );
+    assert_eq!(c_alice["sub"], alice);
+    assert_eq!(c_alice["role"], "performer");
+    assert_eq!(c_alice["handle"], "alice");
+    assert_eq!(c_alice["persona"]["display_name"], "Alice Cloud");
+    assert_eq!(c_alice["persona"]["color"], "#ff8800");
+
+    // 2) @perf (指名演者、同時複数 Performer 発行 OK) -> performer
+    let t_perf = call(&perf_fields, "Join", json!({ "field": "@alice~jam" })).await;
+    assert_eq!(t_perf["role"], "performer");
+    let c_perf = verify_club_field_join_token(
+        &http_jwks,
+        t_perf["joinToken"].as_str().unwrap(),
+        "@alice~jam",
+    );
+    assert_eq!(c_perf["sub"], perf);
+    assert_eq!(c_perf["role"], "performer");
+
+    // 3) @listener (関連 #room メンバー) -> audience
+    let t_listener = call(&listener_fields, "Join", json!({ "field": "@alice~jam" })).await;
+    assert_eq!(t_listener["role"], "audience");
+    let c_listener = verify_club_field_join_token(
+        &http_jwks,
+        t_listener["joinToken"].as_str().unwrap(),
+        "@alice~jam",
+    );
+    assert_eq!(c_listener["sub"], listener);
+    assert_eq!(c_listener["role"], "audience");
+
+    // 4) @outsider & Guest -> not found (shared のため遮断)
+    let outsider_client = h.client(Some("sub|outsider")).await;
+    let outsider_fields = outsider_client.open_channel("fields").await.unwrap();
+    let denied_out = call(&outsider_fields, "Join", json!({ "field": "@alice~jam" })).await;
+    assert_eq!(denied_out["error"], "not found");
+
+    // ホスト接続が不意に切れると grace に入り、grace 中は引き続き Join 可能
+    drop(host_ch);
+    host_client.disconnect().await.unwrap();
+    let in_grace = timeout(WAIT, async {
+        loop {
+            let v = call(&alice_fields, "GetField", json!({ "field": "@alice~jam" })).await;
+            if v["liveness"] == "grace" {
+                break v;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("session enters grace after disconnect");
+    assert_eq!(in_grace["liveness"], "grace");
+    let grace_join = call(&listener_fields, "Join", json!({ "field": "@alice~jam" })).await;
+    assert_eq!(grace_join["role"], "audience");
+
+    // grace 中でも visibility を private に降格した瞬間、外部の @perf も @listener も即遮断される
+    let updated = call(
+        &alice_fields,
+        "UpdateField",
+        json!({ "field": "@alice~jam", "visibility": "private" }),
+    )
+    .await;
+    assert_eq!(updated["visibility"], "private");
+    assert_eq!(
+        call(&perf_fields, "Join", json!({ "field": "@alice~jam" })).await["error"],
+        "not found"
+    );
+    assert_eq!(
+        call(&listener_fields, "Join", json!({ "field": "@alice~jam" })).await["error"],
+        "not found"
+    );
+
+    // 明示的な CloseSession は grace を即座に消して offline にする
+    let closed = call(
+        &alice_fields,
+        "CloseSession",
+        json!({ "field": "@alice~jam" }),
+    )
+    .await;
+    assert_eq!(closed["closed"], true);
+    let after_close = call(&alice_fields, "GetField", json!({ "field": "@alice~jam" })).await;
+    assert_eq!(after_close["liveness"], "offline");
+    let closed_join = call(&alice_fields, "Join", json!({ "field": "@alice~jam" })).await;
+    assert!(closed_join["error"].as_str().unwrap().contains("not live"));
+}
+
+#[tokio::test]
+async fn org_field_roles_public_guest_join_and_host_token_scopes() {
+    let h = live("fields-org-guest-host-token").await;
+    let owner = h.person("sub|owner", "mako").await;
+    let member = h.person("sub|member", "bob").await;
+    h.st.add_member(ANYCREATIVE, &owner, "owner").await.unwrap();
+    h.st.add_member(ANYCREATIVE, &member, "member")
+        .await
+        .unwrap();
+
+    let owner_c = h.client(Some("sub|owner")).await;
+    let owner_f = owner_c.open_channel("fields").await.unwrap();
+    let member_c = h.client(Some("sub|member")).await;
+    let member_f = member_c.open_channel("fields").await.unwrap();
+
+    // Org の一般 member は @anycreative~arena 台帳を作成できない
+    let member_create = call(
+        &member_f,
+        "CreateField",
+        json!({ "handle": "anycreative", "slug": "arena", "title": "Arena", "visibility": "public" }),
+    )
+    .await;
+    assert_eq!(member_create["error"], "forbidden");
+
+    // Org owner は作成できる
+    let arena = call(
+        &owner_f,
+        "CreateField",
+        json!({ "handle": "anycreative", "slug": "arena", "title": "Arena", "visibility": "public" }),
+    )
+    .await;
+    assert_eq!(arena["canonicalAddress"], "@anycreative~arena");
+
+    // ヘッドレス Product Token: 別スコープは forbidden、一致スコープは OpenSession 成功
+    let wrong_tok = h
+        .tokens
+        .issue(
+            "club-field",
+            &["host_field:@anycreative~other".into()],
+            Some(1),
+            None,
+        )
+        .await
+        .unwrap();
+    let (st_wrong, _) = h
+        .http(
+            "PUT",
+            "/v1/fields/@anycreative~arena/session",
+            None,
+            Some(&wrong_tok.token),
+            Some(json!({ "endpoints": [{ "addr": "203.0.113.10:7879" }] })),
+        )
+        .await;
+    assert_eq!(st_wrong, StatusCode::FORBIDDEN);
+
+    let right_tok = h
+        .tokens
+        .issue(
+            "club-field",
+            &["host_field:@anycreative~arena".into()],
+            Some(1),
+            None,
+        )
+        .await
+        .unwrap();
+    let headless_c = h.client(Some(&right_tok.token)).await;
+    let headless_f = headless_c.open_channel("fields").await.unwrap();
+    let live_res = call(
+        &headless_f,
+        "OpenSession",
+        json!({
+            "field": "@anycreative~arena",
+            "endpoints": [{ "addr": "203.0.113.10:7879" }],
+            "occupancy": 10
+        }),
+    )
+    .await;
+    assert_eq!(live_res["liveness"], "connected");
+
+    let (_, jwks) = h
+        .http("GET", "/.well-known/hub-jwks.json", None, None, None)
+        .await;
+
+    // Org の一般 member は Join すると performer ロールになる
+    let member_ticket = call(&member_f, "Join", json!({ "field": "@anycreative~arena" })).await;
+    assert_eq!(member_ticket["role"], "performer");
+    verify_club_field_join_token(
+        &jwks,
+        member_ticket["joinToken"].as_str().unwrap(),
+        "@anycreative~arena",
+    );
+
+    // 未ログイン Guest は public 会場に Join でき、必ず audience ロール・handle=null になる
+    let guest_c = h.client(None).await;
+    let guest_f = guest_c.open_channel("fields").await.unwrap();
+    let guest_ticket = call(&guest_f, "Join", json!({ "field": "@anycreative~arena" })).await;
+    assert_eq!(guest_ticket["role"], "audience");
+    let guest_claims = verify_club_field_join_token(
+        &jwks,
+        guest_ticket["joinToken"].as_str().unwrap(),
+        "@anycreative~arena",
+    );
+    assert!(guest_claims["sub"].as_str().unwrap().starts_with("guest:"));
+    assert!(guest_claims["handle"].is_null() || guest_claims.get("handle").is_none());
+    assert_eq!(guest_claims["role"], "audience");
+
+    // DB の hub_signing_key が永続化されているため別 Storage インスタンスでも同じ kid の JWKS になる
+    let st2 = Storage::new(h.db.clone());
+    let jwks2 = st2.field_jwks_json().await.unwrap();
+    let parsed2: Value = serde_json::from_str(&jwks2).unwrap();
+    assert_eq!(parsed2, jwks);
+
+    // @handle 改名後も取り置き中の旧 @mako~personal で解決・Join でき、正規アドレスが @mako-new~personal になる
+    let personal = call(
+        &owner_f,
+        "CreateField",
+        json!({ "slug": "personal", "title": "Personal Stage", "visibility": "public" }),
+    )
+    .await;
+    assert_eq!(personal["canonicalAddress"], "@mako~personal");
+    let opened_p = call(
+        &owner_f,
+        "OpenSession",
+        json!({ "field": "@mako~personal", "endpoints": ["[::1]:7879"] }),
+    )
+    .await;
+    assert_eq!(opened_p["liveness"], "connected");
+
+    let acct = owner_c.open_channel("account").await.unwrap();
+    let renamed = call(&acct, "ChangeHandle", json!({ "handle": "mako-new" })).await;
+    assert_eq!(renamed["handle"], "mako-new");
+
+    let via_old = call(&guest_f, "GetField", json!({ "field": "@mako~personal" })).await;
+    assert_eq!(via_old["canonicalAddress"], "@mako-new~personal");
+
+    let ticket_via_old = call(&guest_f, "Join", json!({ "field": "@mako~personal" })).await;
+    assert_eq!(ticket_via_old["field"], "@mako-new~personal");
+    verify_club_field_join_token(
+        &jwks,
+        ticket_via_old["joinToken"].as_str().unwrap(),
+        "@mako-new~personal",
+    );
+}

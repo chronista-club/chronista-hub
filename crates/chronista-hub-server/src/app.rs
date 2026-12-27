@@ -170,7 +170,8 @@ pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Rou
         .route("/{at}/{slug}", get(crate::profile::publication))
         .route("/{at}/{slug}/", get(crate::profile::publication_slash))
         .merge(presence_routes)
-        .merge(crate::rooms::router(state.clone(), presence))
+        .merge(crate::rooms::router(state.clone(), presence.clone()))
+        .merge(crate::fields::router(state.clone(), presence))
         .merge(crate::front_door::router(state.clone()))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),

@@ -995,6 +995,30 @@ account {
     }
 }
 
+fields {
+    // spec 07 / design 09。migration 020_fields.surql
+    address "@{handle}~{slug}" normalize-tilde="〜,～ -> ~" slug-pattern=#"^[a-z0-9][a-z0-9-]{0,62}$"#
+    storage "field" key="field_id" unique="slug_key (<owner_user>~<slug>)" ledger-policy="explicit-create-only (Plan B)"
+    storage "hub_signing_key" key="slot" algorithm="Ed25519 (RFC 8037 OKP / EdDSA)"
+    live-session storage="memory" grace-seconds=60 lease-seconds=60 presence-sync="club-field (endpoint omitted)"
+    jwks http="GET /.well-known/hub-jwks.json" auth="public"
+    http "GET|POST /v1/fields"
+    http "GET|PATCH|DELETE /v1/fields/{field}"
+    http "PUT|DELETE /v1/fields/{field}/session" auth="user-jwt|product-token(host_field)"
+    http "POST /v1/fields/{field}/join" auth="guest-read (public) | user-jwt"
+    unison-channel "fields" protocol-version="0.17.0" {
+        request "CreateField" auth="user-jwt" description="handle?/slug/title/description?/visibility?/audience?/room_id?/performer_users?。個人は本人、団体は owner/admin"
+        request "UpdateField" auth="user-jwt" description="field と差分。LIVE 中は可視性も即時再評価"
+        request "DeleteField" auth="user-jwt" description="field。台帳と LIVE セッションを同時削除"
+        request "GetField" auth="guest-read" description="field（@handle~slug | fld_id | handle+slug）。LIVE 状態付き（endpoints は含めない）"
+        request "ListFields" auth="guest-read" description="handle?。指定名義の可視 Field または自分のアクセス可能 Field 一覧"
+        request "OpenSession" auth="user-jwt|product-token" description="field/endpoints/occupancy?/performer?。未登録は not found（自動作成しない）。個人本人・団体 active member・host_field トークンのみ"
+        request "CloseSession" auth="user-jwt|product-token" description="field。猶予を残さず即消灯"
+        request "Join" auth="guest-read" description="field。LIVE 中かつアクセス認可通過時に endpoints と短命 EdDSA join_token（role: performer | audience）を発行"
+        request "GetJwks" auth="public" description="join_token 検証用の RFC 8037 Ed25519 JWK Set"
+    }
+}
+
 // G7: actor を vp-actor として正式 declaration
 resource-type "vp-actor" {
     product   "vp"

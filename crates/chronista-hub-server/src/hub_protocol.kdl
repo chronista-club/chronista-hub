@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.16.0" {
+protocol "chronista-hub" version="0.17.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -485,6 +485,131 @@ protocol "chronista-hub" version="0.16.0" {
             returns "Status" {
                 field "status" type="string" required=#true
                 field "detail" type="string"
+            }
+        }
+    }
+
+    channel "fields" from="client" lifetime="persistent" {
+        request "CreateField" description="Create an explicit @handle~slug field ledger (Plan B: explicit creation only). Personal fields require the owner; org fields require org owner/admin. Default visibility is private." {
+            field "handle" type="string"
+            field "slug" type="string" required=#true
+            field "title" type="string" required=#true
+            field "description" type="string"
+            field "visibility" type="string"
+            field "audience" type="json"
+            field "room_id" type="string"
+            field "performer_users" type="json"
+            returns "Field" {
+                field "fieldId" type="string" required=#true
+                field "ownerUser" type="string" required=#true
+                field "ownerHandle" type="string" required=#true
+                field "slug" type="string" required=#true
+                field "canonicalAddress" type="string" required=#true
+                field "title" type="string" required=#true
+                field "description" type="json"
+                field "visibility" type="string" required=#true
+                field "roomId" type="json"
+                field "liveness" type="string" required=#true
+                field "graceUntil" type="json"
+                field "occupancy" type="json"
+                field "performer" type="json"
+                field "createdBy" type="string" required=#true
+                field "createdAt" type="string" required=#true
+                field "updatedAt" type="string" required=#true
+                field "audience" type="json"
+                field "performerUsers" type="json"
+            }
+        }
+        request "UpdateField" description="Partial ledger update (personal owner or org owner/admin). Re-evaluates live visibility immediately without extending grace." {
+            field "field" type="string"
+            field "field_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            field "new_slug" type="string"
+            field "title" type="string"
+            field "description" type="json"
+            field "visibility" type="string"
+            field "audience" type="json"
+            field "room_id" type="json"
+            field "performer_users" type="json"
+            returns "Field" {
+                field "fieldId" type="string" required=#true
+                field "canonicalAddress" type="string" required=#true
+                field "visibility" type="string" required=#true
+                field "liveness" type="string" required=#true
+            }
+        }
+        request "DeleteField" description="Delete the field ledger and extinguish any live session immediately." {
+            field "field" type="string"
+            field "field_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            returns "FieldDeleted" {
+                field "fieldId" type="string" required=#true
+                field "deleted" type="json" required=#true
+            }
+        }
+        request "GetField" description="Guest-safe for public fields; non-accessible private/shared fields return 'not found'. Never exposes raw endpoints." {
+            field "field" type="string"
+            field "field_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            returns "Field" {
+                field "fieldId" type="string" required=#true
+                field "canonicalAddress" type="string" required=#true
+                field "visibility" type="string" required=#true
+                field "liveness" type="string" required=#true
+            }
+        }
+        request "ListFields" description="Guest-safe. Lists visible fields (filtered by handle when provided)." {
+            field "handle" type="string"
+            returns "FieldList" {
+                field "fields" type="json" required=#true
+            }
+        }
+        request "OpenSession" description="Light up a registered @handle~slug field with LIVE endpoints (60s grace on channel disconnect). Never auto-creates unregistered fields (Plan B). Authorized for personal owner, active org member, or host_field product token." {
+            field "field" type="string"
+            field "field_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            field "endpoints" type="json" required=#true
+            field "occupancy" type="json"
+            field "performer" type="string"
+            returns "Field" {
+                field "fieldId" type="string" required=#true
+                field "canonicalAddress" type="string" required=#true
+                field "liveness" type="string" required=#true
+            }
+        }
+        request "CloseSession" description="Extinguish a LIVE session immediately without grace." {
+            field "field" type="string"
+            field "field_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            returns "SessionClosed" {
+                field "fieldId" type="string" required=#true
+                field "canonicalAddress" type="string" required=#true
+                field "closed" type="json" required=#true
+            }
+        }
+        request "Join" description="Guest-safe for public fields. Admits authorized viewers while LIVE (connected or grace) and returns endpoints + short-lived EdDSA join_token (aud: club-field, role: performer | audience)." {
+            field "field" type="string"
+            field "field_id" type="string"
+            field "handle" type="string"
+            field "slug" type="string"
+            returns "JoinTicket" {
+                field "fieldId" type="string" required=#true
+                field "field" type="string" required=#true
+                field "title" type="string" required=#true
+                field "role" type="string" required=#true
+                field "endpoints" type="json" required=#true
+                field "joinToken" type="string" required=#true
+                field "expiresAt" type="json" required=#true
+            }
+        }
+        request "GetJwks" description="Public RFC 8037 OKP Ed25519 JWK Set for offline join_token verification by club-field." {
+            returns "Jwks" {
+                field "keys" type="json" required=#true
             }
         }
     }

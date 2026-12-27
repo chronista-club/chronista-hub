@@ -268,3 +268,28 @@ viewer 4 人（未ログインの `guest` を含む）で、公開 Room の購�
 保証範囲: Room 1 つ・有限の viewer をランダムシミュレーションで探索する。Org 経由の membership、Machine、
 複数 Room 間の干渉、DB のトランザクション分離は捨象し、Rust の統合テスト（`crates/chronista-hub-sdk/tests/public_hub_sdk.rs`、
 `crates/chronista-hub-server/tests/front_door.rs`）で確かめる。純粋な認可の和は Lean の `PublicHubCore` が扱う。
+
+## Field 台帳・LIVE・Join 状態機械（fields.qnt）
+
+`fields.qnt`（Related: `mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`）を同じ runner に登録する。
+Field 1 件について、台帳明示作成（案 B）・公開範囲変更・関連 Room メンバー除名・台帳削除・LIVE セッション点灯（`OpenSession`）・不意の切断（60s grace）・明示消灯（`CloseSession`）・`JoinField`（ロール付き `join_token` 発行）を扱う。
+6 モード × 6 シナリオ = 36 件、6 モード × 6 不変条件 = 36 件の期待表を要求する。
+
+| モード | 外した規則 | `inv_live_implies_registered_ledger` | `inv_only_authorized_host_opens_session` | `inv_explicit_close_stops_join` | `inv_no_unauthorized_join_issue` | `inv_performer_token_only_for_performers` | `allInvariants` |
+|---|---|---|---|---|---|---|---|
+| `fieldsCurrent` | なし | ok | ok | ok | ok | ok | ok |
+| `autoCreateOnOpen` | `REQUIRE_LEDGER_ON_OPEN` | **ng** | ok | ok | **ng** | ok | **ng** |
+| `outsiderCanHost` | `ENFORCE_HOST_OWNER` | ok | **ng** | ok | ok | ok | **ng** |
+| `closeEntersGrace` | `IMMEDIATE_CLOSE_CLEAR` | ok | ok | **ng** | ok | ok | **ng** |
+| `staleAuthzOnJoin` | `LIVE_AUTHZ_ON_JOIN` | ok | ok | ok | **ng** | ok | **ng** |
+| `laxPerformerRole` | `STRICT_PERFORMER_ROLE` | ok | ok | ok | ok | **ng** | **ng** |
+
+実装との対応:
+
+| モデル | `crates/chronista-hub-server/src/` の実装 |
+|---|---|
+| `CreateField` / `UpdateVisibility` / `DeleteField` | `fields::ops::create_field` / `update_field` / `delete_field`（`storage/fields.rs`、削除時は `FieldLiveHub::remove` で LIVE も即消灯） |
+| `OpenSession` / `AbruptDisconnect` / `CloseSession` | `fields::ops::open_session`（未登録は `NotFound`、`can_host_field` 検査）、Unison チャネル切断時の `FieldLiveHub::end_session`（60s grace）、`fields::ops::close_session`（即消灯） |
+| `JoinField` | `fields::ops::join_field`（現在の台帳設定・現在の Org/Room メンバーシップ・現在の LIVE 状態を毎回評価し、EdDSA `join_token` を署名発行） |
+
+保証範囲: Field 1 件・viewer 4 種・grace 2 tick の有限構成を乱数シミュレーションで探索する。複数 Field の同時更新、Ed25519 暗号署名、JWKS ローテーションは Rust 単体/統合テスト（`crates/chronista-hub-server/tests/fields.rs`）で確かめる。

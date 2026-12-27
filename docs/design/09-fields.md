@@ -1,0 +1,81 @@
+# 09. Field 台帳・LIVE セッション・EdDSA `join_token`
+
+> **Status**: Draft
+> **Related**: [spec 07](../spec/07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`
+> **対象**: `crates/chronista-hub-server/src/fields.rs`, `crates/chronista-hub-server/src/storage/fields.rs`, `crates/chronista-hub-server/src/unison_server.rs`, `crates/chronista-hub-server/src/app.rs`, `crates/chronista-hub-sdk/src/fields.rs`, `migrations/020_fields.surql`
+
+## Abstract
+
+[spec 07](../spec/07-fields.md) を実装し、Chronista Hub に `@handle~slug` の永続台帳（SurrealDB `field` テーブル）、揮発 LIVE セッション管理（`FieldLiveHub` ＋ `PresenceHub` 投影）、および `club-field` がオフライン検証できる Ed25519 `join_token` 発行・JWKS 配布（`FieldSigner`）を追加する。
+
+## Architecture
+
+```mermaid
+flowchart LR
+  subgraph HOST["Machine / Host (club-field / LNX / Agent)"]
+    cf["club-field server"]
+  end
+  subgraph HUB["Chronista Hub"]
+    db[("SurrealDB\nfield / hub_signing_key")]
+    live["FieldLiveHub\n(endpoints + 60s grace)"]
+    pres["PresenceHub\n(kind: club-field, no IP)"]
+    sig["FieldSigner\n(aws-lc-rs Ed25519)"]
+  end
+  subgraph CLIENT["Viewer / Performer (FloorBurst / Ladyland / DarkNight)"]
+    fb["Client"]
+  end
+
+  cf -- "1. GET /.well-known/hub-jwks.json" --> sig
+  cf -- "2. fields.OpenSession (@handle~slug, endpoints)" --> live
+  live -- "lookup ledger (Plan B: must exist)" --> db
+  live -- "sync card (endpoint=None)" --> pres
+  fb -- "3. fields.Join (@handle~slug)" --> HUB
+  HUB -- "endpoints + EdDSA join_token (role)" --> fb
+  fb -- "4. QUIC presence.Join (join_token)" --> cf
+```
+
+- **Data / Calculations / Actions の分離**:
+  - `fields.rs` 冒頭に純粋計算核（`parse_field_address`、`can_manage_field`、`can_host_field`、`can_access_field`、`derive_join_role`、`admit_join`）を置き、`formal/lean/FieldAuthzCore.lean` の分岐順と 1 対 1 に対応させる。
+  - `storage/fields.rs` が SurrealDB トランザクション（台帳 CRUD と署名鍵 seed の初回アトミック初期化）を担う。
+  - `fields::ops` が HTTP（`/v1/fields/*`・`/.well-known/hub-jwks.json`）と Unison `fields` チャネルの両方から呼ばれる共通 Action 層となり、`FieldLiveHub` と `PresenceHub` を同期させる。
+
+## Data Model
+
+### `migrations/020_fields.surql`
+
+1. **`field` テーブル（`SCHEMAFULL`）**:
+   - record id: `type::record('field', $field_id)`（`fld_<random>`）
+   - `slug_key`: `"{owner_user}~{slug}"` に `UNIQUE` インデックスを張り、名義内一意性と `@handle` 改名耐性を両立する（`room.slug_key` と同じ設計）。
+   - `audience`: `option<object>`（`users` / `machines` / `groups` がそれぞれ `option<array<string>>`。SurrealDB 3.3.4 / 4.0.0 両対応の `014` + `019` パターン）。
+   - `room_id`: `option<string>`。設定時は同一トランザクション内で対象 Room が実在・`kind != 'direct'`・同一名義（`org_user ?? created_by == owner_user`）であることを検証する。
+   - `performer_users`: `array<string> DEFAULT []`（上限 32 件）。
+
+2. **`hub_signing_key` テーブル（`SCHEMAFULL`）**:
+   - record id: `type::record('hub_signing_key', $slot)`（既定スロット `'join_token_ed25519'`）。
+   - `kid`: `string`、`seed_b64`: `string`（32-byte Ed25519 seed の URL-safe base64 no-pad）、`created_at`: `datetime`。
+   - 環境変数 `HUB_JOIN_TOKEN_KEY`（32-byte seed の base64url）が指定されていれば DB を使わずその鍵を使い、未設定時は `hub_signing_key` から読み出す（無ければ初回自動生成して保存）。これによりローカル開発や `scripts/e2e.sh` のプロセス再起動前後でも `kid` と公開鍵が維持される。
+
+## Implementation
+
+- **Unison `fields` チャネル（protocol `0.17.0`）と HTTP 対応**:
+  - `CreateField` / `POST /v1/fields`: `{ handle?, slug, title, description?, visibility?, audience?, room_id?, performer_users? }`（`handle` 省略時は個人の handle）。
+  - `UpdateField` / `PATCH /v1/fields/{field}`: 台帳の部分更新。LIVE 点灯中なら `FieldLiveHub` と `PresenceHub` の可視性・タイトルも即座に更新し、`PresenceHub::bump_memberships()` で購読を再評価させる。
+  - `DeleteField` / `DELETE /v1/fields/{field}`: 台帳削除と同時に `FieldLiveHub` / `PresenceHub` から即削除。
+  - `GetField` / `GET /v1/fields/{field}`: Guest-safe（`public` は未ログイン可、非公開で権限外は `not found`）。台帳情報に現在の `liveness`（`"offline"` | `"connected"` | `"grace"`）・`occupancy`・`performer` を添えて返す（生 `endpoints` は含めない）。
+  - `ListFields` / `GET /v1/fields`: `handle` 指定時はその名義の可視 Field 一覧、省略時は呼び出し元がアクセス可能な Field（自分の名義 + 所属 Org 名義 + 指名演者 Field）一覧を LIVE 状態付きで返す。
+  - `OpenSession` / `PUT /v1/fields/{field}/session`: ホスト認可（User JWT または `host_field` scope の Product Token）を通し、`FieldLiveHub` に `endpoints`（`addr` + optional `cert_sha256` / `sni`）を登録する。Unison はチャネル切断で 60 秒 `grace`、HTTP は 60 秒 lease 満了で 60 秒（または lease 期限をセッション終了とした）`grace` に入る。
+  - `CloseSession` / `DELETE /v1/fields/{field}/session`: ホスト認可を通し、`grace` を残さず即座に消灯する。
+  - `Join` / `POST /v1/fields/{field}/join`: Guest-safe（`public` 会場のみ未ログイン可）。現在の台帳・メンバーシップ・LIVE 状態を評価し、`{ field, endpoints, joinToken, role, expiresAt }` を返す。個人の `CreoPersona` が保存されていれば `persona: { display_name: name, color: style.accent }` をクレームに添える。
+  - `GetJwks` / `GET /.well-known/hub-jwks.json`: `{ "keys": [{ "kty": "OKP", "crv": "Ed25519", "x": "...", "kid": "...", "use": "sig", "alg": "EdDSA" }] }`。
+
+## やってはいけない
+
+- `OpenSession` で未登録の `@handle~slug` を暗黙に自動作成する（案 B 違反・名義/公開範囲の事故原因）。
+- `PresenceHub`（`kind: "club-field"`）や `GetField` / `ListFields` のレスポンスに生 `endpoints`（ローカル LAN / Tailscale IP 等）を載せる。`endpoints` は必ず `fields.Join` 認可通過後に `join_token` とセットでのみ返す。
+- `join_token` の `sub` クレームに Auth0 の生 `sub`（`.` を含み得る）を入れる。`club-field` の `presence.<sub>.<rest>` スロット境界規則（`.`・空白・制御文字禁止）を守るため、必ず Hub の `usr_id`（`usr_...`）または `guest:<hex>` を使う。
+- `private` 会場で `performer_users` や `room_id` 経由の外部ユーザーを通す（`private` はオーナー側以外を完全遮断する）。
+- SurrealDB SDK 4 の `SCHEMAFULL` テーブルで `option<T>` 列に `serde_json::json!({ "col": None })`（`Value::Null`）をそのまま bind する（`NULL` になり `Expected none | T but found NULL` で失敗する。`IF $has_col THEN $col ELSE NONE END` で明示的に `NONE` を書く）。
+
+## Status log
+
+- 2026-12-28: Slice F1 + F2 初版設計（Draft）。

@@ -95,6 +95,25 @@ const PUBLIC_HUB_THEOREMS = [
   "naive_join_private_room",
 ];
 
+const FIELD_THEOREMS = [
+  "owner_can_manage_personal",
+  "org_admin_can_manage_org_field",
+  "org_member_cannot_manage_org_field",
+  "anonymous_cannot_manage_field",
+  "anonymous_cannot_host_field",
+  "designated_performer_alone_cannot_host",
+  "host_token_requires_matching_scope",
+  "private_blocks_all_outsiders",
+  "anonymous_access_implies_public",
+  "anonymous_join_always_audience",
+  "shared_room_member_gets_audience_unless_performer",
+  "designated_performer_gets_performer_when_accessible",
+  "admit_join_requires_live_and_access",
+  "naive_private_performer_bypass_leaks",
+  "naive_performer_host_hijacks_session",
+  "naive_offline_join_issues_without_live",
+];
+
 // #print axioms だけではすり抜ける kernel / elaborator の抜け道を、コメント除去後のソースで拒否する。
 const FORBIDDEN: ReadonlyArray<[string, RegExp]> = [
   ["sorry", /\bsorry\b/],
@@ -148,7 +167,7 @@ const fail = (msg: string) => failures.push(msg);
 
 for (const [NAMESPACE, theorems] of [
   ["PresenceCore", EXPECTED_THEOREMS], ["RoomAuthzCore", ROOM_THEOREMS], ["MailboxCore", MAILBOX_THEOREMS],
-  ["PublicHubCore", PUBLIC_HUB_THEOREMS],
+  ["PublicHubCore", PUBLIC_HUB_THEOREMS], ["FieldAuthzCore", FIELD_THEOREMS],
 ] as const) {
   const LEAN_FILE = join(LEAN_DIR, `${NAMESPACE}.lean`);
   const stripped = stripComments(readFileSync(LEAN_FILE, "utf8"));
@@ -200,5 +219,5 @@ if (failures.length > 0) {
   process.exit(1);
 }
 console.log(
-  `PASS Lean 4: ${EXPECTED_THEOREMS.length + ROOM_THEOREMS.length + MAILBOX_THEOREMS.length + PUBLIC_HUB_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
+  `PASS Lean 4: ${EXPECTED_THEOREMS.length + ROOM_THEOREMS.length + MAILBOX_THEOREMS.length + PUBLIC_HUB_THEOREMS.length + FIELD_THEOREMS.length} theorems, all 'does not depend on any axioms' (preflight ${FORBIDDEN.length} tokens clean)`,
 );

@@ -664,6 +664,7 @@ fn sweep(map: &mut HashMap<Key, Entry>, now: Instant, grace: Duration) -> bool {
 struct HubInner {
     cfg: PresenceConfig,
     entries: Mutex<HashMap<Key, Entry>>,
+    fields_live: crate::fields::FieldLiveHub,
     version: watch::Sender<u64>,
     next_session: AtomicU64,
     membership_version: AtomicU64,
@@ -687,12 +688,50 @@ impl PresenceHub {
             inner: Arc::new(HubInner {
                 cfg,
                 entries: Mutex::new(HashMap::new()),
+                fields_live: crate::fields::FieldLiveHub::default(),
                 version: watch::channel(0).0,
                 next_session: AtomicU64::new(1),
                 membership_version: AtomicU64::new(0),
                 anchor: (Instant::now(), SystemTime::now()),
             }),
         }
+    }
+
+    pub fn fields_live(&self) -> &crate::fields::FieldLiveHub {
+        &self.inner.fields_live
+    }
+
+    pub fn instant_to_ms(&self, t: Instant) -> i64 {
+        self.ms(t)
+    }
+
+    pub fn rebind_existing_card(
+        &self,
+        kind: PresenceKind,
+        old_id: &str,
+        new_id: &str,
+        visibility: Visibility,
+        audience: Audience,
+        summary: PresenceSummary,
+    ) {
+        let now = Instant::now();
+        let mut map = self.lock();
+        sweep(&mut map, now, self.inner.cfg.grace);
+        let old_key = (kind, old_id.to_string());
+        let Some(mut entry) = map.remove(&old_key) else {
+            return;
+        };
+        entry.visibility = visibility;
+        entry.audience = if visibility == Visibility::Shared {
+            audience
+        } else {
+            Audience::default()
+        };
+        entry.summary = summary;
+        entry.updated_at = now;
+        map.insert((kind, new_id.to_string()), entry);
+        drop(map);
+        self.bump();
     }
 
     pub fn mailbox_watch(&self) -> watch::Receiver<u64> {
@@ -846,6 +885,9 @@ impl PresenceHub {
         }
         changed |= sweep(&mut map, now, self.inner.cfg.grace);
         drop(map);
+        self.inner
+            .fields_live
+            .end_session(session, now, self.inner.cfg.grace);
         if changed {
             self.bump();
         }
