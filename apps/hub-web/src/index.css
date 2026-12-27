@@ -486,8 +486,15 @@ code {
 }
 .hub-composer {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
   align-items: flex-end;
+}
+.hub-target-row {
+  flex: 0 0 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.375rem;
 }
 .hub-composer textarea {
   flex: 1;

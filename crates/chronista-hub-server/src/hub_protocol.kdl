@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.15.0" {
+protocol "chronista-hub" version="0.16.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -221,7 +221,7 @@ protocol "chronista-hub" version="0.15.0" {
                 field "kind" type="string" required=#true
             }
         }
-        request "GetRoom" description="Direct or org active member, or a Machine verified on this connection and enrolled in the room. Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle." {
+        request "GetRoom" description="Direct or org active member, or a Machine verified on this connection and enrolled in the room. Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle; machineHandles (0.16.0) maps enrolled Machine node_ids to their registered nodes handle." {
             field "room_id" type="string" required=#true
             returns "RoomDetail" {
                 field "roomId" type="string" required=#true
@@ -232,6 +232,7 @@ protocol "chronista-hub" version="0.15.0" {
                 field "members" type="json" required=#true
                 field "invites" type="json" required=#true
                 field "machines" type="json" required=#true
+                field "machineHandles" type="json" description="0.16.0: display-only { nodeId: handle } map for enrolled Machines registered in nodes."
             }
         }
         request "InviteRoomMember" description="An active room member invites a person who is not already a member. A person removed by a manager can only be invited by a manager; accepting lifts the removal. Direct rooms take no invites." {
@@ -291,7 +292,7 @@ protocol "chronista-hub" version="0.15.0" {
                 field "deleted" type="json" required=#true
                 field "createdAt" type="string" required=#true
                 field "deletedAt" type="json"
-                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for Machine senders and handle-less users). senderId stays the identity."
+                field "senderHandle" type="string" description="0.14.0/0.16.0: display-only handle of the sender (user.handle for Human senders, registered nodes handle for Machine senders; absent when unresolvable). senderId stays the identity."
             }
         }
         request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100. Guest-safe for public standard rooms." {
@@ -319,10 +320,10 @@ protocol "chronista-hub" version="0.15.0" {
                 field "deleted" type="json" required=#true
                 field "createdAt" type="string" required=#true
                 field "deletedAt" type="json"
-                field "senderHandle" type="string" description="0.14.0: display-only @handle of a human sender (absent for Machine senders and handle-less users). senderId stays the identity."
+                field "senderHandle" type="string" description="0.14.0/0.16.0: display-only handle of the sender (user.handle for Human senders, registered nodes handle for Machine senders; absent when unresolvable). senderId stays the identity."
             }
         }
-        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or Machine verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0) like RoomMessage." {
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or Machine verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0/0.16.0) like RoomMessage." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             returns "RoomSnapshot" {

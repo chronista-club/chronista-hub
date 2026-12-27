@@ -25,10 +25,13 @@ import {
   atHandle,
   canManageOrg,
   describeHubError,
+  enrolledMachineHandles,
+  enrolledMachineLabel,
   errorContextFor,
   inviteeLabel,
   inviteLabel,
   memberLabel,
+  resolveMessageTarget,
   senderLabel,
 } from "../bridge";
 import {
@@ -101,6 +104,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
   // Active room conversation & drawer drafts
   const [messageDraft, setMessageDraft] = createSignal("");
   const [targetAgentMachine, setTargetAgentMachine] = createSignal(false);
+  const [selectedMachineHandle, setSelectedMachineHandle] = createSignal<
+    string | null
+  >(null);
   const [customTargetDraft, setCustomTargetDraft] = createSignal("");
   const [showCustomTarget, setShowCustomTarget] = createSignal(false);
   const [showRoomDrawer, setShowRoomDrawer] = createSignal(false);
@@ -201,6 +207,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setRoomOrgDraft("");
         setMessageDraft("");
         setTargetAgentMachine(false);
+        setSelectedMachineHandle(null);
         setCustomTargetDraft("");
         setShowCustomTarget(false);
         setShowRoomDrawer(false);
@@ -554,8 +561,19 @@ export function LobbySurface(props: LobbySurfaceProps) {
     }
   };
 
+  const activeRoomMachineHandles = createMemo<string[]>(() => {
+    const active = snapshot().activeRoom;
+    const detail = hostState().activeRoomDetail;
+    if (!active || !detail || detail.roomId !== active.roomId) return [];
+    return enrolledMachineHandles(detail);
+  });
+
   const activeTarget = createMemo<string | null>(() => {
     if (targetAgentMachine()) return "agent@machine";
+    const picked = selectedMachineHandle();
+    if (picked && activeRoomMachineHandles().includes(picked)) {
+      return `agent@${picked}`;
+    }
     const custom = customTargetDraft().trim();
     return showCustomTarget() && custom.length > 0 ? custom : null;
   });
@@ -564,7 +582,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
     const active = snapshot().activeRoom;
     const body = messageDraft().trim();
     if (!active || !body) return;
-    const target = activeTarget();
+    const target = resolveMessageTarget(
+      activeTarget(),
+      body,
+      activeRoomMachineHandles(),
+    );
     const res = await props.bridge.send({
       cmd: "sendMessage",
       roomId: active.roomId,
@@ -1600,6 +1622,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                         msg.roomId
                                         ? hostState().activeRoomDetail?.members
                                         : [],
+                                      hostState().activeRoomDetail?.roomId ===
+                                        msg.roomId
+                                        ? hostState().activeRoomDetail
+                                            ?.machineHandles
+                                        : undefined,
                                     )}
                                   </span>
                                   <Show
@@ -1658,7 +1685,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           void sendCurrentMessage();
                         }}
                       >
-                        <div class="lobby-inline-row">
+                        <div class="lobby-inline-row lobby-chip-wrap">
                           <button
                             type="button"
                             class="lobby-chip"
@@ -1667,11 +1694,41 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             onClick={() => {
                               const next = !targetAgentMachine();
                               setTargetAgentMachine(next);
-                              if (next) setShowCustomTarget(false);
+                              if (next) {
+                                setSelectedMachineHandle(null);
+                                setShowCustomTarget(false);
+                              }
                             }}
                           >
                             → Machine Agent
                           </button>
+                          <For each={activeRoomMachineHandles()}>
+                            {(handle) => (
+                              <button
+                                type="button"
+                                class="lobby-chip"
+                                data-active={
+                                  selectedMachineHandle() === handle
+                                    ? "true"
+                                    : "false"
+                                }
+                                data-testid={`target-machine-${handle}`}
+                                onClick={() => {
+                                  const next =
+                                    selectedMachineHandle() === handle
+                                      ? null
+                                      : handle;
+                                  setSelectedMachineHandle(next);
+                                  if (next) {
+                                    setTargetAgentMachine(false);
+                                    setShowCustomTarget(false);
+                                  }
+                                }}
+                              >
+                                → @{handle}
+                              </button>
+                            )}
+                          </For>
                           <button
                             type="button"
                             class="lobby-chip"
@@ -1680,7 +1737,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             onClick={() => {
                               const next = !showCustomTarget();
                               setShowCustomTarget(next);
-                              if (next) setTargetAgentMachine(false);
+                              if (next) {
+                                setTargetAgentMachine(false);
+                                setSelectedMachineHandle(null);
+                              }
                             }}
                           >
                             宛先指定…
@@ -1816,7 +1876,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                   class="lobby-roster-row"
                                   data-testid={`enrolled-machine-${nodeId}`}
                                 >
-                                  <span>{nodeId}</span>
+                                  <span>
+                                    {enrolledMachineLabel(
+                                      nodeId,
+                                      hostState().activeRoomDetail
+                                        ?.machineHandles,
+                                    )}
+                                  </span>
                                   <button
                                     type="button"
                                     class="lobby-btn lobby-btn-quiet"

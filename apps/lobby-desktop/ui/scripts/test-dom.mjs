@@ -709,6 +709,75 @@ export async function runDomTests() {
             sentCmd?.target === "agent@machine",
           "sendMessage includes target: agent@machine",
         );
+        // Untoggle target-agent-machine
+        click('[data-testid="target-agent-machine"]');
+        await tick();
+
+        // Enrolled machines with machineHandles -> renders per-machine chips, resolves @<machine> mention, and formats machine senderHandle
+        await pushState({
+          activeRoomDetail: {
+            ...state.activeRoomDetail!,
+            machines: ["nd_machine_1", "nd_machine_2"],
+            machineHandles: {
+              nd_machine_1: "mito-mac.local",
+              nd_machine_2: "mito-mba.local",
+            },
+          },
+          snapshot: {
+            ...state.snapshot,
+            activeRoom: {
+              ...state.snapshot.activeRoom!,
+              messages: state.snapshot.activeRoom!.messages.map((m) =>
+                m.seq === 2 ? { ...m, senderHandle: "mito-mac.local" } : m,
+              ),
+            },
+          },
+        });
+        assert(
+          senderOf(2) === "@mito-mac.local",
+          "Machine sender with senderHandle shows @mito-mac.local: " + senderOf(2),
+        );
+        assert(
+          !!document.querySelector('[data-testid="target-machine-mito-mac.local"]'),
+          "Enrolled machine chip rendered for mito-mac.local",
+        );
+        click('[data-testid="target-machine-mito-mac.local"]');
+        setInput(
+          document.querySelector('[data-testid="message-input"]') as HTMLTextAreaElement,
+          "ビルド状況を教えて",
+        );
+        click('[data-testid="message-send"]');
+        await tick();
+        const sentSpecific = commands.at(-1);
+        assert(
+          sentSpecific?.cmd === "sendMessage" &&
+            sentSpecific?.target === "agent@mito-mac.local",
+          "Clicking machine chip sends target: agent@mito-mac.local",
+        );
+        // Untoggle machine chip and test leading @short-host auto-target vs human @carol
+        click('[data-testid="target-machine-mito-mac.local"]');
+        setInput(
+          document.querySelector('[data-testid="message-input"]') as HTMLTextAreaElement,
+          "@mito-mba バッテリー残量は？",
+        );
+        click('[data-testid="message-send"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "sendMessage" &&
+            commands.at(-1)?.target === "agent@mito-mba.local",
+          "Leading @mito-mba resolves to enrolled machine target agent@mito-mba.local",
+        );
+        setInput(
+          document.querySelector('[data-testid="message-input"]') as HTMLTextAreaElement,
+          "@carol レビューありがとう",
+        );
+        click('[data-testid="message-send"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "sendMessage" &&
+            commands.at(-1)?.target === null,
+          "Human @carol mention does not set machine target",
+        );
 
         // Deliver seq 3 with target and verify markRead advances to 3 without remounting textarea or scroll container
         const textareaBefore = document.querySelector('[data-testid="message-input"]');

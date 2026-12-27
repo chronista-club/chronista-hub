@@ -1,8 +1,8 @@
 # 03. Room mailbox
 
 > **Status**: Active
-> **Related**: spec 02、`mem_1ChqdipcHPGHz7NodRjagE`
-> **対象**: `storage/mailbox.rs`, `mailbox.rs`, `unison_server.rs`, `chronista-hub-sdk/src/rooms.rs`
+> **Related**: spec 02、`mem_1ChqdipcHPGHz7NodRjagE`、`mem_1CiRN68B4vBZQ8exNaPVyi`
+> **対象**: `storage/mailbox.rs`, `storage/display.rs`, `mailbox.rs`, `rooms.rs`, `unison_server.rs`, `chronista-hub-sdk/src/rooms.rs`
 
 ## Architecture
 
@@ -36,7 +36,9 @@ Unison の verified Machines 変更でも同じ検査を行う。接続の検証
 - `after_seq` の新着だけで既存 seq の削除通知も回収できると仮定する。
 - 通知キューの内容を再認可せず送る、DB エラー時に古い権限へ戻す。
 - SDK の購読と request/response を同一 Unison チャネルで混在させる。
+- Machine の `senderHandle` を `user` 表と混同したり、行ごとに `hub_resource` を個別 query する（`vp-node:<node_id>` の record id 直引き一括 query だけを使う）。
 
 ## Status log
 
 - 2026-12-09: PR 2-2 の採番・認可・削除・配送境界を定義。
+- 2026-12-27: protocol 0.16.0 で Machine 発言の `senderHandle` と `GetRoom.machineHandles` の一括解決を追加（`mem_1CiRN8bc8K9sTKcW4HMh9X`）。

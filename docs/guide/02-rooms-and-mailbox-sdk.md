@@ -76,6 +76,8 @@ rooms.close().await?;
 # }
 ```
 
+Machine Agent がチャットの呼びかけに自動応答する場合は、`sender_kind == SenderKind::Machine` と `deleted == true` を無視してループを防ぎ、`target` が `"agent@machine"`（在籍する全 Machine 宛て）または `"agent@<自機handle>"`（個別 Machine 宛て）に一致したメッセージに対して `send_message(room_id, reply, None, Some(machine_id))` で返信する。`nodes.Register` 済みの Machine からの投稿には Hub が自動で `senderHandle` を添える。
+
 購読は専用チャネルを所有するため、通常の request/response と混線しない。
 as_machine を省略した投稿は Human の直接/Org membership を必要とする。
 Machine として削除する場合は `delete_message(room, msg_id, Some(machine_id))`。

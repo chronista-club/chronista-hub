@@ -136,6 +136,10 @@ async fn organization_room_machine_mailbox_roundtrip_and_revocation() -> Result<
     bob.add_machine(&room.room_id, "nd_sdk_bob").await?;
     let detail = alice.room(&room.room_id).await?;
     assert_eq!(detail.machines, vec!["nd_sdk_bob"]);
+    assert_eq!(
+        detail.machine_handles.get("nd_sdk_bob").map(String::as_str),
+        Some("sdk-bob-machine")
+    );
     bob.remove_organization_member("sdk-team", "me").await?;
     assert!(bob.list_messages(&room.room_id, 0, 100).await.is_err());
     let missed = alice
@@ -160,8 +164,9 @@ async fn organization_room_machine_mailbox_roundtrip_and_revocation() -> Result<
     assert_eq!(response.sender_kind, SenderKind::Machine);
     assert_eq!(response.sender_id, "nd_sdk_bob");
     assert_eq!(
-        response.sender_handle, None,
-        "Machine senders carry no handle"
+        response.sender_handle.as_deref(),
+        Some("sdk-bob-machine"),
+        "registered Machine senders carry their node handle"
     );
     assert!(
         matches!(timeout(WAIT, human_events.next_event()).await??, Some(RoomStreamEvent::Message(m)) if *m == response)

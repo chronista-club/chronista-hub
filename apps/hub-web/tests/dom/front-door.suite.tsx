@@ -226,6 +226,13 @@ async function afterLoginThePendingFollowRunsAndMembersCanTalk() {
 				(following = false), { following: false, followerCount: 12 }
 			),
 			ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
+			GetRoom: () => ({
+				...CENTER,
+				members: [],
+				invites: [],
+				machines: ["nd_mac"],
+				machineHandles: { nd_mac: "mito-mac.local" },
+			}),
 			JoinPublicRoom: () => CENTER,
 			SendMessage: (p) => msg(3, String(p.body), "usr_mito"),
 			OpenDirectContact: () => ({
@@ -262,8 +269,22 @@ async function afterLoginThePendingFollowRunsAndMembersCanTalk() {
 	await submit('[data-testid="composer"]');
 	assert(h.hub.last("SendMessage")?.payload.body === "参加しました", "sent");
 	assert(
+		h.hub.last("SendMessage")?.payload.target === undefined,
+		"plain message omits target",
+	);
+	assert(
 		$<HTMLTextAreaElement>('[data-testid="composer-input"]')?.value === "",
 		"composer cleared",
+	);
+	assert(
+		!!$('[data-testid="target-machine-mito-mac.local"]'),
+		"enrolled machine target chip rendered on web room stream",
+	);
+	await type('[data-testid="composer-input"]', "@mito-mac 稼働状況を教えて");
+	await submit('[data-testid="composer"]');
+	assert(
+		h.hub.last("SendMessage")?.payload.target === "agent@mito-mac.local",
+		"leading @mito-mac resolves target to agent@mito-mac.local on web",
 	);
 
 	await click('[data-testid="follow"]');
@@ -400,6 +421,13 @@ async function aPendingJoinIsCompletedAfterLogin() {
 			ListPublishers: () => ({ publishers: [] }),
 			GetFrontDoor: () => door({ isFollowing: false }),
 			ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
+			GetRoom: () => ({
+				...CENTER,
+				members: [],
+				invites: [],
+				machines: ["nd_mac"],
+				machineHandles: { nd_mac: "mito-mac.local" },
+			}),
 			JoinPublicRoom: () => CENTER,
 			__messages: () => [],
 		},

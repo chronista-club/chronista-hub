@@ -93,6 +93,79 @@ final class HubDisplayNamesTests: XCTestCase {
         XCTAssertEqual(HubDisplayNames.sender(msg, me: me("usr_me", handle: "mako"), members: []), "usr_me")
     }
 
+    func testMachineSenderResolvesHandleAndRoomMachineHandles() {
+        let withSenderHandle = message(senderId: "nd_mac", kind: .machine, handle: "mito-mac.local")
+        XCTAssertEqual(
+            HubDisplayNames.sender(withSenderHandle, me: nil, members: []),
+            "@mito-mac.local"
+        )
+        let fallbackToRoomDetail = message(senderId: "nd_mba", kind: .machine)
+        XCTAssertEqual(
+            HubDisplayNames.sender(
+                fallbackToRoomDetail,
+                me: nil,
+                members: [],
+                machineHandles: ["nd_mba": "mito-mba.local"]
+            ),
+            "@mito-mba.local"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.enrolledMachine("nd_mac", machineHandles: ["nd_mac": "mito-mac.local"]),
+            "@mito-mac.local (nd_mac)"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.enrolledMachine("nd_unknown", machineHandles: [:]),
+            "nd_unknown"
+        )
+    }
+
+    func testResolveMessageTargetMapsEnrolledMachinesAndIgnoresHumans() {
+        let handles = HubDisplayNames.enrolledMachineHandles(
+            machines: ["nd_1", "nd_2"],
+            machineHandles: ["nd_1": "mito-mac.local", "nd_2": "mito-mba.local"]
+        )
+        XCTAssertEqual(handles, ["mito-mac.local", "mito-mba.local"])
+        XCTAssertEqual(
+            HubDisplayNames.resolveMessageTarget(
+                explicitTarget: "agent@mito-mac.local",
+                body: "@mito-mba hi",
+                enrolledHandles: handles
+            ),
+            "agent@mito-mac.local"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.resolveMessageTarget(
+                explicitTarget: nil,
+                body: "@machine 状況は？",
+                enrolledHandles: handles
+            ),
+            "agent@machine"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.resolveMessageTarget(
+                explicitTarget: nil,
+                body: "@mito-mac.local ビルドして",
+                enrolledHandles: handles
+            ),
+            "agent@mito-mac.local"
+        )
+        XCTAssertEqual(
+            HubDisplayNames.resolveMessageTarget(
+                explicitTarget: nil,
+                body: "@mito-mba バッテリーは？",
+                enrolledHandles: handles
+            ),
+            "agent@mito-mba.local"
+        )
+        XCTAssertNil(
+            HubDisplayNames.resolveMessageTarget(
+                explicitTarget: nil,
+                body: "@carol こんにちは",
+                enrolledHandles: handles
+            )
+        )
+    }
+
     func testMemberPrefersHandleThenMeThenId() {
         XCTAssertEqual(HubDisplayNames.member(member("usr_a", handle: "alice"), me: nil), "@alice")
         XCTAssertEqual(HubDisplayNames.member(member("usr_me", handle: nil), me: me("usr_me", handle: "mako")), "@mako")

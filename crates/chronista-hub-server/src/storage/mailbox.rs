@@ -20,7 +20,7 @@ pub struct RoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
-    /// 表示用。人の発言だけ `user.handle` から一括解決して添える（`senderId` が正本）。
+    /// 表示用。人は `user.handle`、Machine は `hub_resource`（`vp-node`）の `handle` から一括解決して添える（`senderId` が正本）。
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_handle: Option<String>,
 }

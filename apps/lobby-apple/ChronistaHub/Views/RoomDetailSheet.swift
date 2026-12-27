@@ -98,6 +98,7 @@ struct RoomDetailSheet: View {
                     .foregroundStyle(theme.textPrimary)
 
                 let machines = store.hostState.activeRoomDetail?.machines ?? []
+                let machineHandles = store.hostState.activeRoomDetail?.machineHandles ?? [:]
                 if machines.isEmpty {
                     Text("登録された Machine はありません")
                         .creoText(.bodyCaption)
@@ -105,7 +106,7 @@ struct RoomDetailSheet: View {
                 } else {
                     ForEach(machines, id: \.self) { nodeId in
                         HStack {
-                            Text(nodeId)
+                            Text(HubDisplayNames.enrolledMachine(nodeId, machineHandles: machineHandles))
                                 .creoText(.bodyHelper)
                                 .foregroundStyle(theme.textPrimary)
                             Spacer()
