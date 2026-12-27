@@ -776,13 +776,16 @@ pub mod ops {
     }
 
     /// `PresenceHub` に投影するための実効的な `(Visibility, Audience)` を導出する。
+    /// 団体名義のオーナー側アクセスは `org_active:<org_usr_id>` を使うことで、`spec 01` の通常団体グループ共有
+    /// （`guest` ロールを含む）を壊さずに、団体 Field の閲覧を active メンバー（`owner` / `admin` / `member`）のみに絞る。
     pub fn effective_presence_policy(resolved: &ResolvedField) -> (Visibility, Audience) {
         match resolved.row.visibility {
             Visibility::Public => (Visibility::Public, Audience::default()),
             Visibility::Private => {
                 if resolved.owner.is_organization() {
                     let mut aud = Audience::default();
-                    aud.groups.push(resolved.owner.usr_id.clone());
+                    aud.groups
+                        .push(crate::presence::org_active_group_id(&resolved.owner.usr_id));
                     (Visibility::Shared, aud)
                 } else {
                     (Visibility::Private, Audience::default())
@@ -800,9 +803,11 @@ pub mod ops {
                 {
                     aud.groups.push(rid.clone());
                 }
-                if resolved.owner.is_organization() && !aud.groups.contains(&resolved.owner.usr_id)
-                {
-                    aud.groups.push(resolved.owner.usr_id.clone());
+                if resolved.owner.is_organization() {
+                    let active_grp = crate::presence::org_active_group_id(&resolved.owner.usr_id);
+                    if !aud.groups.contains(&active_grp) {
+                        aud.groups.push(active_grp);
+                    }
                 }
                 (Visibility::Shared, aud)
             }
@@ -925,25 +930,33 @@ pub mod ops {
                 return Err(RoomFault::BadRequest.into());
             }
         }
-        let owner = match obj.get("handle").and_then(Value::as_str) {
-            None => storage
-                .get_user_by_id(&caller.usr_id)
-                .await?
-                .filter(|u| u.handle.is_some())
-                .ok_or(RoomFault::Forbidden)?,
-            Some(h) if h.trim().is_empty() => storage
-                .get_user_by_id(&caller.usr_id)
-                .await?
-                .filter(|u| u.handle.is_some())
-                .ok_or(RoomFault::Forbidden)?,
-            Some(h) => storage
-                .resolve_publisher_handle(h)
-                .await?
-                .ok_or(RoomFault::NotFound)?,
+        let _gate = hub.fields_live().lock_lifecycle().await;
+        let (owner, refreshed_caller) = loop {
+            let mem_ver = hub.membership_version();
+            let c = fresh_caller(storage, caller, verified_machines).await?;
+            let o = match obj.get("handle").and_then(Value::as_str) {
+                None => storage
+                    .get_user_by_id(&c.usr_id)
+                    .await?
+                    .filter(|u| u.handle.is_some())
+                    .ok_or(RoomFault::Forbidden)?,
+                Some(h) if h.trim().is_empty() => storage
+                    .get_user_by_id(&c.usr_id)
+                    .await?
+                    .filter(|u| u.handle.is_some())
+                    .ok_or(RoomFault::Forbidden)?,
+                Some(h) => storage
+                    .resolve_publisher_handle(h)
+                    .await?
+                    .ok_or(RoomFault::NotFound)?,
+            };
+            if hub.membership_version() == mem_ver {
+                break (o, c);
+            }
         };
+        let caller = &refreshed_caller;
         let owner_handle = owner.handle.clone().ok_or(RoomFault::Forbidden)?;
         let field_owner = FieldOwner::from_user(&owner);
-        let caller = &fresh_caller(storage, caller, verified_machines).await?;
         let groups = member_groups_for(Some(caller));
         let viewer = build_viewer(Some(caller), &owner.usr_id, verified_machines, &groups);
         if !can_manage_field(&field_owner, &viewer) {
@@ -1012,6 +1025,7 @@ pub mod ops {
             owner,
             owner_handle,
         };
+        hub.bump_memberships();
         Ok(field_json(&resolved, hub, true))
     }
 
@@ -1042,23 +1056,30 @@ pub mod ops {
             }
         }
         let _gate = hub.fields_live().lock_lifecycle().await;
-        let caller = &fresh_caller(storage, caller, verified_machines).await?;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
                 .and_then(Value::as_str)
         });
-        let resolved = resolve_target(
-            storage,
-            target_str,
-            obj.get("handle").and_then(Value::as_str),
-            if target_str.is_none() {
-                obj.get("slug").and_then(Value::as_str)
-            } else {
-                None
-            },
-        )
-        .await?;
+        let (resolved, refreshed_caller) = loop {
+            let mem_ver = hub.membership_version();
+            let c = fresh_caller(storage, caller, verified_machines).await?;
+            let r = resolve_target(
+                storage,
+                target_str,
+                obj.get("handle").and_then(Value::as_str),
+                if target_str.is_none() {
+                    obj.get("slug").and_then(Value::as_str)
+                } else {
+                    None
+                },
+            )
+            .await?;
+            if hub.membership_version() == mem_ver {
+                break (r, c);
+            }
+        };
+        let caller = &refreshed_caller;
 
         let groups = member_groups_for(Some(caller));
         let viewer = build_viewer(
@@ -1201,19 +1222,26 @@ pub mod ops {
         obj: &Map<String, Value>,
     ) -> anyhow::Result<Value> {
         let _gate = hub.fields_live().lock_lifecycle().await;
-        let caller = &fresh_caller(storage, caller, verified_machines).await?;
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
                 .and_then(Value::as_str)
         });
-        let resolved = resolve_target(
-            storage,
-            target_str,
-            obj.get("handle").and_then(Value::as_str),
-            obj.get("slug").and_then(Value::as_str),
-        )
-        .await?;
+        let (resolved, refreshed_caller) = loop {
+            let mem_ver = hub.membership_version();
+            let c = fresh_caller(storage, caller, verified_machines).await?;
+            let r = resolve_target(
+                storage,
+                target_str,
+                obj.get("handle").and_then(Value::as_str),
+                obj.get("slug").and_then(Value::as_str),
+            )
+            .await?;
+            if hub.membership_version() == mem_ver {
+                break (r, c);
+            }
+        };
+        let caller = &refreshed_caller;
         let groups = member_groups_for(Some(caller));
         let viewer = build_viewer(
             Some(caller),
@@ -1303,31 +1331,36 @@ pub mod ops {
         handle_filter: Option<&str>,
     ) -> anyhow::Result<Value> {
         let _gate = hub.fields_live().read_lifecycle().await;
-        let refreshed_caller = fresh_optional_caller(storage, caller, verified_machines).await?;
-        let caller = refreshed_caller.as_ref();
-        let rows = match handle_filter.map(str::trim).filter(|s| !s.is_empty()) {
-            Some(h) => {
-                let owner = storage
-                    .resolve_publisher_handle(h)
-                    .await?
-                    .ok_or(RoomFault::NotFound)?;
-                storage.list_fields_of_owner(&owner.usr_id).await?
+        let (rows, refreshed_caller, mut owner_cache) = loop {
+            let mem_ver = hub.membership_version();
+            let c = fresh_optional_caller(storage, caller, verified_machines).await?;
+            let rs = match handle_filter.map(str::trim).filter(|s| !s.is_empty()) {
+                Some(h) => {
+                    let owner = storage
+                        .resolve_publisher_handle(h)
+                        .await?
+                        .ok_or(RoomFault::NotFound)?;
+                    storage.list_fields_of_owner(&owner.usr_id).await?
+                }
+                None => storage.list_all_fields().await?,
+            };
+            let mut cache: HashMap<String, Option<UserEntry>> = HashMap::new();
+            for row in &rs {
+                if !cache.contains_key(&row.owner_user) {
+                    let fetched = storage.get_user_by_id(&row.owner_user).await?;
+                    cache.insert(row.owner_user.clone(), fetched);
+                }
             }
-            None => storage.list_all_fields().await?,
+            if hub.membership_version() == mem_ver {
+                break (rs, c, cache);
+            }
         };
+        let caller = refreshed_caller.as_ref();
         let groups = member_groups_for(caller);
-        let mut owner_cache: HashMap<String, Option<UserEntry>> = HashMap::new();
         let mut fields = Vec::new();
 
         for row in rows {
-            let owner_opt = match owner_cache.get(&row.owner_user) {
-                Some(cached) => cached.clone(),
-                None => {
-                    let fetched = storage.get_user_by_id(&row.owner_user).await?;
-                    owner_cache.insert(row.owner_user.clone(), fetched.clone());
-                    fetched
-                }
-            };
+            let owner_opt = owner_cache.get_mut(&row.owner_user).and_then(|o| o.clone());
             let Some(owner) = owner_opt else { continue };
             let Some(owner_handle) = owner.handle.clone() else {
                 continue;
@@ -1397,33 +1430,39 @@ pub mod ops {
         };
 
         let _gate = hub.fields_live().lock_lifecycle().await;
-        let refreshed_caller = fresh_optional_caller(storage, caller, verified_machines).await?;
-        let caller = refreshed_caller.as_ref();
-        let live_scopes = if let Some(hash) = product_token_hash {
-            match crate::product_token::ProductTokenStore::new(storage.db().clone())
-                .verify_hash(hash)
-                .await?
-            {
-                Some(Principal::App { scopes, .. }) => Some(scopes),
-                _ => anyhow::bail!("authentication required"),
-            }
-        } else {
-            app_scopes.map(|s| s.to_vec())
-        };
-        let app_scopes = live_scopes.as_deref();
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
                 .and_then(Value::as_str)
         });
-        // 案 B: 未登録の Field は自動作成せず RoomFault::NotFound を返す
-        let resolved = resolve_target(
-            storage,
-            target_str,
-            obj.get("handle").and_then(Value::as_str),
-            obj.get("slug").and_then(Value::as_str),
-        )
-        .await?;
+        let (resolved, refreshed_caller, live_scopes) = loop {
+            let mem_ver = hub.membership_version();
+            let c = fresh_optional_caller(storage, caller, verified_machines).await?;
+            let ls = if let Some(hash) = product_token_hash {
+                match crate::product_token::ProductTokenStore::new(storage.db().clone())
+                    .verify_hash(hash)
+                    .await?
+                {
+                    Some(Principal::App { scopes, .. }) => Some(scopes),
+                    _ => anyhow::bail!("authentication required"),
+                }
+            } else {
+                app_scopes.map(|s| s.to_vec())
+            };
+            // 案 B: 未登録の Field は自動作成せず RoomFault::NotFound を返す
+            let r = resolve_target(
+                storage,
+                target_str,
+                obj.get("handle").and_then(Value::as_str),
+                obj.get("slug").and_then(Value::as_str),
+            )
+            .await?;
+            if hub.membership_version() == mem_ver {
+                break (r, c, ls);
+            }
+        };
+        let caller = refreshed_caller.as_ref();
+        let app_scopes = live_scopes.as_deref();
 
         let groups = member_groups_for(caller);
         let viewer = build_viewer(caller, &resolved.owner.usr_id, verified_machines, &groups);
@@ -1512,32 +1551,38 @@ pub mod ops {
         obj: &Map<String, Value>,
     ) -> anyhow::Result<Value> {
         let _gate = hub.fields_live().lock_lifecycle().await;
-        let refreshed_caller = fresh_optional_caller(storage, caller, verified_machines).await?;
-        let caller = refreshed_caller.as_ref();
-        let live_scopes = if let Some(hash) = product_token_hash {
-            match crate::product_token::ProductTokenStore::new(storage.db().clone())
-                .verify_hash(hash)
-                .await?
-            {
-                Some(Principal::App { scopes, .. }) => Some(scopes),
-                _ => anyhow::bail!("authentication required"),
-            }
-        } else {
-            app_scopes.map(|s| s.to_vec())
-        };
-        let app_scopes = live_scopes.as_deref();
         let target_str = field_target.or_else(|| {
             obj.get("field")
                 .or_else(|| obj.get("field_id"))
                 .and_then(Value::as_str)
         });
-        let resolved = resolve_target(
-            storage,
-            target_str,
-            obj.get("handle").and_then(Value::as_str),
-            obj.get("slug").and_then(Value::as_str),
-        )
-        .await?;
+        let (resolved, refreshed_caller, live_scopes) = loop {
+            let mem_ver = hub.membership_version();
+            let c = fresh_optional_caller(storage, caller, verified_machines).await?;
+            let ls = if let Some(hash) = product_token_hash {
+                match crate::product_token::ProductTokenStore::new(storage.db().clone())
+                    .verify_hash(hash)
+                    .await?
+                {
+                    Some(Principal::App { scopes, .. }) => Some(scopes),
+                    _ => anyhow::bail!("authentication required"),
+                }
+            } else {
+                app_scopes.map(|s| s.to_vec())
+            };
+            let r = resolve_target(
+                storage,
+                target_str,
+                obj.get("handle").and_then(Value::as_str),
+                obj.get("slug").and_then(Value::as_str),
+            )
+            .await?;
+            if hub.membership_version() == mem_ver {
+                break (r, c, ls);
+            }
+        };
+        let caller = refreshed_caller.as_ref();
+        let app_scopes = live_scopes.as_deref();
 
         let groups = member_groups_for(caller);
         let viewer = build_viewer(caller, &resolved.owner.usr_id, verified_machines, &groups);

@@ -1324,3 +1324,148 @@ async fn stale_pre_gate_membership_cannot_join_private_org_field_opened_after_re
         String::from_utf8_lossy(&body)
     );
 }
+
+#[tokio::test]
+async fn org_guest_cannot_see_private_or_unshared_org_fields_in_presence_and_create_is_gated() {
+    use chronista_hub_server::storage::{MembershipScope, NewField};
+
+    let h = live("fields-org-guest-presence-and-create-gate").await;
+    let alice = h.person("sub|alice", "alice").await;
+    let bob = h.person("sub|bob", "bob").await;
+    let guest_member = h.person("sub|org_guest", "orgguest").await;
+    h.st.add_member(ANYCREATIVE, &alice, "owner").await.unwrap();
+    h.st.add_member(ANYCREATIVE, &bob, "member").await.unwrap();
+    h.st.add_member(ANYCREATIVE, &guest_member, "guest")
+        .await
+        .unwrap();
+
+    // Org の private Field と (org 全体を audience.groups に入れていない) shared Field を作成し LIVE 点灯
+    let alice_c = h.client(Some("sub|alice")).await;
+    let alice_f = alice_c.open_channel("fields").await.unwrap();
+    for (slug, vis) in [("secret-stage", "private"), ("staff-stage", "shared")] {
+        let created = call(
+            &alice_f,
+            "CreateField",
+            json!({
+                "handle": "anycreative",
+                "slug": slug,
+                "title": slug,
+                "visibility": vis
+            }),
+        )
+        .await;
+        assert!(created.get("error").is_none(), "{created}");
+        let opened = call(
+            &alice_f,
+            "OpenSession",
+            json!({
+                "field": format!("@anycreative~{slug}"),
+                "endpoints": ["[::1]:7879"]
+            }),
+        )
+        .await;
+        assert_eq!(opened["liveness"], "connected");
+    }
+
+    // active member (@bob) には Presence でも両方見える
+    let bob_c = h.client(Some("sub|bob")).await;
+    let bob_pres = bob_c.open_channel("presence").await.unwrap();
+    let bob_cards = call(&bob_pres, "List", json!({ "kind": "club-field" })).await;
+    assert_eq!(bob_cards["presence"].as_array().unwrap().len(), 2);
+
+    // Org の guest ロール (@orgguest) には GetField と同じく Presence でも見えてはならない
+    let guest_c = h.client(Some("sub|org_guest")).await;
+    let guest_pres = guest_c.open_channel("presence").await.unwrap();
+    let guest_field_cards = call(&guest_pres, "List", json!({ "kind": "club-field" })).await;
+    assert!(
+        guest_field_cards["presence"].as_array().unwrap().is_empty(),
+        "org guest role must not see private/owner-only org field cards in Presence: {guest_field_cards}"
+    );
+
+    // 一方で spec 01 の通常 Presence group 共有 (audience.groups = ["@anycreative"]) は guest を含む仕様を維持する
+    let alice_pres = alice_c.open_channel("presence").await.unwrap();
+    let shared_human = call(
+        &alice_pres,
+        "Upsert",
+        json!({
+            "kind": "human",
+            "visibility": "shared",
+            "audience": { "groups": ["@anycreative"] },
+            "summary": { "app": "lobby" }
+        }),
+    )
+    .await;
+    assert_eq!(shared_human["visibility"], "shared");
+    let guest_human_cards = call(&guest_pres, "List", json!({ "kind": "human" })).await;
+    assert_eq!(
+        guest_human_cards["presence"].as_array().unwrap().len(),
+        1,
+        "spec 01 org group sharing for non-field presence must remain intact for org guest"
+    );
+
+    // ListFields / OpenSession が gate 待機中に Bob 除名 + 新規 private Org Field 作成が起きた場合も露出・ホストできないこと
+    let write_guard = h.hub.fields_live().lock_lifecycle().await;
+    let router_list = h.router.clone();
+    let bob_auth_1 = format!("Bearer {}", jwt("sub|bob"));
+    let mut list_task = tokio::spawn(async move {
+        let req = Request::builder()
+            .method("GET")
+            .uri("/v1/fields?handle=anycreative")
+            .header("authorization", bob_auth_1)
+            .body(Body::empty())
+            .unwrap();
+        let resp = router_list.oneshot(req).await.unwrap();
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        serde_json::from_slice::<Value>(&bytes).unwrap()
+    });
+    let router_open = h.router.clone();
+    let bob_auth_2 = format!("Bearer {}", jwt("sub|bob"));
+    let mut open_task = tokio::spawn(async move {
+        let req = Request::builder()
+            .method("PUT")
+            .uri("/v1/fields/@anycreative~after-removal/session")
+            .header("authorization", bob_auth_2)
+            .header("content-type", "application/json")
+            .body(Body::from(
+                json!({ "endpoints": ["[::1]:7879"] }).to_string(),
+            ))
+            .unwrap();
+        router_open.oneshot(req).await.unwrap().status()
+    });
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut list_task)
+            .await
+            .is_err()
+    );
+    assert!(
+        tokio::time::timeout(Duration::from_millis(50), &mut open_task)
+            .await
+            .is_err()
+    );
+
+    h.st.remove_member(&MembershipScope::Org(ANYCREATIVE.into()), &alice, &bob)
+        .await
+        .unwrap();
+    h.hub.bump_memberships();
+    h.st.create_field(NewField {
+        owner_user: ANYCREATIVE.into(),
+        slug: "after-removal".into(),
+        title: "Created After Removal".into(),
+        description: None,
+        visibility: chronista_hub_server::model::Visibility::Private,
+        audience: None,
+        room_id: None,
+        performer_users: Vec::new(),
+        created_by: alice.clone(),
+    })
+    .await
+    .unwrap();
+    drop(write_guard);
+
+    let list_val = list_task.await.unwrap();
+    assert!(
+        list_val["fields"].as_array().unwrap().is_empty(),
+        "removed member must not list private org fields created after removal: {list_val}"
+    );
+    assert_eq!(open_task.await.unwrap(), StatusCode::NOT_FOUND);
+}

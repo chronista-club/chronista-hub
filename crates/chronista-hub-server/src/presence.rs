@@ -303,15 +303,21 @@ impl Caller {
     }
 
     pub fn viewer(&self, verified_machines: BTreeSet<String>) -> ViewerContext {
+        let mut groups: BTreeSet<String> = self
+            .memberships
+            .iter()
+            .map(|(org, _)| org.clone())
+            .chain(self.rooms.iter().cloned())
+            .collect();
+        for (org, role) in &self.memberships {
+            if crate::fields::is_org_active(Some(role.as_str())) {
+                groups.insert(org_active_group_id(org));
+            }
+        }
         ViewerContext {
             usr_id: Some(self.usr_id.clone()),
             legacy_sub: Some(self.sub.clone()),
-            groups: self
-                .memberships
-                .iter()
-                .map(|(org, _)| org.clone())
-                .chain(self.rooms.iter().cloned())
-                .collect(),
+            groups,
             verified_machines,
         }
     }
@@ -346,6 +352,10 @@ pub async fn resolve_caller(storage: &Storage, sub: &str) -> anyhow::Result<Call
     })
 }
 
+pub fn org_active_group_id(org_usr_id: &str) -> String {
+    format!("org_active:{org_usr_id}")
+}
+
 pub async fn refresh_viewer_groups(
     storage: &Storage,
     viewer: &mut ViewerContext,
@@ -354,12 +364,13 @@ pub async fn refresh_viewer_groups(
         viewer.groups.clear();
         return Ok(());
     };
-    let mut groups: BTreeSet<String> = storage
-        .orgs_of(user)
-        .await?
-        .into_iter()
-        .map(|(org, _)| org.usr_id)
-        .collect();
+    let mut groups = BTreeSet::new();
+    for (org, role) in storage.orgs_of(user).await? {
+        if crate::fields::is_org_active(Some(role.as_str())) {
+            groups.insert(org_active_group_id(&org.usr_id));
+        }
+        groups.insert(org.usr_id);
+    }
     groups.extend(storage.room_groups(user, &viewer.verified_machines).await?);
     viewer.groups = groups;
     Ok(())
