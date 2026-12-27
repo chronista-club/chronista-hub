@@ -15,15 +15,69 @@ enum HubDisplayNames {
     static func sender(
         _ msg: AppleRoomMessage,
         me: AppleMeProfile?,
-        members: [AppleMember]
+        members: [AppleMember],
+        machineHandles: [String: String] = [:]
     ) -> String {
         if let name = at(msg.senderHandle) { return name }
-        guard msg.senderKind == .human else { return msg.senderId }
+        guard msg.senderKind == .human else {
+            return at(machineHandles[msg.senderId]) ?? msg.senderId
+        }
         if let me, me.usrId == msg.senderId, let name = at(me.handle) { return name }
         if let name = at(members.first(where: { $0.memberUser == msg.senderId })?.memberHandle) {
             return name
         }
         return msg.senderId
+    }
+
+    static func enrolledMachine(_ nodeId: String, machineHandles: [String: String]) -> String {
+        if let handle = at(machineHandles[nodeId]) {
+            return "\(handle) (\(nodeId))"
+        }
+        return nodeId
+    }
+
+    static func enrolledMachineHandles(
+        machines: [String],
+        machineHandles: [String: String]
+    ) -> [String] {
+        var seen = Set<String>()
+        var out: [String] = []
+        for nodeId in machines {
+            guard let raw = machineHandles[nodeId]?.trimmingCharacters(in: .whitespacesAndNewlines),
+                  !raw.isEmpty,
+                  seen.insert(raw).inserted else {
+                continue
+            }
+            out.append(raw)
+        }
+        return out
+    }
+
+    static func resolveMessageTarget(
+        explicitTarget: String?,
+        body: String,
+        enrolledHandles: [String]
+    ) -> String? {
+        if let explicit = explicitTarget?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !explicit.isEmpty {
+            return explicit
+        }
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("@") else { return nil }
+        let afterAt = trimmed.dropFirst()
+        let tokenSub = afterAt.prefix { !$0.isWhitespace }
+        guard !tokenSub.isEmpty else { return nil }
+        let token = tokenSub.lowercased()
+        if token == "machine" { return "agent@machine" }
+        if let exact = enrolledHandles.first(where: { $0.lowercased() == token }) {
+            return "agent@\(exact)"
+        }
+        let byShort = enrolledHandles.filter { handle in
+            handle.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false)
+                .first?
+                .lowercased() == token
+        }
+        return byShort.count == 1 ? "agent@\(byShort[0])" : nil
     }
 
     static func member(_ member: AppleMember, me: AppleMeProfile?) -> String {

@@ -61,19 +61,61 @@ impl Storage {
         self.names_by_record("user", "usr_id", "handle", ids).await
     }
 
-    /// 人の発言に `senderHandle` を添える。Machine（`machine`）の発言は `None` のまま。
+    /// `node_id` (`nd_...`) → `hub_resource` (`vp-node:<node_id>`) の `handle`。
+    pub(crate) async fn handles_by_node_id(
+        &self,
+        ids: BTreeSet<String>,
+    ) -> anyhow::Result<BTreeMap<String, String>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        #[derive(Deserialize)]
+        struct Row {
+            rid: Option<String>,
+            handle: Option<String>,
+        }
+        let rids: BTreeSet<String> = ids.into_iter().map(|id| format!("vp-node:{id}")).collect();
+        let rows: Vec<Row> = self
+            .room_query(
+                "SELECT rid, handle
+                 FROM array::map($rids, |$r| type::record('hub_resource', $r))
+                 WHERE type = 'vp-node'",
+                json!({ "rids": rids }),
+            )
+            .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|r| {
+                let node_id = r.rid?.strip_prefix("vp-node:")?.to_string();
+                let handle = r.handle?.trim().to_string();
+                (!node_id.is_empty() && !handle.is_empty()).then_some((node_id, handle))
+            })
+            .collect())
+    }
+
+    /// 人の発言には `user.handle`、Machine の発言には `vp-node` の `handle` を `senderHandle` に添える。
     pub(crate) async fn attach_sender_handles(
         &self,
         messages: &mut [RoomMessage],
     ) -> anyhow::Result<()> {
-        let ids = messages
+        let human_ids = messages
             .iter()
             .filter(|m| m.sender_kind == "human")
             .map(|m| m.sender_id.clone())
             .collect();
-        let handles = self.handles_by_usr_id(ids).await?;
-        for m in messages.iter_mut().filter(|m| m.sender_kind == "human") {
-            m.sender_handle = handles.get(&m.sender_id).cloned();
+        let machine_ids = messages
+            .iter()
+            .filter(|m| m.sender_kind == "machine")
+            .map(|m| m.sender_id.clone())
+            .collect();
+        let human_handles = self.handles_by_usr_id(human_ids).await?;
+        let machine_handles = self.handles_by_node_id(machine_ids).await?;
+        for m in messages.iter_mut() {
+            m.sender_handle = match m.sender_kind.as_str() {
+                "human" => human_handles.get(&m.sender_id).cloned(),
+                "machine" => machine_handles.get(&m.sender_id).cloned(),
+                _ => None,
+            };
         }
         Ok(())
     }

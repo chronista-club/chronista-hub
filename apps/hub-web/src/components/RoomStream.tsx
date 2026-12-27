@@ -1,7 +1,13 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
 import { formatWhen } from "../format";
 import type { RoomSubscription } from "../hub";
-import { mergeMessages, type RoomMessage, senderLabel } from "../room-events";
+import {
+	enrolledMachineHandles,
+	mergeMessages,
+	type RoomMessage,
+	resolveMessageTarget,
+	senderLabel,
+} from "../room-events";
 import type { Session } from "../session";
 
 /**
@@ -20,12 +26,40 @@ export function RoomStream(props: {
 		"loading" | "live" | "revoked" | "error"
 	>("loading");
 	const [draft, setDraft] = createSignal("");
+	const [selectedTarget, setSelectedTarget] = createSignal<string | null>(null);
+	const [machineHandles, setMachineHandles] = createSignal<string[]>([]);
 	const [sending, setSending] = createSignal(false);
 	const [error, setError] = createSignal<string | null>(null);
 	let list: HTMLOListElement | undefined;
 
 	const scrollToEnd = () =>
 		queueMicrotask(() => list && (list.scrollTop = list.scrollHeight));
+
+	createEffect(
+		() => ({ hub: s.hub(), roomId: props.roomId, postable: props.postable }),
+		({ hub, roomId, postable }) => {
+			setSelectedTarget(null);
+			setMachineHandles([]);
+			if (!hub || !postable || !hub.authenticated) return;
+			let cancelled = false;
+			hub
+				.call<{
+					machines?: string[];
+					machineHandles?: Record<string, string>;
+				}>("rooms", "GetRoom", { room_id: roomId })
+				.then((detail) => {
+					if (!cancelled) {
+						setMachineHandles(
+							enrolledMachineHandles(detail.machines, detail.machineHandles),
+						);
+					}
+				})
+				.catch(() => {});
+			return () => {
+				cancelled = true;
+			};
+		},
+	);
 
 	createEffect(
 		() => ({ hub: s.hub(), roomId: props.roomId }),
@@ -67,10 +101,16 @@ export function RoomStream(props: {
 		if (!hub || !body || sending()) return;
 		setSending(true);
 		setError(null);
+		const target = resolveMessageTarget(
+			selectedTarget(),
+			body,
+			machineHandles(),
+		);
 		try {
 			const m = await hub.call<RoomMessage>("rooms", "SendMessage", {
 				room_id: props.roomId,
 				body,
+				...(target ? { target } : {}),
 			});
 			setMessages((xs) => mergeMessages(xs, [m]));
 			setDraft("");
@@ -128,6 +168,53 @@ export function RoomStream(props: {
 			</ol>
 			<Show when={props.postable && state() !== "revoked"}>
 				<form class="hub-composer" data-testid="composer" onSubmit={send}>
+					<Show when={machineHandles().length > 0}>
+						<div class="hub-target-row" data-testid="composer-targets">
+							<button
+								class="creo-btn"
+								data-variant={
+									selectedTarget() === "agent@machine" ? "secondary" : "ghost"
+								}
+								data-testid="target-agent-machine"
+								type="button"
+								aria-pressed={
+									selectedTarget() === "agent@machine" ? "true" : "false"
+								}
+								onClick={() =>
+									setSelectedTarget((prev) =>
+										prev === "agent@machine" ? null : "agent@machine",
+									)
+								}
+							>
+								→ Machine Agent
+							</button>
+							<For each={machineHandles()}>
+								{(handle) => {
+									const target = `agent@${handle}`;
+									return (
+										<button
+											class="creo-btn"
+											data-variant={
+												selectedTarget() === target ? "secondary" : "ghost"
+											}
+											data-testid={`target-machine-${handle}`}
+											type="button"
+											aria-pressed={
+												selectedTarget() === target ? "true" : "false"
+											}
+											onClick={() =>
+												setSelectedTarget((prev) =>
+													prev === target ? null : target,
+												)
+											}
+										>
+											→ @{handle}
+										</button>
+									);
+								}}
+							</For>
+						</div>
+					</Show>
 					<textarea
 						class="creo-input"
 						data-testid="composer-input"

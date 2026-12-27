@@ -45,6 +45,7 @@ flowchart LR
 - 気配インジケータ（`.presence-dot`）は `liveness === "connected"` を常時点灯、`liveness === "grace"` を緩やかな明滅で描き分ける。`@media (prefers-reduced-motion: reduce)` 環境ではアニメーションを止め、`grace` を中空リング（枠線のみ）にして動きなしで識別できるようにする。
 - `Audience.groups` には Hub サーバーの `ViewerContext.groups` と同じ識別子（Organization は `org.usrId`、Room は `room.roomId`）を入れる。
 - アクティブ Room の表示中は、受信済みメッセージの最大 `seq` が `readSeq` を上回った時点で自動的に `markRead` を送る。
+- チャット入力欄は全体宛て `→ Machine Agent`（`agent@machine`）に加え、`activeRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を導出する。チップ未選択でも本文先頭が在籍 Machine の `@<handle>`（または一意な short host `@<host>`）に一致すれば `resolveMessageTarget` で `target` を補完し、人間メンバーへの `@mention` には反応しない。Machine 発言者は `senderHandle` → `machineHandles` → `senderId` の順で表示する（人間メンバーとは混同しない）。
 
 ## ウィンドウとトレイ常駐（macOS / Windows）
 

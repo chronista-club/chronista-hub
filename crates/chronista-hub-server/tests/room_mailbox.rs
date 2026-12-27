@@ -1221,7 +1221,8 @@ async fn messages_carry_sender_handle_on_every_read_path() {
     assert!(live.contains(r#""senderHandle":"alice""#), "{live}");
 }
 
-/// handle が引けない発言（Machine・handle 未取得）は key ごと省く。公開 Room の非メンバー読取にも handle は付く。
+/// handle が引けない発言（handle 未取得・登録削除済み Machine）は key ごと省く。
+/// 登録済み Machine の発言と GetRoom には handle が付く（mem_1CiRN8bc8K9sTKcW4HMh9X）。
 #[tokio::test]
 async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads() {
     let h = hub().await;
@@ -1269,7 +1270,7 @@ async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads(
     assert_eq!(silent["senderId"], nameless.as_str());
     assert!(silent.get("senderHandle").is_none(), "{silent}");
 
-    // Machine の発言（Unison の as_machine）には付かない。
+    // 登録済み Machine の発言（Unison の as_machine）には nodes 登録の handle が付く。
     use chronista_hub_server::{config::UnisonCert, unison_server::spawn_unison_with_presence};
     use unison::ProtocolClient;
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
@@ -1298,6 +1299,16 @@ async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads(
         .await
         .unwrap();
     assert!(registered.get("error").is_none(), "{registered}");
+
+    let detail = h
+        .expect("GET", &base, "alice", Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(
+        detail["machineHandles"],
+        json!({"nd_bob": "bob-machine"}),
+        "{detail}"
+    );
+
     let rooms = client.open_channel("rooms").await.unwrap();
     let machine: Value = rooms
         .request(
@@ -1307,14 +1318,14 @@ async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads(
         .await
         .unwrap();
     assert_eq!(machine["senderKind"], "machine", "{machine}");
-    assert!(machine.get("senderHandle").is_none(), "{machine}");
+    assert_eq!(machine["senderHandle"], "bob-machine", "{machine}");
     let human: Value = rooms
         .request("SendMessage", &json!({"room_id":room,"body":"from bob"}))
         .await
         .unwrap();
     assert_eq!(human["senderHandle"], "bob", "{human}");
 
-    // 公開 Room は非メンバーも読める。読取経路でも handle が付く。
+    // 公開 Room は非メンバーも読める。読取経路でも Machine と Human の handle が付く。
     let alice = h.st.ensure_user("alice").await.unwrap().usr_id;
     h.st.update_room(
         &alice,
@@ -1336,5 +1347,28 @@ async fn sender_handle_is_omitted_when_unresolvable_and_present_on_public_reads(
         .iter()
         .map(|m| m.get("senderHandle").cloned())
         .collect();
-    assert_eq!(by_seq, vec![None, None, Some(json!("bob"))], "{page}");
+    assert_eq!(
+        by_seq,
+        vec![None, Some(json!("bob-machine")), Some(json!("bob"))],
+        "{page}"
+    );
+
+    // Machine が Unregister されて hub_resource から消えた後は key ごと省かれる。
+    let unreg: Value = nodes
+        .request("Unregister", &json!({"node_id":"nd_bob"}))
+        .await
+        .unwrap();
+    assert!(unreg.get("error").is_none(), "{unreg}");
+    let detail_after = h
+        .expect("GET", &base, "alice", Value::Null, StatusCode::OK)
+        .await;
+    assert_eq!(detail_after["machineHandles"], json!({}), "{detail_after}");
+    let page_after = h
+        .expect("GET", &url, "carol", Value::Null, StatusCode::OK)
+        .await;
+    assert!(
+        page_after["messages"][1].get("senderHandle").is_none(),
+        "{page_after}"
+    );
+    server.shutdown().await.unwrap();
 }

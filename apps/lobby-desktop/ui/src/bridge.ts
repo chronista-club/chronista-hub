@@ -125,6 +125,8 @@ export interface Room {
 export interface RoomDetail extends Room {
   members: Member[];
   machines: string[];
+  /** protocol 0.16.0: 在籍 Machine の表示用 handle（`{ nodeId: handle }`）。旧サーバーは省略。 */
+  machineHandles?: Record<string, string>;
   invites: Invite[];
 }
 
@@ -139,7 +141,7 @@ export interface RoomMessage {
   deleted: boolean;
   createdAt: string;
   deletedAt: string | null;
-  /** protocol 0.14.0: 人の発言の表示用 handle（Machine・handle 無し・旧サーバーは省略）。`senderId` が正本。 */
+  /** protocol 0.14.0/0.16.0: 表示用 handle（人は `user.handle`、Machine は `nodes` の `handle`。未解決・旧 Hub は省略）。`senderId` が正本。 */
   senderHandle?: string | null;
 }
 
@@ -275,23 +277,76 @@ export function atHandle(handle: string | null | undefined): string | null {
 }
 
 /**
- * 発言者の表示名。Hub が添えた `senderHandle` → 自分 → Room メンバー → `senderId` の順。
- * ID は認可・同一性の正本なので、ここは表示だけを決める。
+ * 発言者の表示名。Hub が添えた `senderHandle` →（Machine は `machineHandles` / 人は自分 → Room メンバー）→ `senderId` の順。
+ * ID は認可・同一性の正本なので、ここは表示だけを決める。Machine を人として解決しない。
  */
 export function senderLabel(
   msg: RoomMessage,
   me: MeProfile | null | undefined,
   members: readonly Member[] = [],
+  machineHandles?: Readonly<Record<string, string>>,
 ): string {
   const hub = atHandle(msg.senderHandle);
   if (hub) return hub;
-  if (msg.senderKind !== "human") return msg.senderId;
+  if (msg.senderKind !== "human") {
+    return atHandle(machineHandles?.[msg.senderId]) ?? msg.senderId;
+  }
   if (me && me.usrId === msg.senderId) {
     const mine = atHandle(me.handle);
     if (mine) return mine;
   }
   const member = members.find((m) => m.memberUser === msg.senderId);
   return atHandle(member?.memberHandle) ?? msg.senderId;
+}
+
+/** Room 管理ドロワーの在籍 Machine 表示名（`@handle (nd_...)`、無ければ `nd_...`）。 */
+export function enrolledMachineLabel(
+  nodeId: string,
+  machineHandles?: Readonly<Record<string, string>>,
+): string {
+  const handle = atHandle(machineHandles?.[nodeId]);
+  return handle ? `${handle} (${nodeId})` : nodeId;
+}
+
+/** Room に在籍する Machine の重複なし handle 一覧（登録順）。 */
+export function enrolledMachineHandles(
+  detail: Pick<RoomDetail, "machines" | "machineHandles"> | null | undefined,
+): string[] {
+  if (!detail?.machineHandles) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const nodeId of detail.machines) {
+    const h = detail.machineHandles[nodeId]?.trim();
+    if (h && !seen.has(h)) {
+      seen.add(h);
+      out.push(h);
+    }
+  }
+  return out;
+}
+
+/**
+ * 明示選択された target が無ければ、本文先頭の `@<machine>` メンションから
+ * 在籍 Machine の `agent@<handle>`（または `@machine` → `agent@machine`）を導出する。
+ * 人間のメンバー `@carol` 等には反応しない。
+ */
+export function resolveMessageTarget(
+  explicitTarget: string | null | undefined,
+  body: string,
+  enrolledHandles: readonly string[],
+): string | null {
+  const explicit = explicitTarget?.trim();
+  if (explicit) return explicit;
+  const match = body.trim().match(/^@([^\s]+)(?:\s|$)/);
+  if (!match) return null;
+  const token = match[1].toLowerCase();
+  if (token === "machine") return "agent@machine";
+  const exact = enrolledHandles.find((h) => h.toLowerCase() === token);
+  if (exact) return `agent@${exact}`;
+  const byShortHost = enrolledHandles.filter(
+    (h) => h.split(".")[0]?.toLowerCase() === token,
+  );
+  return byShortHost.length === 1 ? `agent@${byShortHost[0]}` : null;
 }
 
 /** メンバー一覧の表示名（`memberHandle` → 自分 → ID）。 */

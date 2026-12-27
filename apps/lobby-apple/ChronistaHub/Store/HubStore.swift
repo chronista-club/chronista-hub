@@ -145,6 +145,7 @@ public final class HubStore: ObservableObject {
     // Active room conversation & detail inspector drafts
     @Published public var messageDraft: String = ""
     @Published public var targetAgentMachine: Bool = false
+    @Published public var selectedMachineHandle: String?
     @Published public var customTargetDraft: String = ""
     @Published public var showCustomTarget: Bool = false
     @Published public var showRoomDetail: Bool = false
@@ -351,9 +352,25 @@ public final class HubStore: ObservableObject {
         return false
     }
 
+    public var activeRoomMachineHandles: [String] {
+        guard let active = snapshot.activeRoom,
+              let detail = hostState.activeRoomDetail,
+              detail.room.roomId == active.roomId else {
+            return []
+        }
+        return HubDisplayNames.enrolledMachineHandles(
+            machines: detail.machines,
+            machineHandles: detail.machineHandles
+        )
+    }
+
     public var activeTarget: String? {
         if targetAgentMachine {
             return "agent@machine"
+        }
+        if let picked = selectedMachineHandle,
+           activeRoomMachineHandles.contains(picked) {
+            return "agent@\(picked)"
         }
         let custom = customTargetDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         return (showCustomTarget && !custom.isEmpty) ? custom : nil
@@ -512,6 +529,7 @@ public final class HubStore: ObservableObject {
         roomOrgDraft = ""
         messageDraft = ""
         targetAgentMachine = false
+        selectedMachineHandle = nil
         customTargetDraft = ""
         showCustomTarget = false
         showRoomDetail = false
@@ -1102,7 +1120,11 @@ public final class HubStore: ObservableObject {
         guard let roomId = activeRoom?.roomId else { return }
         let body = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
-        let target = activeTarget
+        let target = HubDisplayNames.resolveMessageTarget(
+            explicitTarget: activeTarget,
+            body: body,
+            enrolledHandles: activeRoomMachineHandles
+        )
         Task {
             do {
                 try await controller.sendMessage(roomId: roomId, body: body, target: target)

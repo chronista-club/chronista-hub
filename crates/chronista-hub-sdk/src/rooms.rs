@@ -1,4 +1,6 @@
 //! Organization, Room and durable mailbox clients. Subscriptions own dedicated channels.
+use std::collections::BTreeMap;
+
 use reqwest::{Method, Url};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
@@ -149,6 +151,10 @@ pub struct RoomDetail {
     pub room: Room,
     pub members: Vec<Member>,
     pub machines: Vec<String>,
+    /// Display-only `{ node_id: handle }` map for enrolled Machines registered in `nodes`
+    /// (protocol 0.16.0). Empty on older servers; `machines` (`nd_...`) stays the identity.
+    #[serde(default, rename = "machineHandles")]
+    pub machine_handles: BTreeMap<String, String>,
     pub invites: Vec<Invite>,
 }
 
@@ -173,8 +179,9 @@ pub struct RoomMessage {
     pub deleted: bool,
     pub created_at: String,
     pub deleted_at: Option<String>,
-    /// Display-only `@handle` of a human sender (protocol 0.14.0). `None` for Machine senders,
-    /// handle-less users and older servers; `sender_id` stays the identity.
+    /// Display-only handle of the sender (`user.handle` for Human senders since 0.14.0,
+    /// registered `nodes` handle for Machine senders since 0.16.0). `None` when unresolvable
+    /// or on older servers; `sender_id` stays the identity.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sender_handle: Option<String>,
 }
@@ -809,6 +816,12 @@ mod display_name_tests {
             serde_json::from_value(json!({"memberUser":"usr_1","role":"owner","joinedAt":"t"}))
                 .unwrap();
         assert_eq!(member.member_handle, None);
+        let detail: RoomDetail = serde_json::from_value(json!({
+            "roomId":"rm_1","name":"Studio","orgUser":null,"createdBy":"usr_1","createdAt":"t",
+            "members":[],"machines":["nd_1"],"invites":[]
+        }))
+        .unwrap();
+        assert!(detail.machine_handles.is_empty());
     }
 
     #[test]

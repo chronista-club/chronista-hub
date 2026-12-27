@@ -9,19 +9,63 @@ export interface RoomMessage {
   deleted: boolean;
   createdAt: string;
   deletedAt: string | null;
-  /** protocol 0.14.0: 人の発言の表示用 handle（Machine・handle 無し・旧 Hub は省略）。`senderId` が正本。 */
+  /** protocol 0.14.0/0.16.0: 表示用 handle（人は `user.handle`、Machine は `nodes` の `handle`。未解決・旧 Hub は省略）。`senderId` が正本。 */
   senderHandle?: string | null;
 }
 
 /**
  * 送り手の表示。自分は「あなた」、人は Hub が添えた `@handle`、
- * handle が無い（旧 Hub・未取得）ときだけ短い ID に落とす。Machine の発言は人として解決しない。
+ * handle が無い（旧 Hub・未取得）ときだけ短い ID に落とす。
+ * Machine の発言は人として解決せず、マシン handle があれば `(Machine)` 付きで示す。
  */
 export function senderLabel(m: RoomMessage, myId: string | undefined): string {
-  if (m.senderKind !== "human") return "Machine";
+  if (m.senderKind !== "human") {
+    return m.senderHandle ? `@${m.senderHandle} (Machine)` : "Machine";
+  }
   if (myId && m.senderId === myId) return "あなた";
   if (m.senderHandle) return `@${m.senderHandle}`;
   return `…${m.senderId.slice(-4)}`;
+}
+
+/** Room に在籍する Machine の重複なし handle 一覧（登録順）。 */
+export function enrolledMachineHandles(
+  machines: readonly string[] | undefined,
+  machineHandles: Readonly<Record<string, string>> | undefined,
+): string[] {
+  if (!machines || !machineHandles) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const nodeId of machines) {
+    const h = machineHandles[nodeId]?.trim();
+    if (h && !seen.has(h)) {
+      seen.add(h);
+      out.push(h);
+    }
+  }
+  return out;
+}
+
+/**
+ * 明示選択された target が無ければ、本文先頭の `@<machine>` メンションから
+ * 在籍 Machine の `agent@<handle>`（または `@machine` → `agent@machine`）を導出する。
+ */
+export function resolveMessageTarget(
+  explicitTarget: string | null | undefined,
+  body: string,
+  enrolledHandles: readonly string[],
+): string | null {
+  const explicit = explicitTarget?.trim();
+  if (explicit) return explicit;
+  const match = body.trim().match(/^@([^\s]+)(?:\s|$)/);
+  if (!match) return null;
+  const token = match[1].toLowerCase();
+  if (token === "machine") return "agent@machine";
+  const exact = enrolledHandles.find((h) => h.toLowerCase() === token);
+  if (exact) return `agent@${exact}`;
+  const byShortHost = enrolledHandles.filter(
+    (h) => h.split(".")[0]?.toLowerCase() === token,
+  );
+  return byShortHost.length === 1 ? `agent@${byShortHost[0]}` : null;
 }
 
 export interface RoomSnapshot {
