@@ -142,6 +142,22 @@ public final class HubStore: ObservableObject {
     @Published public var roomNameDraft: String = ""
     @Published public var roomOrgDraft: String = ""
 
+    // Field creation drafts
+    @Published public var showNewField: Bool = false
+    @Published public var fieldTitleDraft: String = ""
+    @Published public var fieldSlugDraft: String = ""
+    @Published public var fieldOwnerDraft: String = "" {
+        didSet {
+            if fieldOwnerDraft != oldValue,
+               !fieldRoomDraft.isEmpty,
+               !eligibleFieldRooms.contains(where: { $0.roomId == fieldRoomDraft }) {
+                fieldRoomDraft = ""
+            }
+        }
+    }
+    @Published public var fieldVisibilityDraft: AppleVisibility = .private
+    @Published public var fieldRoomDraft: String = ""
+
     // Active room conversation & detail inspector drafts
     @Published public var messageDraft: String = ""
     @Published public var targetAgentMachine: Bool = false
@@ -281,6 +297,31 @@ public final class HubStore: ObservableObject {
         }
     }
 
+    public static func normalizeFieldSlug(_ raw: String) -> String {
+        let norm = raw
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "〜", with: "~")
+            .replacingOccurrences(of: "～", with: "~")
+        let tail: String
+        if norm.contains("~") {
+            tail = String(norm.split(separator: "~", omittingEmptySubsequences: false).last ?? "")
+        } else {
+            tail = norm
+        }
+        return tail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
+
+    private static func isValidFieldSlug(_ slug: String) -> Bool {
+        guard !slug.isEmpty, slug.utf8.count <= 63, !slug.hasPrefix("-") else {
+            return false
+        }
+        return slug.utf8.allSatisfy { b in
+            (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z"))
+                || (b >= UInt8(ascii: "0") && b <= UInt8(ascii: "9"))
+                || b == UInt8(ascii: "-")
+        }
+    }
+
     // MARK: - Computed Properties
 
     /// 保存値 `{family}-{mode}` を 2 軸に分解したもの (mode = system / light / dark)。
@@ -307,7 +348,8 @@ public final class HubStore: ObservableObject {
             name: active.roomId,
             orgUser: nil,
             createdBy: "",
-            createdAt: ""
+            createdAt: "",
+            kind: "standard"
         )
     }
 
@@ -327,6 +369,46 @@ public final class HubStore: ObservableObject {
 
     public var orgByUsrId: [String: AppleOrganization] {
         Dictionary(uniqueKeysWithValues: snapshot.orgs.map { ($0.usrId, $0) })
+    }
+
+    public var manageableOrgs: [AppleOrganization] {
+        snapshot.orgs.filter { HubOrgRoles.canManage($0.role) }
+    }
+
+    public var eligibleFieldRooms: [AppleRoom] {
+        let owner = fieldOwnerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let standardRooms = snapshot.rooms.filter {
+            $0.kind == "standard" || $0.kind.isEmpty
+        }
+        if !owner.isEmpty {
+            guard let selectedOrg = snapshot.orgs.first(where: { $0.handle == owner }) else {
+                return []
+            }
+            return standardRooms.filter { $0.orgUser == selectedOrg.usrId }
+        }
+        guard let myId = me?.usrId else { return [] }
+        return standardRooms.filter {
+            ($0.orgUser == nil || $0.orgUser?.isEmpty == true) && $0.createdBy == myId
+        }
+    }
+
+    public var unmatchedLiveFields: [AppleFieldEntry] {
+        let addresses = Set(snapshot.fieldRecords.map(\.canonicalAddress))
+        return snapshot.fields.filter { !addresses.contains($0.id) }
+    }
+
+    public var totalFieldsCount: Int {
+        snapshot.fieldRecords.count + unmatchedLiveFields.count
+    }
+
+    public func canManageField(_ field: AppleFieldRecord) -> Bool {
+        if let myId = me?.usrId, myId == field.ownerUser {
+            return true
+        }
+        let org = snapshot.orgs.first {
+            $0.usrId == field.ownerUser || $0.handle == field.ownerHandle
+        }
+        return HubOrgRoles.canManage(org?.role)
     }
 
     public var ownedMachines: [AppleMachineEntry] {
@@ -442,6 +524,16 @@ public final class HubStore: ObservableObject {
            !newState.snapshot.orgs.contains(where: { $0.handle == roomOrgDraft }) {
             roomOrgDraft = ""
         }
+        if !fieldOwnerDraft.isEmpty,
+           !newState.snapshot.orgs.contains(where: {
+               $0.handle == fieldOwnerDraft && HubOrgRoles.canManage($0.role)
+           }) {
+            fieldOwnerDraft = ""
+        }
+        if !fieldRoomDraft.isEmpty,
+           !eligibleFieldRooms.contains(where: { $0.roomId == fieldRoomDraft }) {
+            fieldRoomDraft = ""
+        }
 
         let pruned = Self.pruneSharedGroups(
             sharedGroups,
@@ -500,7 +592,7 @@ public final class HubStore: ObservableObject {
         switch event {
         case .roomRevoked(let roomId):
             showRoomDetail = false
-            notice = HubNotice(tone: .info, text: "Room (\(roomId)) へのアクセスが終了しました。")
+            notice = HubNotice(tone: .info, text: "Channel (\(roomId)) へのアクセスが終了しました。")
         case .authenticationFailed(let message):
             notice = HubNotice(tone: .error, text: "認証エラー: \(message)")
         case .error(let message):
@@ -527,6 +619,12 @@ public final class HubStore: ObservableObject {
         showNewRoom = false
         roomNameDraft = ""
         roomOrgDraft = ""
+        showNewField = false
+        fieldTitleDraft = ""
+        fieldSlugDraft = ""
+        fieldOwnerDraft = ""
+        fieldVisibilityDraft = .private
+        fieldRoomDraft = ""
         messageDraft = ""
         targetAgentMachine = false
         selectedMachineHandle = nil
@@ -847,7 +945,7 @@ public final class HubStore: ObservableObject {
                     doorPickerMode = .shared
                     notice = HubNotice(
                         tone: .info,
-                        text: "指定公開にするには Organization または Room に参加してください。"
+                        text: "指定公開にするには Organization または Channel に参加してください。"
                     )
                     return
                 }
@@ -938,7 +1036,7 @@ public final class HubStore: ObservableObject {
         if targetVis == .shared && validShared.isEmpty {
             notice = HubNotice(
                 tone: .info,
-                text: "公開先の Organization または Room を 1 つ以上選んでください。"
+                text: "公開先の Organization または Channel を 1 つ以上選んでください。"
             )
             return
         }
@@ -1064,6 +1162,67 @@ public final class HubStore: ObservableObject {
             } catch {
                 reportError(error)
             }
+        }
+    }
+
+    public func submitCreateField() {
+        let title = fieldTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let slug = Self.normalizeFieldSlug(fieldSlugDraft)
+        guard !title.isEmpty, Self.isValidFieldSlug(slug) else {
+            notice = HubNotice(
+                tone: .error,
+                text: "Field 名と ~slug（小文字英数とハイフン）を入力してください。"
+            )
+            return
+        }
+        let ownerTrimmed = fieldOwnerDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let owner: String? = ownerTrimmed.isEmpty ? nil : ownerTrimmed
+        let roomTrimmed = fieldRoomDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let roomId: String? = (!roomTrimmed.isEmpty && eligibleFieldRooms.contains(where: { $0.roomId == roomTrimmed }))
+            ? roomTrimmed
+            : nil
+        let visibility = fieldVisibilityDraft
+        Task {
+            do {
+                try await controller.createField(
+                    handle: owner,
+                    slug: slug,
+                    title: title,
+                    description: nil,
+                    visibility: visibility,
+                    roomId: roomId
+                )
+                fieldTitleDraft = ""
+                fieldSlugDraft = ""
+                fieldOwnerDraft = ""
+                fieldVisibilityDraft = .private
+                fieldRoomDraft = ""
+                showNewField = false
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func deleteField(_ field: String) {
+        let trimmed = field.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        Task {
+            do {
+                try await controller.deleteField(field: trimmed)
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
+    public func openFieldInBrowser(_ canonicalAddress: String) {
+        do {
+            let validated = try controller.fieldVenueUrl(canonicalAddress: canonicalAddress)
+            guard let url = URL(string: validated) else { return }
+            UIApplication.shared.open(url)
+        } catch {
+            reportError(error)
         }
     }
 

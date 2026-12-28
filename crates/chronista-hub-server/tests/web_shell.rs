@@ -431,3 +431,113 @@ async fn brand_icons_are_linked_in_head_and_served_as_immutable_png() {
         assert_eq!((width, height), (px, px), "{href}");
     }
 }
+
+// mem_1CiPkzbEzrsoKoV8eSGufr (Slice F3): `/@handle~slug` の会場案内シェル・個別 OGP・301 正規化・非公開存在非開示。
+#[tokio::test]
+async fn field_venue_shell_carries_public_ogp_hides_private_existence_and_redirects_old_handles() {
+    use chronista_hub_server::model::Visibility;
+    use chronista_hub_server::storage::NewField;
+
+    let w = web("shell_field_venue", Some(configured())).await;
+    let usr = w.st.ensure_user("venue-owner").await.unwrap().usr_id;
+    w.st.claim_handle(&usr, "oldstage").await.unwrap();
+
+    // 公開 Field と非公開 Field を作成
+    w.st.create_field(NewField {
+        owner_user: usr.clone(),
+        slug: "party2027".into(),
+        title: "Midnight Burst <Live>".into(),
+        description: Some("22:00 開演のオープンフロア".into()),
+        visibility: Visibility::Public,
+        audience: None,
+        room_id: None,
+        performer_users: vec![],
+        created_by: usr.clone(),
+    })
+    .await
+    .unwrap();
+    w.st.create_field(NewField {
+        owner_user: usr.clone(),
+        slug: "backstage".into(),
+        title: "Secret Rehearsal".into(),
+        description: Some("非公開リハーサル情報".into()),
+        visibility: Visibility::Private,
+        audience: None,
+        room_id: None,
+        performer_users: vec![],
+        created_by: usr.clone(),
+    })
+    .await
+    .unwrap();
+
+    // handle 改名（oldstage -> newstage）
+    w.st.rename_handle(&usr, "oldstage", "newstage")
+        .await
+        .unwrap();
+
+    // 1. 旧 handle・大文字・全角チルダ（〜 / ～）・末尾スラッシュは正規 `/@newstage~party2027` へ 301 (no-store)
+    for (asked, expected) in [
+        ("/@oldstage~party2027", "/@newstage~party2027"),
+        ("/@NewStage~Party2027", "/@newstage~party2027"),
+        ("/@newstage/%E3%80%9Cparty2027", ""), // sanity: slash stays publication path
+        ("/@newstage%E3%80%9Cparty2027", "/@newstage~party2027"),
+        ("/@newstage%EF%BD%9Eparty2027", "/@newstage~party2027"),
+        ("/@newstage~party2027/", "/@newstage~party2027"),
+    ] {
+        if expected.is_empty() {
+            continue;
+        }
+        let (status, headers, _) = w.page(asked).await;
+        assert_eq!(status, StatusCode::MOVED_PERMANENTLY, "{asked}");
+        assert_eq!(headers["location"], expected, "{asked}");
+        assert_eq!(headers["cache-control"], "no-store", "{asked}");
+    }
+
+    // 2. 公開 Field はイベント個別の OGP（og:title, og:description, og:url）とエスケープ済み SSR を返す
+    let (status, headers, body) = w.page("/@newstage~party2027").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_strict_csp(&headers);
+    assert_eq!(body.matches("<script").count(), 2, "{body}");
+    assert!(
+        body.contains(
+            "<meta property=\"og:title\" content=\"Midnight Burst &lt;Live&gt; (@newstage~party2027)\">"
+        ),
+        "{body}"
+    );
+    assert!(
+        body.contains("<meta property=\"og:description\" content=\"22:00 開演のオープンフロア\">"),
+        "{body}"
+    );
+    assert!(
+        body.contains(
+            "<meta property=\"og:url\" content=\"https://hub.chronista.club/@newstage~party2027\">"
+        ),
+        "{body}"
+    );
+    let cfg = cfg_of(&body);
+    assert_eq!(cfg["route"]["page"], "field");
+    assert_eq!(cfg["route"]["handle"], "newstage");
+    assert_eq!(cfg["route"]["slug"], "party2027");
+
+    // 3. 非公開 Field は SSR / OGP にタイトル・説明を一切漏らさず、未作成 slug と同一の汎用シェルを返す
+    //    （ブラウザ側でログイン済み Unison GetField が認可を判定でき、未認証 HTTP プローブには存在有無も漏れない）
+    let (s_priv, _, b_priv) = w.page("/@newstage~backstage").await;
+    let (s_none, _, b_none) = w.page("/@newstage~nonexistent").await;
+    assert_eq!(s_priv, StatusCode::OK);
+    assert_eq!(s_none, StatusCode::OK);
+    assert!(!b_priv.contains("Secret Rehearsal"), "{b_priv}");
+    assert!(!b_priv.contains("非公開リハーサル情報"), "{b_priv}");
+    assert!(
+        b_priv.contains("<meta property=\"og:title\" content=\"@newstage~backstage\">"),
+        "{b_priv}"
+    );
+    assert_eq!(cfg_of(&b_priv)["route"]["page"], "field");
+    assert_eq!(cfg_of(&b_none)["route"]["page"], "field");
+
+    // 4. 存在しない owner handle や不正 slug は 404
+    for bad in ["/@ghost~party2027", "/@newstage~-bad"] {
+        let (s, _, b) = w.page(bad).await;
+        assert_eq!(s, StatusCode::NOT_FOUND, "{bad}");
+        assert_eq!(cfg_of(&b)["route"]["page"], "notFound", "{bad}");
+    }
+}

@@ -3,8 +3,9 @@
 use std::collections::BTreeMap;
 
 use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, HumanSummary, Invite, Liveness, MachineSummary, MeProfile,
-    Organization, PresenceCard, PresenceKind, PresenceSummary, Room, RoomMessage, Visibility,
+    Audience, ClubFieldSummary, FieldLiveness, FieldRecord, HumanSummary, Invite, Liveness,
+    MachineSummary, MeProfile, Organization, PresenceCard, PresenceKind, PresenceSummary, Room,
+    RoomMessage, Visibility,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,8 +80,43 @@ pub struct LobbySnapshot {
     pub humans: Vec<HumanEntry>,
     pub machines: Vec<MachineEntry>,
     pub fields: Vec<FieldEntry>,
+    #[serde(default)]
+    pub field_records: Vec<FieldRecord>,
     pub my_presence: Option<DesiredPresence>,
     pub active_room: Option<ActiveRoom>,
+}
+
+pub(crate) fn merge_field_liveness(
+    ledger: &[FieldRecord],
+    live: &[FieldEntry],
+) -> Vec<FieldRecord> {
+    ledger
+        .iter()
+        .map(|record| {
+            let mut out = record.clone();
+            match live
+                .iter()
+                .find(|entry| entry.id == record.canonical_address)
+            {
+                Some(entry) => {
+                    out.liveness = match entry.liveness {
+                        Liveness::Connected => FieldLiveness::Connected,
+                        Liveness::Grace => FieldLiveness::Grace,
+                    };
+                    out.grace_until = entry.grace_until;
+                    out.occupancy = entry.summary.occupancy;
+                    out.performer = entry.summary.performer.clone();
+                }
+                None => {
+                    out.liveness = FieldLiveness::Offline;
+                    out.grace_until = None;
+                    out.occupancy = None;
+                    out.performer = None;
+                }
+            }
+            out
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,5 +393,76 @@ mod tests {
         b.observe_last_seq(9);
         b.observe_last_seq(1);
         assert_eq!(b.view().last_seq, 9);
+    }
+
+    #[test]
+    fn merge_field_liveness_overlays_live_presence_on_ledger_records() {
+        use chronista_hub_sdk::{FieldLiveness, FieldRecord};
+
+        let ledger = vec![FieldRecord {
+            field_id: "fld_1".into(),
+            owner_user: "usr_o".into(),
+            owner_handle: "anycreative".into(),
+            slug: "party2027".into(),
+            canonical_address: "@anycreative~party2027".into(),
+            title: "Midnight Burst".into(),
+            description: Some("Open floor".into()),
+            visibility: Visibility::Public,
+            room_id: None,
+            liveness: FieldLiveness::Offline,
+            grace_until: None,
+            occupancy: None,
+            performer: None,
+            created_by: "usr_o".into(),
+            created_at: "t".into(),
+            updated_at: "t".into(),
+            audience: None,
+            performer_users: None,
+        }];
+        let mut roster = Roster::default();
+        assert_eq!(
+            merge_field_liveness(&ledger, &roster.fields())[0].liveness,
+            FieldLiveness::Offline
+        );
+
+        roster.upsert(card(
+            PresenceKind::ClubField,
+            "@anycreative~party2027",
+            PresenceSummary::ClubField(ClubFieldSummary {
+                title: Some("Midnight Burst".into()),
+                occupancy: Some(9),
+                performer: Some("DJ Mako".into()),
+                endpoint: None,
+            }),
+        ));
+        let lit = merge_field_liveness(&ledger, &roster.fields());
+        assert_eq!(lit[0].liveness, FieldLiveness::Connected);
+        assert_eq!(lit[0].occupancy, Some(9));
+        assert_eq!(lit[0].performer.as_deref(), Some("DJ Mako"));
+
+        let mut grace_card = card(
+            PresenceKind::ClubField,
+            "@anycreative~party2027",
+            PresenceSummary::ClubField(ClubFieldSummary {
+                title: Some("Midnight Burst".into()),
+                occupancy: Some(4),
+                performer: Some("DJ Mako".into()),
+                endpoint: None,
+            }),
+        );
+        grace_card.liveness = Liveness::Grace;
+        grace_card.grace_until = Some(1700000060);
+        roster.upsert(grace_card);
+        let gr = merge_field_liveness(&ledger, &roster.fields());
+        assert_eq!(gr[0].liveness, FieldLiveness::Grace);
+        assert_eq!(gr[0].grace_until, Some(1700000060));
+        assert_eq!(gr[0].occupancy, Some(4));
+
+        roster.remove(PresenceKind::ClubField, "@anycreative~party2027");
+        let off = merge_field_liveness(&ledger, &roster.fields());
+        assert_eq!(off[0].liveness, FieldLiveness::Offline);
+        assert_eq!(off[0].grace_until, None);
+        assert_eq!(off[0].occupancy, None);
+        assert_eq!(off[0].performer, None);
     }
 }

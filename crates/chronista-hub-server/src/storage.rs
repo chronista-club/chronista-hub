@@ -3,8 +3,12 @@ pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, R
 mod display;
 mod rooms;
 pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault, RoomOptions, RoomPatch};
+mod fields;
 mod front_door;
 mod persona;
+pub use fields::{
+    FieldPatch, FieldRow, NewField, validate_field_description, validate_field_title,
+};
 pub use front_door::{
     ActivityItem, ActivityPage, FrontSettings, FrontSettingsPatch, MAX_ACTIVITY_LIMIT, PinnedLink,
     valid_activity_kind, valid_item_key,
@@ -159,11 +163,15 @@ impl From<AppEntry> for AppRow {
 #[derive(Clone)]
 pub struct Storage {
     db: Db,
+    signer_cache: std::sync::Arc<tokio::sync::OnceCell<std::sync::Arc<crate::fields::FieldSigner>>>,
 }
 
 impl Storage {
     pub fn new(db: Db) -> Self {
-        Self { db }
+        Self {
+            db,
+            signer_cache: std::sync::Arc::new(tokio::sync::OnceCell::new()),
+        }
     }
 
     pub fn db(&self) -> &Db {

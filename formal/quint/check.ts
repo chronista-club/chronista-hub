@@ -102,6 +102,19 @@ const models = [
   ignoreDirectToggle: ["inv_no_direct_open_when_closed", "allInvariants"],
   postWithoutMembership: ["inv_only_members_post", "allInvariants"],
  }},
+ { file: "fields.qnt", scenarios: 6, invariants: [
+  "inv_live_implies_registered_ledger", "inv_only_authorized_host_opens_session",
+  "inv_explicit_close_stops_join", "inv_no_unauthorized_join_issue",
+  "inv_performer_token_only_for_performers", "allInvariants"
+ ], modes: {
+  fieldsCurrent: [],
+  // 未登録の Field で OpenSession を許すと、台帳未登録で LIVE になり未認可 Join も起き得る。
+  autoCreateOnOpen: ["inv_live_implies_registered_ledger", "inv_no_unauthorized_join_issue", "allInvariants"],
+  outsiderCanHost: ["inv_only_authorized_host_opens_session", "allInvariants"],
+  closeEntersGrace: ["inv_explicit_close_stops_join", "allInvariants"],
+  staleAuthzOnJoin: ["inv_no_unauthorized_join_issue", "allInvariants"],
+  laxPerformerRole: ["inv_performer_token_only_for_performers", "allInvariants"],
+ }},
 ];
 for (const model of models) {
   const MODEL = fileURLToPath(new URL(model.file, import.meta.url));

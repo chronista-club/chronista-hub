@@ -7,8 +7,13 @@ use axum::response::{IntoResponse, Response};
 use serde_json::json;
 
 use crate::app::{AppError, AppState};
-use crate::model::{canonical_handle, canonical_slug};
+use crate::fields::parse_field_address;
+use crate::model::{Visibility, canonical_handle, canonical_slug};
 use crate::web::{Shell, escape, render};
+
+fn has_field_tilde(at: &str) -> bool {
+    at.contains(['~', '〜', '～'])
+}
 
 fn handle_of(at: &str) -> Option<String> {
     at.strip_prefix('@').and_then(canonical_handle)
@@ -34,6 +39,12 @@ fn canonical_path(at: &str, slug: Option<&str>) -> Option<String> {
 }
 
 pub async fn profile_slash(State(st): State<AppState>, Path(at): Path<String>) -> Response {
+    if has_field_tilde(&at) {
+        return match parse_field_address(&at) {
+            Some((h, slug)) => moved(format!("/@{h}~{slug}")),
+            None => crate::web::not_found(&st).await,
+        };
+    }
     match canonical_path(&at, None) {
         Some(p) => moved(p),
         None => crate::web::not_found(&st).await,
@@ -50,10 +61,84 @@ pub async fn publication_slash(
     }
 }
 
+async fn field_venue(st: &AppState, at: &str) -> Result<Response, AppError> {
+    let Some((h, slug)) = parse_field_address(at) else {
+        return Ok(crate::web::not_found(st).await);
+    };
+    let canonical = format!("/@{h}~{slug}");
+    if canonical != format!("/{at}") {
+        return Ok(moved(canonical));
+    }
+    let Some(u) = st.storage.get_user_by_handle(&h).await? else {
+        return Ok(
+            match st
+                .storage
+                .resolve_moved_handle(&h)
+                .await?
+                .and_then(|u| u.handle)
+            {
+                Some(new) => moved(format!("/@{new}~{slug}")),
+                None => crate::web::not_found(st).await,
+            },
+        );
+    };
+    let Some(p) = u.public() else {
+        return Ok(crate::web::not_found(st).await);
+    };
+    let address = format!("@{}~{}", p.handle, slug);
+    let public_field = st
+        .storage
+        .get_field_by_owner_slug(&u.usr_id, &slug)
+        .await?
+        .filter(|f| f.visibility == Visibility::Public);
+
+    let (title, description, ssr) = match public_field {
+        Some(f) => {
+            let title = format!("{} ({address})", f.title);
+            let desc = f
+                .description
+                .clone()
+                .unwrap_or_else(|| format!("{address} — Chronista Hub"));
+            let desc_html = match f.description.as_deref() {
+                Some(d) if !d.is_empty() => format!("<p>{}</p>", escape(d)),
+                _ => String::new(),
+            };
+            let ssr = format!(
+                "<h1>{name}</h1><p class=\"note\"><a href=\"/@{handle}\">@{handle}</a> · {addr}</p>{desc_html}",
+                name = escape(&f.title),
+                handle = escape(&p.handle),
+                addr = escape(&address),
+            );
+            (title, desc, ssr)
+        }
+        None => {
+            let ssr = format!(
+                "<h1>{addr}</h1><p class=\"note\"><a href=\"/@{handle}\">@{handle}</a></p>",
+                addr = escape(&address),
+                handle = escape(&p.handle),
+            );
+            (address, "Chronista Hub".to_string(), ssr)
+        }
+    };
+
+    let mut shell = Shell::new(
+        StatusCode::OK,
+        json!({ "page": "field", "handle": p.handle, "slug": slug }),
+        title,
+    );
+    shell.description = description;
+    shell.path = Some(format!("/@{}~{}", p.handle, slug));
+    shell.ssr = ssr;
+    Ok(render(st, shell).await)
+}
+
 pub async fn profile(
     State(st): State<AppState>,
     Path(at): Path<String>,
 ) -> Result<Response, AppError> {
+    if has_field_tilde(&at) {
+        return field_venue(&st, &at).await;
+    }
     let Some(path) = canonical_path(&at, None) else {
         return Ok(crate::web::not_found(&st).await);
     };

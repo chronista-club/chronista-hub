@@ -119,11 +119,20 @@ impl ProductTokenStore {
         })
     }
 
+    pub fn hash_of(plaintext: &str) -> Option<String> {
+        plaintext
+            .starts_with(TOKEN_PREFIX)
+            .then(|| hash_token(plaintext))
+    }
+
     pub async fn verify(&self, plaintext: &str) -> anyhow::Result<Option<Principal>> {
-        if !plaintext.starts_with(TOKEN_PREFIX) {
+        let Some(hash) = Self::hash_of(plaintext) else {
             return Ok(None);
-        }
-        let hash = hash_token(plaintext);
+        };
+        self.verify_hash(&hash).await
+    }
+
+    pub async fn verify_hash(&self, hash: &str) -> anyhow::Result<Option<Principal>> {
         #[derive(Deserialize)]
         struct Row {
             app_id: String,
@@ -137,7 +146,7 @@ impl ProductTokenStore {
                  WHERE token_hash = $hash AND revoked_at IS NONE AND expires_at > time::now()
                  LIMIT 1",
             )
-            .bind(("hash", hash))
+            .bind(("hash", hash.to_string()))
             .await?
             .take(0)?;
         let Some(value) = rows.into_iter().next() else {

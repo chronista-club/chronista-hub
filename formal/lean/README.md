@@ -174,3 +174,35 @@ DB のトランザクション分離・リトライ、JWT 検証、文字数制�
 
 保証範囲: ID は Nat に抽象化し、トグル値の永続化・handle 解決・DB トランザクションは捨象する。
 購読の即時失効の時間的性質は `formal/quint/publichub.qnt` が扱う。Rust の抽出証明ではない。
+
+## Field 台帳・LIVE・Join 認可核（FieldAuthzCore）
+
+`FieldAuthzCore.lean`（Related: `mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`）は `@handle~slug` Field の台帳管理（案 B: 明示作成のみ）・LIVE セッション点灯・閲覧/入場認可・`join_token` ロール導出をモデル化する。全 16 定理（性質 13 + 反例 3、全体合計 93 定理）に 0 axioms を要求する。
+
+| 定理 | 主張 |
+|---|---|
+| `owner_can_manage_personal` | 個人 Field は本人が管理（作成・更新・削除）できる |
+| `org_admin_can_manage_org_field` / `org_member_cannot_manage_org_field` | 団体 Field の台帳管理は `owner` / `admin` のみ可能で、一般 `member` や非メンバーは不可 |
+| `anonymous_cannot_manage_field` / `anonymous_cannot_host_field` | 未ログインは台帳管理も LIVE セッション点灯もできない |
+| `designated_performer_alone_cannot_host` | 指名演者であっても外部ユーザーは `OpenSession`（会場ホスト・エンドポイント登録）できない |
+| `host_token_requires_matching_scope` | ヘッドレス Host Token は対応スコープを持つときのみホストできる |
+| `private_blocks_all_outsiders` | `private` では匿名・非オーナー（指名演者や関連 Room メンバーに残っていても）をすべて遮断する |
+| `anonymous_access_implies_public` | 未ログインが閲覧・入場できるのは `public` のときだけ |
+| `anonymous_join_always_audience` | 未ログイン Guest のロールは常に `audience` であり `performer` は発行されない |
+| `shared_room_member_gets_audience_unless_performer` | `shared` に紐づく `#room` のメンバーは入場でき、指名演者でなければ `audience` になる |
+| `designated_performer_gets_performer_when_accessible` | 指名演者はアクセス可能な LIVE 会場で `performer` ロールを得る |
+| `admit_join_requires_live_and_access` | `admitJoin` がトークン発行を認めるなら、必ず現在 LIVE（`connected` または期限内 `grace`）かつ `canAccessField = true` |
+| `naive_private_performer_bypass_leaks` | 反例: `private` より先に `performer_users` を許可すると `private` 降格後も外部演者が入れる |
+| `naive_performer_host_hijacks_session` | 反例: 指名演者に `OpenSession` を許すと外部ゲストが会場 `endpoints` を上書きできる |
+| `naive_offline_join_issues_without_live` | 反例: LIVE 判定を省くと休止中の会場に対して `join_token` を発行してしまう |
+
+実装との対応:
+
+| モデル | `crates/chronista-hub-server/src/` の実装 |
+|---|---|
+| `canManageField` | `fields.rs::can_manage_field` / `storage/fields.rs`（個人は本人、団体 `@org~slug` は `owner` / `admin`） |
+| `canHostField` | `fields.rs::can_host_field`（個人本人、団体 active member、または `host_field` スコープ一致の Product Token） |
+| `canAccessField` | `fields.rs::can_access_field`（`public` → 全員、`private` → オーナー側のみ、`shared` → オーナー側 ∨ `performer_users` ∨ 関連 `room_id` active member ∨ `audience`） |
+| `deriveJoinRole` / `admitJoin` | `fields.rs::derive_join_role` / `fields.rs::admit_join`（LIVE `connected`/`grace` かつ `canAccessField` のときのみ `endpoints` + EdDSA `join_token` を発行） |
+
+保証範囲: ID とスコープは `Nat` に抽象化し、Ed25519 署名演算・JWT エンコード・DB トランザクションは捨象する。LIVE 猶予・案 B 台帳必須・状態変化後の `Join` 再認可は `formal/quint/fields.qnt` と Rust 統合テスト（`crates/chronista-hub-server/tests/fields.rs`）が扱う。
