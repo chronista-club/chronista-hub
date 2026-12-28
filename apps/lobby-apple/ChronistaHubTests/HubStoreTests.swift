@@ -635,6 +635,51 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(HubStore.normalizeFieldSlug(""), "")
         XCTAssertFalse(HubStore.isValidFieldSlug(HubStore.normalizeFieldSlug("foo~bar")))
 
+        // Default shared presence groups select orgs then standard rooms before direct rooms
+        let orgGroup = AppleOrganization(
+            usrId: "usr_org_any",
+            handle: "anycreative",
+            displayName: "AnyCreative",
+            canonicalPath: "/@anycreative",
+            accountType: "organization",
+            role: "owner"
+        )
+        let dmRoom = AppleRoom(
+            roomId: "rm_dm_1",
+            name: "DM",
+            orgUser: nil,
+            createdBy: "usr_mako",
+            createdAt: "2026-12-28T00:00:00Z",
+            kind: "direct"
+        )
+        let stdRoom = AppleRoom(
+            roomId: "rm_std_1",
+            name: "Center",
+            orgUser: nil,
+            createdBy: "usr_mako",
+            createdAt: "2026-12-28T00:00:00Z",
+            kind: "standard"
+        )
+        XCTAssertEqual(
+            HubStore.defaultPresenceGroups(orgs: [orgGroup], rooms: [dmRoom, stdRoom]),
+            ["usr_org_any", "rm_std_1", "rm_dm_1"]
+        )
+
+        var expState = store.hostState
+        expState.snapshot.orgs = [orgGroup]
+        expState.snapshot.rooms = [stdRoom]
+        expState.snapshot.frontDoorShowPresence = true
+        expState.snapshot.myPresence = AppleDesiredPresence(
+            statusText: "作業中",
+            app: "hub",
+            visibility: .public,
+            audience: AppleAudience(users: [], machines: [], groups: [])
+        )
+        store.applyHostState(expState)
+        XCTAssertEqual(store.presenceExposure.visibilityLabel, "全員に表示（未ログイン含む）")
+        XCTAssertEqual(store.presenceExposure.contentLabel, "「作業中」 · hub")
+        XCTAssertTrue(store.presenceExposure.publicPageLabel?.contains("公開ページにも表示中") == true)
+
         await store.shutdown()
     }
 }

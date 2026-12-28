@@ -262,6 +262,10 @@ impl ResolvedConfig {
         self.data_dir.join("cursors.json")
     }
 
+    pub fn presence_prefs_path(&self) -> PathBuf {
+        self.data_dir.join("presence-prefs.json")
+    }
+
     pub fn ui_prefs_path(&self) -> PathBuf {
         self.data_dir.join("ui-prefs.json")
     }

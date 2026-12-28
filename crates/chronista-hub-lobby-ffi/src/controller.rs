@@ -9,6 +9,7 @@ use chronista_hub_lobby_core::auth::{
     MemoryTokenStore, OidcConfig, PkceFlow, TokenSet, TokenStore,
 };
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
+use chronista_hub_lobby_core::presence::{FilePresencePrefStore, PresencePrefStore};
 use chronista_hub_lobby_core::{
     Audience, CreateFieldRequest, HumanSummary, LobbyConfig, LobbyEngine, LobbyError, LobbyEvent,
     LobbySnapshot, OrganizationDetail, ReconnectPolicy, RoomDetail, StoreError, Visibility,
@@ -299,8 +300,11 @@ impl ActiveEngine {
         let _ = tokio::time::timeout(Duration::from_millis(250), self.worker).await;
 
         if clear_presence {
-            let _ =
-                tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.clear_my_presence()).await;
+            let _ = tokio::time::timeout(
+                ENGINE_STOP_TIMEOUT,
+                self.engine.leave_my_presence_for_logout(),
+            )
+            .await;
         }
         let _ = tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.shutdown()).await;
     }
@@ -310,6 +314,7 @@ struct AppleHubActor {
     config: ResolvedConfig,
     token_store: Arc<FileTokenStore>,
     cursors: Arc<FileCursorStore>,
+    presence_prefs: Arc<FilePresencePrefStore>,
     shared_state: Arc<RwLock<AppleHostState>>,
     notify_tx: Option<mpsc::UnboundedSender<ListenerPush>>,
     notify_worker: Option<tokio::task::JoinHandle<()>>,
@@ -359,6 +364,8 @@ impl AppleHubActor {
         )
         .with_trust(self.config.trust_anchors.clone())
         .with_cursors(Arc::clone(&self.cursors) as Arc<dyn CursorStore>)
+        .with_presence_prefs(Arc::clone(&self.presence_prefs) as Arc<dyn PresencePrefStore>)
+        .with_auto_default_presence(true)
         .with_connect_timeout(self.config.connect_timeout)
         .with_reconnect(self.config.reconnect);
 
@@ -1406,6 +1413,13 @@ impl AppleHubController {
                 message: format!("failed to open cursors.json: {e}"),
             }
         })?);
+        let presence_prefs = Arc::new(
+            FilePresencePrefStore::open(resolved.presence_prefs_path()).map_err(|e| {
+                AppleFfiError::Storage {
+                    message: format!("failed to open presence-prefs.json: {e}"),
+                }
+            })?,
+        );
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
@@ -1453,6 +1467,7 @@ impl AppleHubController {
                 config: resolved,
                 token_store,
                 cursors,
+                presence_prefs,
                 shared_state: shared_for_actor,
                 notify_tx: Some(notify_tx),
                 notify_worker: Some(notify_worker),

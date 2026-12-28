@@ -187,6 +187,7 @@ export interface LobbySnapshot {
   fields: FieldEntry[];
   fieldRecords?: FieldRecord[];
   myPresence: DesiredPresence | null;
+  frontDoorShowPresence?: boolean | null;
   activeRoom: ActiveRoom | null;
 }
 
@@ -541,7 +542,124 @@ export function createEmptySnapshot(): LobbySnapshot {
     fields: [],
     fieldRecords: [],
     myPresence: null,
+    frontDoorShowPresence: null,
     activeRoom: null,
+  };
+}
+
+export const MAX_AUDIENCE_GROUPS = 32;
+
+/**
+ * 初回デフォルト / `指定公開` クリック時に自動選択する参加先一覧
+ * （Organization → standard Channel → direct Channel、上限 32 件）。
+ */
+export function defaultPresenceGroups(
+  orgs: readonly Organization[],
+  rooms: readonly Room[],
+): string[] {
+  const out: string[] = [];
+  const seen = new Set<string>();
+  const push = (id: string) => {
+    if (id && out.length < MAX_AUDIENCE_GROUPS && !seen.has(id)) {
+      seen.add(id);
+      out.push(id);
+    }
+  };
+  for (const org of orgs) push(org.usrId);
+  for (const room of rooms) {
+    if (room.kind !== "direct") push(room.roomId);
+  }
+  for (const room of rooms) {
+    if (room.kind === "direct") push(room.roomId);
+  }
+  return out;
+}
+
+export interface PresenceExposureSummary {
+  scope: "off" | "private" | "shared" | "public";
+  visibilityLabel: string;
+  contentLabel: string | null;
+  publicPageLabel: string | null;
+  hasPendingDraft: boolean;
+}
+
+export function describePresenceExposure(input: {
+  myPresence: DesiredPresence | null;
+  orgs: readonly Organization[];
+  rooms: readonly Room[];
+  meHandle: string | null;
+  frontDoorShowPresence?: boolean | null;
+  draftStatusText: string;
+  draftApp: string;
+  statusEdited: boolean;
+}): PresenceExposureSummary {
+  const p = input.myPresence;
+  const committedStatus = (p?.summary.statusText ?? "").trim();
+  const committedApp = (p?.summary.app ?? "").trim();
+  const nextStatus = input.draftStatusText.trim();
+  const nextApp = input.draftApp.trim();
+  const hasPendingDraft =
+    input.statusEdited &&
+    p !== null &&
+    (nextStatus !== committedStatus || nextApp !== committedApp);
+
+  let visibilityLabel: string;
+  let scope: PresenceExposureSummary["scope"];
+  if (!p) {
+    scope = "off";
+    visibilityLabel = "他ユーザー・公開面: 非表示";
+  } else if (p.visibility === "private") {
+    scope = "private";
+    visibilityLabel = "自分の端末のみ（他ユーザー・公開面には非表示）";
+  } else if (p.visibility === "shared") {
+    scope = "shared";
+    const orgMap = new Map(input.orgs.map((o) => [o.usrId, `@${o.handle}`]));
+    const roomMap = new Map(input.rooms.map((r) => [r.roomId, `#${r.name}`]));
+    const labels = (p.audience?.groups ?? [])
+      .map((id) => orgMap.get(id) ?? roomMap.get(id))
+      .filter((v): v is string => Boolean(v));
+    const head = labels.slice(0, 3).join(", ");
+    const extra = labels.length > 3 ? ` ほか ${labels.length - 3} 件` : "";
+    visibilityLabel = labels.length
+      ? `公開先: ${head}${extra}（外部・未ログインには非表示）`
+      : "公開先のみ表示（外部・未ログインには非表示）";
+  } else {
+    scope = "public";
+    visibilityLabel = "全員に表示（未ログイン含む）";
+  }
+
+  let contentLabel: string | null = null;
+  if (p) {
+    const parts: string[] = [];
+    if (committedStatus) parts.push(`「${committedStatus}」`);
+    if (committedApp) parts.push(committedApp);
+    contentLabel = parts.length > 0 ? parts.join(" · ") : "在席中のみ（テキストなし）";
+  }
+
+  let publicPageLabel: string | null = null;
+  if (input.meHandle) {
+    const path = `/@${input.meHandle}`;
+    if (input.frontDoorShowPresence === true) {
+      publicPageLabel =
+        scope === "public"
+          ? `${path}: 公開ページにも表示中`
+          : `${path}: 掲載設定 ON（現在は非公開のため未表示）`;
+    } else if (input.frontDoorShowPresence === false) {
+      publicPageLabel =
+        scope === "public"
+          ? `${path}: 非掲載（設定で ON 可）`
+          : `${path}: 非掲載`;
+    } else {
+      publicPageLabel = `${path}: 掲載設定は Web /settings で管理`;
+    }
+  }
+
+  return {
+    scope,
+    visibilityLabel,
+    contentLabel,
+    publicPageLabel,
+    hasPendingDraft,
   };
 }
 

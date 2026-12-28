@@ -32,6 +32,8 @@ export function TopPage(props: { session: Session }) {
 	const [following, setFollowing] = createSignal<PublicProfile[]>([]);
 	const [door, setDoor] = createSignal<Door>("off");
 	const [status, setStatus] = createSignal("");
+	const [committedStatus, setCommittedStatus] = createSignal("");
+	const [showPresenceOnDoor, setShowPresenceOnDoor] = createSignal<boolean | null>(null);
 
 	createEffect(
 		() => ({ hub: s.hub(), me: s.me() }),
@@ -39,6 +41,7 @@ export function TopPage(props: { session: Session }) {
 			if (!hub || !me) {
 				setRooms([]);
 				setFollowing([]);
+				setShowPresenceOnDoor(null);
 				return;
 			}
 			hub
@@ -49,6 +52,17 @@ export function TopPage(props: { session: Session }) {
 				.call<{ following: PublicProfile[] }>("frontdoor", "ListFollowing")
 				.then((r) => setFollowing(r.following))
 				.catch(() => setFollowing([]));
+			if (me.handle) {
+				hub
+					.call<{ toggles: { showPresence: boolean } }>("frontdoor", "GetFrontDoor", {
+						handle: me.handle,
+						activity_limit: 1,
+					})
+					.then((d) => setShowPresenceOnDoor(Boolean(d.toggles?.showPresence)))
+					.catch(() => setShowPresenceOnDoor(null));
+			} else {
+				setShowPresenceOnDoor(null);
+			}
 		},
 	);
 
@@ -56,17 +70,21 @@ export function TopPage(props: { session: Session }) {
 		const hub = s.hub();
 		if (!hub) return;
 		try {
-			if (next === "off")
+			if (next === "off") {
 				await hub.call("presence", "Leave", { kind: "human" });
-			else
+				setCommittedStatus("");
+			} else {
+				const text = status().trim();
 				await hub.call("presence", "Upsert", {
 					kind: "human",
 					visibility: next,
 					summary: {
 						app: "hub-web",
-						...(status().trim() ? { statusText: status().trim() } : {}),
+						...(text ? { statusText: text } : {}),
 					},
 				});
+				setCommittedStatus(text);
+			}
 			setDoor(next);
 		} catch (e) {
 			s.setNotice({ tone: "error", text: (e as Error).message });
@@ -201,6 +219,43 @@ export function TopPage(props: { session: Session }) {
 									onInput={(e) => setStatus(e.currentTarget.value)}
 									onChange={() => door() !== "off" && void applyDoor(door())}
 								/>
+								<div class="hub-exposure" data-testid="presence-exposure">
+									<div class="hub-exposure-line">
+										{door() === "off"
+											? "他ユーザー・公開面: 非表示"
+											: door() === "private"
+												? "自分の端末のみ（他ユーザー・公開面には非表示）"
+												: "全員に表示（未ログイン含む）"}
+									</div>
+									<Show when={door() !== "off"}>
+										<div class="hub-muted">
+											表示中:{" "}
+											{committedStatus()
+												? `「${committedStatus()}」 · hub-web`
+												: "在席中のみ · hub-web"}
+										</div>
+										<Show when={status().trim() !== committedStatus()}>
+											<div class="hub-exposure-pending">
+												未保存の変更あり（確定で反映）
+											</div>
+										</Show>
+									</Show>
+									<Show when={me.handle}>
+										<div class="hub-muted">
+											{showPresenceOnDoor() === true
+												? door() === "public"
+													? `/@${me.handle}: 公開ページにも表示中`
+													: `/@${me.handle}: 掲載設定 ON（現在は非公開のため未表示）`
+												: showPresenceOnDoor() === false
+													? door() === "public"
+														? `/@${me.handle}: 非掲載（設定で ON 可）`
+														: `/@${me.handle}: 非掲載`
+													: `/@${me.handle}: 掲載設定は設定ページで管理`}
+											{" · "}
+											<a href="/settings">設定</a>
+										</div>
+									</Show>
+								</div>
 							</article>
 
 							<article class="creo-card hub-card-stack" data-variant="outlined">

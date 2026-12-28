@@ -30,8 +30,8 @@ flowchart LR
 - **非ブロッキング起動と失効時の降格**: 起動時に `tokens.json` が存在すれば HTTP 検証を待たずに即座に `LobbyEngine` を起動し、オフライン時でもウィンドウ表示を妨げない。接続試行時の refresh で IdP が 4xx を返して `LobbyEvent::AuthenticationFailed` が届いた場合、別タスク（タイムアウト付き）で `AuthError::LoginRequired` を確認し、失効していればトークンを消去してエンジンを止め `loggedOut` に戻す。
 - **FIFO 管理 RPC ワーカー**: `ClaimInitialHandle`・`CreateOrg`・`CreateRoom`・`CreateField`・`DeleteField`・`SelectRoom`・`SendMessage` などの Unison RPC はエンジン世代ごとの単一 FIFO ワーカーチャネルに流す。`SelectRoom` と `MarkRead`（対象 `roomId` 付き）の順序逆転を防ぎつつ、actor ループ自体は塞がないため通信遅延中でも `CancelLogin`・`Logout`・スナップショット反映が即応する。
 - **ログアウトと終了の区別**:
-  - `Logout`: 短時間のタイムアウト付きで `clear_my_presence()` と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
-  - アプリ終了（メニュー Quit / `LoopDestroyed`）: タイムアウト付きで `LobbyEngine::shutdown()` のみを呼び、`tokens.json` と `cursors.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
+  - `Logout`: 短時間のタイムアウト付きで `leave_my_presence_for_logout()`（保存済み `presence-prefs.json` は保持）と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
+  - アプリ終了（メニュー Quit / `LoopDestroyed`）: タイムアウト付きで `LobbyEngine::shutdown()` のみを呼び、`tokens.json`・`cursors.json`・`presence-prefs.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
 
 ## セキュリティ境界
 

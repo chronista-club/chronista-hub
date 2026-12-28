@@ -60,9 +60,7 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 - **接続**: 切断を検知したら jitter 付き指数バックオフで再接続する。状態は
   `Disconnected` / `Connecting` / `Connected` / `Reconnecting { attempt }`。一時停止（`suspend`）と即時再開
   （`resume`）、停止（`shutdown`）を持つ。
-- **自己気配（扉）**: 利用者が望む状態（公開範囲 `private` / `shared` / `public` とサマリ）を保持し、接続中は即 Upsert、
-  再接続のたびに再送する。明示的に閉じた（Leave）あとは、再接続しても再点灯しない。未接続中に閉じた場合は、
-  再接続時に Leave を送って猶予中のカードも消す。
+- **自己気配（扉）**: 利用者が望む状態（公開範囲 `private` / `shared` / `public` とサマリ）を端末の `PresencePrefStore`（`presence-prefs.json`）に永続化し、接続中は即 Upsert、再起動・再接続のたびに再送する。未選択の初回起動時は、参加中の全 Organization / Channel（上限 32 件）への `shared`（未参加なら `private`）を既定とする。明示的に閉じた（`clear_my_presence` / `オフ`）あとは永続的に非点灯を保ち、ログアウト時の `Leave`（`leave_my_presence_for_logout`）は保存済み設定を上書きしない。あわせて `frontdoor.GetFrontDoor` の `showPresence` を参照し、各 UI のステータスカード内で現在の公開範囲・表示内容・`/@handle` 掲載有無をプレビューする。
 - **気配ロスター**: Presence 購読の snapshot / upserted / removed を `humans` / `machines` / `fields` の 3 セクションに分け、
   更新で並びが揺れない順で保持する。再接続時は新しい snapshot で入れ替え、古いカードを残さない。
 - **Room 郵便受け**: アクティブ Room は保存済みカーソルを `after_seq` にして購読を開き、snapshot と後続の

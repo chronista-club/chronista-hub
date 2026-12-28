@@ -946,6 +946,107 @@ public final class HubStore: ObservableObject {
         return (st.isEmpty ? nil : st, ap.isEmpty ? nil : ap)
     }
 
+    public static let maxAudienceGroups = 32
+
+    public static func defaultPresenceGroups(
+        orgs: [AppleOrganization],
+        rooms: [AppleRoom]
+    ) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        func push(_ id: String) {
+            if !id.isEmpty && out.count < maxAudienceGroups && seen.insert(id).inserted {
+                out.append(id)
+            }
+        }
+        for org in orgs { push(org.usrId) }
+        for room in rooms where room.kind != "direct" { push(room.roomId) }
+        for room in rooms where room.kind == "direct" { push(room.roomId) }
+        return out
+    }
+
+    public struct PresenceExposureSummary: Equatable, Sendable {
+        public let visibilityLabel: String
+        public let contentLabel: String?
+        public let publicPageLabel: String?
+        public let hasPendingDraft: Bool
+        public let isPublic: Bool
+    }
+
+    public var presenceExposure: PresenceExposureSummary {
+        let p = snapshot.myPresence
+        let committedStatus = (p?.statusText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let committedApp = (p?.app ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextStatus = statusDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nextApp = appDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasPendingDraft = statusEdited && p != nil && (nextStatus != committedStatus || nextApp != committedApp)
+
+        let visibilityLabel: String
+        let isPublic: Bool
+        if let p {
+            switch p.visibility {
+            case .private:
+                visibilityLabel = "自分の端末のみ（他ユーザー・公開面には非表示）"
+                isPublic = false
+            case .shared:
+                let orgMap = Dictionary(uniqueKeysWithValues: snapshot.orgs.map { ($0.usrId, "@\($0.handle)") })
+                let roomMap = Dictionary(uniqueKeysWithValues: snapshot.rooms.map { ($0.roomId, "#\($0.name)") })
+                let labels = (p.audience?.groups ?? []).compactMap { orgMap[$0] ?? roomMap[$0] }
+                if labels.isEmpty {
+                    visibilityLabel = "公開先のみ表示（外部・未ログインには非表示）"
+                } else {
+                    let head = labels.prefix(3).joined(separator: ", ")
+                    let extra = labels.count > 3 ? " ほか \(labels.count - 3) 件" : ""
+                    visibilityLabel = "公開先: \(head)\(extra)（外部・未ログインには非表示）"
+                }
+                isPublic = false
+            case .public:
+                visibilityLabel = "全員に表示（未ログイン含む）"
+                isPublic = true
+            }
+        } else {
+            visibilityLabel = "他ユーザー・公開面: 非表示"
+            isPublic = false
+        }
+
+        let contentLabel: String?
+        if p != nil {
+            var parts: [String] = []
+            if !committedStatus.isEmpty { parts.append("「\(committedStatus)」") }
+            if !committedApp.isEmpty { parts.append(committedApp) }
+            contentLabel = parts.isEmpty ? "在席中のみ（テキストなし）" : parts.joined(separator: " · ")
+        } else {
+            contentLabel = nil
+        }
+
+        let publicPageLabel: String?
+        if let handle = me?.handle, !handle.isEmpty {
+            let path = "/@\(handle)"
+            switch snapshot.frontDoorShowPresence {
+            case .some(true):
+                publicPageLabel = isPublic
+                    ? "\(path): 公開ページにも表示中"
+                    : "\(path): 掲載設定 ON（現在は非公開のため未表示）"
+            case .some(false):
+                publicPageLabel = isPublic
+                    ? "\(path): 非掲載（設定で ON 可）"
+                    : "\(path): 非掲載"
+            case .none:
+                publicPageLabel = "\(path): 掲載設定は Web /settings で管理"
+            }
+        } else {
+            publicPageLabel = nil
+        }
+
+        return PresenceExposureSummary(
+            visibilityLabel: visibilityLabel,
+            contentLabel: contentLabel,
+            publicPageLabel: publicPageLabel,
+            hasPendingDraft: hasPendingDraft,
+            isPublic: isPublic
+        )
+    }
+
     public func selectDoor(_ mode: DoorMode) {
         notice = nil
         if mode == .off {
@@ -971,12 +1072,11 @@ public final class HubStore: ObservableObject {
             }
             let targetGroups: [String]
             if existing.isEmpty {
-                let validIds = Set(snapshot.orgs.map(\.usrId) + snapshot.rooms.map(\.roomId))
-                let activeId = snapshot.activeRoom?.roomId
-                let fallback = (activeId.flatMap { validIds.contains($0) ? $0 : nil })
-                    ?? snapshot.rooms.first?.roomId
-                    ?? snapshot.orgs.first?.usrId
-                guard let fallback else {
+                let defaults = Self.defaultPresenceGroups(
+                    orgs: snapshot.orgs,
+                    rooms: snapshot.rooms
+                )
+                guard !defaults.isEmpty else {
                     doorPickerMode = .shared
                     notice = HubNotice(
                         tone: .info,
@@ -984,8 +1084,8 @@ public final class HubStore: ObservableObject {
                     )
                     return
                 }
-                sharedGroups = [fallback]
-                targetGroups = [fallback]
+                sharedGroups = defaults
+                targetGroups = defaults
             } else {
                 targetGroups = existing
             }
