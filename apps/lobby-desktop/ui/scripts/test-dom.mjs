@@ -513,6 +513,41 @@ export async function runDomTests() {
 
         click('[data-testid="toggle-new-field"]');
         await tick();
+        assert(
+          document
+            .querySelector('[data-testid="create-field-slug-box"]')
+            ?.textContent?.includes("~"),
+          "Leading ~ prefix displayed in front of Field slug input",
+        );
+        // Empty slug submission (no tilde/slug typed) succeeds and sends slug: ""
+        setInput(
+          document.querySelector('[data-testid="create-field-title"]') as HTMLInputElement,
+          "Quick Private Jam",
+        );
+        assert(
+          (
+            document.querySelector(
+              '[data-testid="create-field-slug"]',
+            ) as HTMLInputElement
+          ).placeholder === "空欄でランダム採番",
+          "Private visibility shows random auto-naming placeholder",
+        );
+        document
+          .querySelector('[data-testid="create-field-form"]')!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await tick();
+        const emptySlugCmd = commands.at(-1);
+        assert(
+          emptySlugCmd?.cmd === "createField" &&
+            emptySlugCmd.slug === "" &&
+            emptySlugCmd.title === "Quick Private Jam",
+          "Empty slug submission allowed and dispatches slug='' for server auto-naming: " +
+            JSON.stringify(emptySlugCmd),
+        );
+
+        // Re-open + Field form for explicit slug + owner switch test
+        click('[data-testid="toggle-new-field"]');
+        await tick();
         const personalRoomSel = document.querySelector(
           '[data-testid="create-field-room"]',
         ) as HTMLSelectElement;

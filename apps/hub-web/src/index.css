@@ -663,6 +663,37 @@ code {
   width: auto;
   flex: 0 0 auto;
 }
+.hub-tilde-input {
+  display: inline-flex;
+  align-items: center;
+  flex: 1 1 14rem;
+  border: 1px solid var(--color-surface-border);
+  border-radius: var(--radius-s, 8px);
+  background: var(--color-surface-bg-base);
+  overflow: hidden;
+}
+.hub-tilde-input:focus-within {
+  border-color: var(--color-brand-primary);
+}
+.hub-tilde-prefix {
+  padding: 0 0.5rem 0 0.65rem;
+  font-family: var(--font-mono, ui-monospace, monospace);
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+.hub-tilde-input .creo-input {
+  border: 0;
+  border-radius: 0;
+  padding-left: 0.1rem;
+  background: transparent;
+  box-shadow: none;
+  flex: 1 1 auto;
+}
+.hub-tilde-input .creo-input:focus {
+  outline: none;
+  box-shadow: none;
+}
 .hub-venue-head,
 .hub-venue-status {
   display: flex;

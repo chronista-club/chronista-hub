@@ -42,6 +42,9 @@ EdDSA（Ed25519）署名の短命 `join_token`（`role: performer | audience`）
 ### 2. 台帳層（案 B：明示作成のみ）
 
 - Field 台帳は `field_id`（`fld_...`）、`owner_user`（個人または団体）、`slug`、`title`（1〜100 文字）、`description`（任意、500 文字まで）、`visibility`（`private` 既定 / `shared` / `public`）、`audience`（`{ users, machines, groups }`）、関連 `room_id`（任意、同一名義の `standard` Room のみ）、`performer_users`（追加指名演者の `usr_id`、最大 32 件）を持つ。
+- **`CreateField` の `slug` 任意化と自動採番（案 2、`mem_1CiTn5p6RY5oG7LKLsMiwA`）**:
+  - `CreateField` の `slug` は省略（または空文字・`null`）でき、明示指定時も先頭の `~` / `〜` / `～` を自動正規化する（`UpdateField.new_slug` も先頭チルダを吸収）。
+  - `slug` 未指定時は公開範囲に応じて自動採番する：`visibility == public` かつ `title` に ASCII 英数字が含まれる場合は kebab-case 化（同一名義内で重複時は 4 文字サフィックス付与）、`private` / `shared` または日本語のみの `title` の場合はタイトルを URL に露出させないランダム ID `f-<6文字英数>` を採番する。
 - **台帳の作成・更新・削除権限**:
   - 個人名義 `@user~slug`: 本人のみ。
   - 団体名義 `@org~slug`: その団体の `owner` または `admin` のみ（一般 `member` は箱の作成・削除はできず、既存の箱の LIVE ホストと演者参加ができる）。
@@ -78,7 +81,7 @@ EdDSA（Ed25519）署名の短命 `join_token`（`role: performer | audience`）
   - 全角チルダ（`〜` / `～`）、大文字混じり、末尾 `/`、または取り置き期間中の旧 `@old_handle~slug` は正規 URL `/@<handle>~<slug>` へ `301`（`Cache-Control: no-store`）で案内する。名義自体が存在しない場合のみ `404` を返す。
   - **OGP 非漏洩（zero-existence-oracle）**: 実在かつ `visibility == public` の Field だけ SSR HTML・`<title>`・`og:title` / `og:description` に会場の `title` と `description` を載せる。`private` / `shared` の Field と未登録の `slug` はどちらも同一の最小シェル（見出し `@<handle>~<slug>`・説明 `"Chronista Hub"`）を `200 OK` で返し、未認証 HTTP / OGP クローラに対して非公開会場の存在有無を一切漏らさない。クライアント起動後は Unison `fields.GetField` で閲覧権のある会場情報と LIVE 状態を描画し、LIVE 中は `fields.Join` で入場チケットを発行できる。
 - **3 面 GUI（Web / Desktop / iOS・visionOS）**:
-  - Web（`/@{handle}` 玄関管理・トップ・会場ページ）、Desktop（`apps/lobby-desktop`）、Apple（`apps/lobby-apple`）のすべてで `+ Field` 作成（個人名義または管理権限を持つ `@org` 名義、全角チルダ入力の正規化、公開範囲、関連 Channel 指定）・台帳削除・会場ページ起動を提供する。
+  - Web（`/@{handle}` 玄関管理・トップ・会場ページ）、Desktop（`apps/lobby-desktop`）、Apple（`apps/lobby-apple`）のすべてで `+ Field` 作成（左端固定 `~` プレフィックス付きの任意 slug 入力欄、空欄時の公開範囲連動自動採番、個人名義または管理権限を持つ `@org` 名義、公開範囲、同一名義 `standard` Channel 指定）・台帳削除・会場ページ起動を提供する。
   - ロビーの `Fields` 一覧は永続台帳 `fieldRecords` に LIVE `PresenceKind::ClubField` の稼働状態（`connected` / `grace` / `offline`、`occupancy`、`performer`）を重ねた 2 層表示とし、`fields` チャネルを持たない旧 Hub 接続時は従来の `fields`（LIVE のみ）へ自動フォールバックする。
   - ロビー左サイドバーのセクション順は上から `ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` に揃え、ユーザー向けの画面表記は `Room` / `Rooms` から `Channel` / `Channels` へ統一する（Unison チャネル名 `rooms` や既存 API フィールド名は互換維持）。
 

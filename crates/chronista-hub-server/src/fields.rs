@@ -82,6 +82,46 @@ pub fn parse_field_address(raw: &str) -> Option<(String, String)> {
     Some((handle, slug))
 }
 
+/// 明示指定された Field slug（先頭 `~` / `〜` / `～` 付きも許容）を正規 slug に変換する。
+pub fn normalize_explicit_field_slug(raw: &str) -> Option<String> {
+    let norm = normalize_field_tilde(raw);
+    let body = norm.strip_prefix('~').unwrap_or(&norm).trim();
+    canonical_room_slug(body)
+}
+
+/// `public` Field で slug 未指定のとき、タイトルの ASCII 英数字列から kebab-case slug（最大 55 文字）を抽出する。
+pub fn slugify_field_title(title: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut prev_sep = true;
+    for ch in title.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if out.len() >= 55 {
+                break;
+            }
+            out.push(ch.to_ascii_lowercase());
+            prev_sep = false;
+        } else if !prev_sep && out.len() < 54 {
+            out.push('-');
+            prev_sep = true;
+        }
+    }
+    let trimmed = out.trim_matches('-');
+    canonical_room_slug(trimmed)
+}
+
+fn random_base36(len: usize) -> String {
+    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+    let mut buf = vec![0u8; len];
+    rand::rng().fill_bytes(&mut buf);
+    buf.into_iter()
+        .map(|b| CHARS[(b as usize) % CHARS.len()] as char)
+        .collect()
+}
+
+pub fn random_field_slug() -> String {
+    format!("f-{}", random_base36(6))
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FieldOwner {
     Personal(String),
@@ -963,14 +1003,19 @@ pub mod ops {
             return Err(RoomFault::Forbidden.into());
         }
 
-        let slug = obj
-            .get("slug")
-            .and_then(Value::as_str)
-            .ok_or(RoomFault::BadRequest)?;
+        let explicit_slug: Option<String> = match obj.get("slug") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.trim().is_empty() => None,
+            Some(Value::String(s)) => {
+                Some(super::normalize_explicit_field_slug(s).ok_or(RoomFault::BadRequest)?)
+            }
+            Some(_) => return Err(RoomFault::BadRequest.into()),
+        };
         let title = obj
             .get("title")
             .and_then(Value::as_str)
             .ok_or(RoomFault::BadRequest)?;
+        crate::storage::validate_field_title(title)?;
         let description = match obj.get("description") {
             None | Some(Value::Null) => None,
             Some(Value::String(s)) => Some(s.clone()),
@@ -1006,19 +1051,69 @@ pub mod ops {
             .resolve_performer_users(&raw_performers, &caller.usr_id)
             .await?;
 
-        let row = storage
-            .create_field(NewField {
-                owner_user: owner.usr_id.clone(),
-                slug: slug.to_string(),
-                title: title.to_string(),
-                description,
-                visibility,
-                audience,
-                room_id,
-                performer_users,
-                created_by: caller.usr_id.clone(),
-            })
-            .await?;
+        let row = match explicit_slug {
+            Some(slug) => {
+                storage
+                    .create_field(NewField {
+                        owner_user: owner.usr_id.clone(),
+                        slug,
+                        title: title.to_string(),
+                        description,
+                        visibility,
+                        audience,
+                        room_id,
+                        performer_users,
+                        created_by: caller.usr_id.clone(),
+                    })
+                    .await?
+            }
+            None => {
+                let public_base = (visibility == Visibility::Public)
+                    .then(|| super::slugify_field_title(title))
+                    .flatten();
+                let mut last_err: Option<anyhow::Error> = None;
+                let mut created_row = None;
+                for attempt in 0..8usize {
+                    let candidate = match (&public_base, attempt) {
+                        (Some(base), 0) => base.clone(),
+                        (Some(base), 1..=6) => format!("{base}-{}", super::random_base36(4)),
+                        _ => super::random_field_slug(),
+                    };
+                    match storage
+                        .create_field(NewField {
+                            owner_user: owner.usr_id.clone(),
+                            slug: candidate,
+                            title: title.to_string(),
+                            description: description.clone(),
+                            visibility,
+                            audience: audience.clone(),
+                            room_id: room_id.clone(),
+                            performer_users: performer_users.clone(),
+                            created_by: caller.usr_id.clone(),
+                        })
+                        .await
+                    {
+                        Ok(r) => {
+                            created_row = Some(r);
+                            break;
+                        }
+                        Err(e)
+                            if matches!(
+                                e.downcast_ref::<RoomFault>(),
+                                Some(RoomFault::Conflict)
+                            ) =>
+                        {
+                            last_err = Some(e);
+                        }
+                        Err(e) => return Err(e),
+                    }
+                }
+                match created_row {
+                    Some(r) => r,
+                    None => return Err(last_err.unwrap_or_else(|| RoomFault::Conflict.into())),
+                }
+            }
+        };
 
         let resolved = ResolvedField {
             row,

@@ -30,6 +30,7 @@ import {
   enrolledMachineHandles,
   enrolledMachineLabel,
   errorContextFor,
+  fieldSlugPlaceholder,
   inviteeLabel,
   inviteLabel,
   memberLabel,
@@ -628,11 +629,18 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const submitCreateField = async (ev: Event) => {
     ev.preventDefault();
     const title = fieldTitleDraft().trim();
-    const slug = normalizeFieldSlug(fieldSlugDraft());
-    if (!title || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)) {
+    if (!title) {
       setNotice({
         tone: "error",
-        text: "Field 名と ~slug（小文字英数とハイフン）を入力してください。",
+        text: "Field 名を入力してください。",
+      });
+      return;
+    }
+    const slug = normalizeFieldSlug(fieldSlugDraft());
+    if (slug.length > 0 && !/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)) {
+      setNotice({
+        tone: "error",
+        text: "~slug は小文字英数とハイフン（先頭は英数）にしてください。",
       });
       return;
     }
@@ -1206,15 +1214,28 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     value={fieldTitleDraft()}
                     onInput={(ev) => setFieldTitleDraft(ev.currentTarget.value)}
                   />
-                  <input
-                    type="text"
-                    class="lobby-input"
-                    placeholder="~slug (例: party2027)"
-                    aria-label="Field slug"
-                    data-testid="create-field-slug"
-                    value={fieldSlugDraft()}
-                    onInput={(ev) => setFieldSlugDraft(ev.currentTarget.value)}
-                  />
+                  <div
+                    class="lobby-tilde-input"
+                    data-testid="create-field-slug-box"
+                  >
+                    <span class="lobby-tilde-prefix" aria-hidden="true">
+                      ~
+                    </span>
+                    <input
+                      type="text"
+                      class="lobby-input"
+                      placeholder={fieldSlugPlaceholder(
+                        fieldTitleDraft(),
+                        fieldVisibilityDraft(),
+                      )}
+                      aria-label="Field slug (任意)"
+                      data-testid="create-field-slug"
+                      value={fieldSlugDraft()}
+                      onInput={(ev) =>
+                        setFieldSlugDraft(ev.currentTarget.value)
+                      }
+                    />
+                  </div>
                   <Show when={manageableOrgs().length > 0}>
                     <select
                       class="lobby-select"

@@ -1,5 +1,9 @@
 import { createEffect, createSignal, For, Show } from "solid-js";
-import { isValidFieldSlug, normalizeFieldSlug } from "../field-venue";
+import {
+	fieldSlugPlaceholder,
+	isValidFieldSlug,
+	normalizeFieldSlug,
+} from "../field-venue";
 import type { Session } from "../session";
 import type {
 	FieldRecord,
@@ -211,7 +215,7 @@ export function DoorEditor(props: {
 		const title = fieldTitle().trim();
 		const slug = normalizeFieldSlug(fieldSlug());
 		if (!hub || !title) return;
-		if (!isValidFieldSlug(slug)) {
+		if (slug.length > 0 && !isValidFieldSlug(slug)) {
 			setMessage({
 				tone: "error",
 				text: "Field の ~slug は小文字英数とハイフン（先頭は英数）にしてください。",
@@ -221,10 +225,10 @@ export function DoorEditor(props: {
 		try {
 			const payload: Record<string, unknown> = {
 				handle: props.door.handle,
-				slug,
 				title,
 				visibility: fieldVisibility(),
 			};
+			if (slug.length > 0) payload.slug = slug;
 			if (fieldDesc().trim()) payload.description = fieldDesc().trim();
 			if (fieldRoomId()) payload.room_id = fieldRoomId();
 			const created = await hub.call<FieldRecord>(
@@ -531,14 +535,20 @@ export function DoorEditor(props: {
 					value={fieldTitle()}
 					onInput={(e) => setFieldTitle(e.currentTarget.value)}
 				/>
-				<input
-					class="creo-input"
-					data-testid="new-field-slug"
-					placeholder="~slug（例: party2027）"
-					maxlength={64}
-					value={fieldSlug()}
-					onInput={(e) => setFieldSlug(e.currentTarget.value)}
-				/>
+				<div class="hub-tilde-input" data-testid="new-field-slug-box">
+					<span class="hub-tilde-prefix" aria-hidden="true">
+						~
+					</span>
+					<input
+						class="creo-input"
+						data-testid="new-field-slug"
+						aria-label="Field slug (任意)"
+						placeholder={fieldSlugPlaceholder(fieldTitle(), fieldVisibility())}
+						maxlength={64}
+						value={fieldSlug()}
+						onInput={(e) => setFieldSlug(e.currentTarget.value)}
+					/>
+				</div>
 				<input
 					class="creo-input"
 					data-testid="new-field-desc"

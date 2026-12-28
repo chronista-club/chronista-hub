@@ -1469,3 +1469,138 @@ async fn org_guest_cannot_see_private_or_unshared_org_fields_in_presence_and_cre
     );
     assert_eq!(open_task.await.unwrap(), StatusCode::NOT_FOUND);
 }
+
+// mem_1CiTn5p6RY5oG7LKLsMiwA: CreateField の optional slug 自動採番（案 2：public=タイトル由来 / private・shared=ランダム ID）と先頭チルダ吸収
+#[tokio::test]
+async fn create_field_auto_names_optional_slug_by_visibility_and_normalizes_leading_tilde() {
+    let h = live("fields-optional-slug-auto-naming").await;
+    let _alice = h.person("sub|alice", "alice").await;
+    let alice_c = h.client(Some("sub|alice")).await;
+    let ch = alice_c.open_channel("fields").await.unwrap();
+
+    let is_random_slug = |s: &str| -> bool {
+        s.strip_prefix("f-").is_some_and(|tail| {
+            tail.len() == 6
+                && tail
+                    .chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+        })
+    };
+
+    // 1. private（既定）で slug 省略 -> タイトルを URL に出さず f-xxxxxx を自動採番
+    let priv_auto = call(
+        &ch,
+        "CreateField",
+        json!({
+            "title": "Secret Rehearsal 2027"
+        }),
+    )
+    .await;
+    assert!(priv_auto.get("error").is_none(), "{priv_auto}");
+    let priv_slug = priv_auto["slug"].as_str().unwrap();
+    assert!(is_random_slug(priv_slug), "got {priv_slug}");
+    assert!(!priv_slug.contains("secret"));
+
+    // 2. shared で空文字 slug -> 同じく f-xxxxxx を自動採番
+    let shared_auto = call(
+        &ch,
+        "CreateField",
+        json!({
+            "slug": "   ",
+            "title": "Members Jam",
+            "visibility": "shared"
+        }),
+    )
+    .await;
+    assert!(shared_auto.get("error").is_none(), "{shared_auto}");
+    let shared_slug = shared_auto["slug"].as_str().unwrap();
+    assert!(is_random_slug(shared_slug), "got {shared_slug}");
+    assert_ne!(priv_slug, shared_slug);
+
+    // 3. public で slug 省略（英数字タイトル）-> kebab-case 自動変換、2 回目の同名タイトルもサフィックスで衝突回避
+    let pub1 = call(
+        &ch,
+        "CreateField",
+        json!({
+            "title": "Midnight Burst 2027!",
+            "visibility": "public"
+        }),
+    )
+    .await;
+    assert!(pub1.get("error").is_none(), "{pub1}");
+    assert_eq!(pub1["slug"], "midnight-burst-2027");
+    assert_eq!(pub1["canonicalAddress"], "@alice~midnight-burst-2027");
+
+    let pub2 = call(
+        &ch,
+        "CreateField",
+        json!({
+            "slug": null,
+            "title": "Midnight Burst 2027!",
+            "visibility": "public"
+        }),
+    )
+    .await;
+    assert!(pub2.get("error").is_none(), "{pub2}");
+    let pub2_slug = pub2["slug"].as_str().unwrap();
+    assert!(
+        pub2_slug.starts_with("midnight-burst-2027-")
+            && pub2_slug.len() == "midnight-burst-2027-".len() + 4,
+        "duplicate public title gets 4-char suffix: {pub2_slug}"
+    );
+
+    // 4. public で日本語のみのタイトル -> 英数字候補が無いため f-xxxxxx にフォールバック
+    let pub_ja = call(
+        &ch,
+        "CreateField",
+        json!({
+            "title": "日曜セッション",
+            "visibility": "public"
+        }),
+    )
+    .await;
+    assert!(pub_ja.get("error").is_none(), "{pub_ja}");
+    assert!(is_random_slug(pub_ja["slug"].as_str().unwrap()), "{pub_ja}");
+
+    // 5. 明示指定時の先頭 `~` / `〜` 吸収（CreateField & UpdateField）と不正値の拒否
+    let tilde_explicit = call(
+        &ch,
+        "CreateField",
+        json!({
+            "slug": "〜Party-Night",
+            "title": "Party Night",
+            "visibility": "public"
+        }),
+    )
+    .await;
+    assert!(tilde_explicit.get("error").is_none(), "{tilde_explicit}");
+    assert_eq!(tilde_explicit["slug"], "party-night");
+
+    let renamed = call(
+        &ch,
+        "UpdateField",
+        json!({
+            "field": tilde_explicit["fieldId"],
+            "new_slug": "~party-after"
+        }),
+    )
+    .await;
+    assert!(renamed.get("error").is_none(), "{renamed}");
+    assert_eq!(renamed["slug"], "party-after");
+
+    for bad in ["-bad", "~-bad", "bad_slug"] {
+        let rejected = call(
+            &ch,
+            "CreateField",
+            json!({
+                "slug": bad,
+                "title": "Bad"
+            }),
+        )
+        .await;
+        assert!(
+            rejected.get("error").is_some(),
+            "must reject {bad}: {rejected}"
+        );
+    }
+}

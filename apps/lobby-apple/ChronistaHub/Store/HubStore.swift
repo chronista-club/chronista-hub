@@ -303,15 +303,50 @@ public final class HubStore: ObservableObject {
             .replacingOccurrences(of: "〜", with: "~")
             .replacingOccurrences(of: "～", with: "~")
         let tail: String
-        if norm.contains("~") {
-            tail = String(norm.split(separator: "~", omittingEmptySubsequences: false).last ?? "")
+        if norm.hasPrefix("@") {
+            let parts = norm.split(separator: "~", omittingEmptySubsequences: false)
+            if parts.count == 2 {
+                tail = String(parts[1])
+            } else {
+                tail = norm
+            }
+        } else if norm.hasPrefix("~") {
+            tail = String(norm.dropFirst())
         } else {
             tail = norm
         }
         return tail.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     }
 
-    private static func isValidFieldSlug(_ slug: String) -> Bool {
+    public static func slugifyFieldTitle(_ title: String) -> String? {
+        var out = ""
+        var prevSep = true
+        for scalar in title.unicodeScalars {
+            let v = scalar.value
+            let isAsciiAlnum = (v >= 0x30 && v <= 0x39)
+                || (v >= 0x41 && v <= 0x5A)
+                || (v >= 0x61 && v <= 0x7A)
+            if isAsciiAlnum {
+                if out.utf8.count >= 55 { break }
+                out.append(String(scalar).lowercased())
+                prevSep = false
+            } else if !prevSep && out.utf8.count < 54 {
+                out.append("-")
+                prevSep = true
+            }
+        }
+        let trimmed = out.trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        return isValidFieldSlug(trimmed) ? trimmed : nil
+    }
+
+    public static func fieldSlugPlaceholder(title: String, visibility: AppleVisibility) -> String {
+        if visibility == .public, let cand = slugifyFieldTitle(title) {
+            return "\(cand)（空欄でこの名前）"
+        }
+        return "空欄でランダム採番"
+    }
+
+    public static func isValidFieldSlug(_ slug: String) -> Bool {
         guard !slug.isEmpty, slug.utf8.count <= 63, !slug.hasPrefix("-") else {
             return false
         }
@@ -1167,11 +1202,18 @@ public final class HubStore: ObservableObject {
 
     public func submitCreateField() {
         let title = fieldTitleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let slug = Self.normalizeFieldSlug(fieldSlugDraft)
-        guard !title.isEmpty, Self.isValidFieldSlug(slug) else {
+        guard !title.isEmpty else {
             notice = HubNotice(
                 tone: .error,
-                text: "Field 名と ~slug（小文字英数とハイフン）を入力してください。"
+                text: "Field 名を入力してください。"
+            )
+            return
+        }
+        let slug = Self.normalizeFieldSlug(fieldSlugDraft)
+        guard slug.isEmpty || Self.isValidFieldSlug(slug) else {
+            notice = HubNotice(
+                tone: .error,
+                text: "~slug は小文字英数とハイフン（先頭は英数）にしてください。"
             )
             return
         }

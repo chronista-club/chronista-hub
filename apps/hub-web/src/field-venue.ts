@@ -9,12 +9,48 @@ const CANONICAL_ADDRESS = /^@[a-z0-9][a-z0-9.-]*~[a-z0-9][a-z0-9-]{0,62}$/;
  */
 export function normalizeFieldSlug(raw: string): string {
 	const norm = raw.trim().replace(/[〜～]/g, "~");
-	const tail = norm.includes("~") ? (norm.split("~").at(-1) ?? "") : norm;
+	let tail = norm;
+	if (norm.startsWith("@")) {
+		const parts = norm.split("~");
+		if (parts.length === 2) tail = parts[1] ?? "";
+	} else if (norm.startsWith("~")) {
+		tail = norm.slice(1);
+	}
 	return tail.trim().toLowerCase();
 }
 
 export function isValidFieldSlug(slug: string): boolean {
 	return SLUG.test(slug);
+}
+
+/** `public` Field の空欄自動名付け用：タイトルの ASCII 英数字列から kebab-case slug（最大 55 文字）を抽出する。 */
+export function slugifyFieldTitle(title: string): string | null {
+	let out = "";
+	let prevSep = true;
+	for (const ch of title) {
+		if (/^[A-Za-z0-9]$/.test(ch)) {
+			if (out.length >= 55) break;
+			out += ch.toLowerCase();
+			prevSep = false;
+		} else if (!prevSep && out.length < 54) {
+			out += "-";
+			prevSep = true;
+		}
+	}
+	const trimmed = out.replace(/^-+|-+$/g, "");
+	return SLUG.test(trimmed) ? trimmed : null;
+}
+
+/** 空欄時の自動採番ルール（案 2：公開＝タイトル由来、非公開・限定公開＝ランダム ID）を placeholder として返す。 */
+export function fieldSlugPlaceholder(
+	title: string,
+	visibility: string,
+): string {
+	if (visibility === "public") {
+		const cand = slugifyFieldTitle(title);
+		if (cand) return `${cand}（空欄でこの名前）`;
+	}
+	return "空欄でランダム採番";
 }
 
 /**
