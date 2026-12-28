@@ -133,7 +133,8 @@ impl Storage {
     }
 
     pub async fn create_field(&self, input: NewField) -> anyhow::Result<FieldRow> {
-        let slug = canonical_room_slug(&input.slug).ok_or(RoomFault::BadRequest)?;
+        let slug = crate::fields::normalize_explicit_field_slug(&input.slug)
+            .ok_or(RoomFault::BadRequest)?;
         let title = validate_field_title(&input.title)?;
         let description = validate_field_description(input.description.as_deref())?;
         let field_id = new_field_id();
@@ -209,7 +210,10 @@ impl Storage {
         patch: FieldPatch,
     ) -> anyhow::Result<FieldRow> {
         let (patch_slug, slug_val) = match patch.slug {
-            Some(s) => (true, canonical_room_slug(&s).ok_or(RoomFault::BadRequest)?),
+            Some(s) => (
+                true,
+                crate::fields::normalize_explicit_field_slug(&s).ok_or(RoomFault::BadRequest)?,
+            ),
             None => (false, String::new()),
         };
         let (patch_title, title_val) = match patch.title {

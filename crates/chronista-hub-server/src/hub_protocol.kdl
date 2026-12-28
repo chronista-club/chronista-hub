@@ -490,9 +490,9 @@ protocol "chronista-hub" version="0.17.0" {
     }
 
     channel "fields" from="client" lifetime="persistent" {
-        request "CreateField" description="Create an explicit @handle~slug field ledger (Plan B: explicit creation only). Personal fields require the owner; org fields require org owner/admin. Default visibility is private." {
+        request "CreateField" description="Create an explicit @handle~slug field ledger (Plan B: explicit creation only). Personal fields require the owner; org fields require org owner/admin. Default visibility is private. When slug is omitted or empty, auto-generates a title-derived slug for public fields or f-<6chars> for private/shared fields." {
             field "handle" type="string"
-            field "slug" type="string" required=#true
+            field "slug" type="string"
             field "title" type="string" required=#true
             field "description" type="string"
             field "visibility" type="string"

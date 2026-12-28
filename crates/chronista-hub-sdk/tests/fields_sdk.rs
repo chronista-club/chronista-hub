@@ -229,5 +229,23 @@ async fn http_fields_client_crud_and_app_token_session() -> Result<()> {
         FieldLiveness::Offline
     );
     assert!(owner_http.delete_field("@mako~club").await?);
+
+    // Optional slug auto-naming (Plan 2): public derives from title, private generates f-<6chars>
+    let auto_pub = owner_http
+        .create_field(&CreateFieldRequest {
+            title: "Friday Groove 2027".into(),
+            visibility: Some(Visibility::Public),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(auto_pub.canonical_address, "@mako~friday-groove-2027");
+    let auto_priv = owner_http
+        .create_field(&CreateFieldRequest {
+            title: "Secret Booth".into(),
+            visibility: Some(Visibility::Private),
+            ..Default::default()
+        })
+        .await?;
+    assert!(auto_priv.slug.starts_with("f-") && auto_priv.slug.len() == 8);
     Ok(())
 }

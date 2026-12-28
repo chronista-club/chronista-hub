@@ -58,7 +58,7 @@ flowchart LR
 ## Implementation
 
 - **Unison `fields` チャネル（protocol `0.17.0`）と HTTP 対応**:
-  - `CreateField` / `POST /v1/fields`: `{ handle?, slug, title, description?, visibility?, audience?, room_id?, performer_users? }`（`handle` 省略時は個人の handle）。
+  - `CreateField` / `POST /v1/fields`: `{ handle?, slug?, title, description?, visibility?, audience?, room_id?, performer_users? }`（`handle` 省略時は個人の handle。`slug` 省略・空欄時は `visibility == public` かつ ASCII 英数字を含む `title` なら kebab-case［重複時は 4 文字サフィックス］、それ以外は `f-<6文字英数>` を自動採番し、明示指定時の先頭 `~` / `〜` / `～` も正規化する）。
   - `UpdateField` / `PATCH /v1/fields/{field}`: 台帳の部分更新。SurrealQL トランザクション内で最新行 `$existing` を読み出して変更フラグの立った列のみを更新するため、並行 PATCH が未指定列（`visibility` 等）を巻き戻さない。LIVE 点灯中なら `FieldLiveHub` と `PresenceHub` の可視性・タイトルも即座に更新し、`PresenceHub::bump_memberships()` で購読を再評価させる。
   - `DeleteField` / `DELETE /v1/fields/{field}`: 台帳削除と同時に `FieldLiveHub` / `PresenceHub` から即削除。`FieldLiveHub` の `RwLock` ライフサイクルゲート（`CreateField`・`UpdateField`・`DeleteField`・`OpenSession`・`CloseSession` は `lock_lifecycle` write guard、`GetField`・`ListFields`・`Join` は `read_lifecycle` read guard）に加え、ゲート内で所属情報と台帳を読み `PresenceHub::membership_version` の世代進行（`rooms::ops` の DB コミット直後にインクリメントされるプロセス内世代カウンタ）を照合して再読取することで、除名と新規台帳作成・LIVE 点灯をまたぐ古い所属の混在や削除済み台帳の LIVE 再生成を防ぐ。また団体名義 Field の `PresenceHub` 投影では `org_active:<org_usr_id>` グループを使うことで、`spec 01` の通常団体グループ共有（`guest` ロールを含む）を維持したまま、非公開団体 Field の Presence カード露出を active メンバー（`owner` / `admin` / `member`）のみに限定する。台帳由来の `@handle~slug` カードに対する直接の `presence.Leave` は拒否して `FieldLiveHub` との乖離を防ぎ、閲覧権（`can_access_field`）のない呼び出し元には変更系・セッション系でも `not found` を返して非公開 Field の存在を漏らさない。
   - `GetField` / `GET /v1/fields/{field}`: Guest-safe（`public` は未ログイン可、非公開で権限外は `not found`）。台帳情報に現在の `liveness`（`"offline"` | `"connected"` | `"grace"`）・`occupancy`・`performer` を添えて返す（生 `endpoints` は含めない。`audience` / `performerUsers` は `can_manage_field` を満たす管理者のみに返す）。
@@ -93,3 +93,4 @@ flowchart LR
 - 2026-12-28: Slice F1 + F2 初版設計（Draft）。
 - 2026-12-28: Slice F3（`/@handle~slug` 会場案内シェル、LobbyEngine 2 層マージ、Web / Desktop / iOS・visionOS 3 面 GUI、5 セクション順と `Channel` 表記統一）完了に伴い Active 化。
 - 2026-12-28: `v0.19.0` としてリリース出荷。
+- 2026-12-28: `CreateField` の optional `slug` 自動採番（案 2：公開範囲連動）と 3 面 GUI 前方固定 `~` 入力欄を追加（`mem_1CiTn5p6RY5oG7LKLsMiwA`、`v0.19.1`）。

@@ -272,9 +272,22 @@ struct SidebarView: View {
                 CreoCard(variant: .default, padding: .s) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
                         CreoTextField("Field 名 (例: Midnight Burst)", text: $store.fieldTitleDraft, size: .s)
-                        CreoTextField("~slug (例: party2027)", text: $store.fieldSlugDraft, size: .s)
+                        HStack(spacing: CreoUITokens.spacingXs) {
+                            Text("~")
+                                .font(.system(size: CreoUITokens.typographySizeM, weight: .semibold, design: .monospaced))
+                                .foregroundStyle(theme.textSecondary)
+                                .padding(.leading, 4)
+                            CreoTextField(
+                                HubStore.fieldSlugPlaceholder(
+                                    title: store.fieldTitleDraft,
+                                    visibility: store.fieldVisibilityDraft
+                                ),
+                                text: $store.fieldSlugDraft,
+                                size: .s
+                            )
                             .textInputAutocapitalization(.never)
                             .autocorrectionDisabled()
+                        }
                         if !store.manageableOrgs.isEmpty, let myHandle = store.me?.handle {
                             Picker("Field 名義", selection: $store.fieldOwnerDraft) {
                                 Text("@\(myHandle)").tag("")

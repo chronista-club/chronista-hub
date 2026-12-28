@@ -19,9 +19,11 @@ import {
 } from "../src/auth";
 import { formatWhen } from "../src/format";
 import {
+  fieldSlugPlaceholder,
   floorBurstDiveUrl,
   isValidFieldSlug,
   normalizeFieldSlug,
+  slugifyFieldTitle,
   venuePhase,
 } from "../src/field-venue";
 
@@ -332,5 +334,22 @@ describe("field venue (@handle~slug)", () => {
     expect(venuePhase("connected", false)).toBe("live");
     expect(venuePhase("grace", true)).toBe("grace");
     expect(venuePhase("offline", true)).toBe("ended");
+  });
+
+  test("derives Plan-2 slug placeholder from title and visibility", () => {
+    expect(slugifyFieldTitle("Midnight Burst 2027!")).toBe("midnight-burst-2027");
+    expect(slugifyFieldTitle("日曜セッション")).toBeNull();
+    expect(fieldSlugPlaceholder("Midnight Burst", "public")).toBe(
+      "midnight-burst（空欄でこの名前）",
+    );
+    expect(fieldSlugPlaceholder("日曜セッション", "public")).toBe(
+      "空欄でランダム採番",
+    );
+    expect(fieldSlugPlaceholder("Midnight Burst", "private")).toBe(
+      "空欄でランダム採番",
+    );
+    expect(fieldSlugPlaceholder("Midnight Burst", "shared")).toBe(
+      "空欄でランダム採番",
+    );
   });
 });

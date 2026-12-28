@@ -14,7 +14,7 @@ Field（`@handle~slug`）永続台帳・LIVE セッション点灯・入場認�
   - DB（migration 020、forward-only・冪等）: `field` テーブル（`slug_key` `<owner_user>~<slug>` 一意）および `hub_signing_key` テーブル。
   - SDK: `chronista-hub-sdk` に `UnisonFieldsSession` / `HttpFieldsClient` と Field 型一式を追加。
   - ロビー基盤・FFI: `chronista-hub-lobby-core` に `LobbySnapshot.field_records`（台帳＋LIVE `PresenceKind::ClubField` オーバーレイ、旧 Hub 接続時の任意チャネルフォールバック）と `create_field` / `delete_field`、`chronista-hub-lobby-ffi` に `AppleFieldRecord` / `create_field` / `delete_field` / `field_venue_url`、`chronista-hub-lobby-desktop` に `CreateField` / `DeleteField` / `OpenFieldWeb` を追加。
-  - Web 会場シェルと 3 面 GUI: `GET /@<handle>~<slug>`（`public` のみ OGP 展開、`private` / `shared` / 未登録 slug は存在オラクルなしの最小シェルを返す zero-existence-oracle SSR、全角チルダ・旧 handle 301 正規化）と `apps/hub-web` の `FieldVenuePage`、および Web・Desktop・iPhone / iPad / visionOS の `+ Field` 作成・削除・会場リンクを追加。
+  - Web 会場シェルと 3 面 GUI: `GET /@<handle>~<slug>`（`public` のみ OGP 展開、`private` / `shared` / 未登録 slug は存在オラクルなしの最小シェルを返す zero-existence-oracle SSR、全角チルダ・旧 handle 301 正規化）と `apps/hub-web` の `FieldVenuePage`、および Web・Desktop・iPhone / iPad / visionOS の `+ Field` 作成（前方固定 `~` プレフィックス付き任意 slug 入力・公開範囲連動の自動採番 `mem_1CiTn5p6RY5oG7LKLsMiwA`）・削除・会場リンクを追加。
   - 形式検証: `formal/lean/FieldAuthzCore.lean`（16 定理・0 axioms）および `formal/quint/fields.qnt`（6 モード比較検査）。
 
 ### Changed
