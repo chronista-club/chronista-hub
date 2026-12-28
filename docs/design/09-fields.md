@@ -1,8 +1,8 @@
 # 09. Field 台帳・LIVE セッション・EdDSA `join_token`
 
-> **Status**: Draft
-> **Related**: [spec 07](../spec/07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`
-> **対象**: `crates/chronista-hub-server/src/fields.rs`, `crates/chronista-hub-server/src/storage/fields.rs`, `crates/chronista-hub-server/src/unison_server.rs`, `crates/chronista-hub-server/src/app.rs`, `crates/chronista-hub-sdk/src/fields.rs`, `migrations/020_fields.surql`
+> **Status**: Active
+> **Related**: [spec 07](../spec/07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`、`mem_1CiPkzbEzrsoKoV8eSGufr`
+> **対象**: `crates/chronista-hub-server/src/fields.rs`, `crates/chronista-hub-server/src/storage/fields.rs`, `crates/chronista-hub-server/src/profile.rs`, `crates/chronista-hub-server/src/unison_server.rs`, `crates/chronista-hub-server/src/app.rs`, `crates/chronista-hub-sdk/src/fields.rs`, `crates/chronista-hub-lobby-core`, `crates/chronista-hub-lobby-ffi`, `apps/hub-web`, `apps/lobby-desktop`, `apps/lobby-apple`, `migrations/020_fields.surql`
 
 ## Abstract
 
@@ -65,8 +65,18 @@ flowchart LR
   - `ListFields` / `GET /v1/fields`: `handle` 指定時はその名義の可視 Field 一覧、省略時は呼び出し元がアクセス可能なすべての Field（`public` Field + 自分の名義 / 所属 Org 名義 + 関連 Room / `audience` / 指名演者として共有された Field）一覧を LIVE 状態付きで返す。
   - `OpenSession` / `PUT /v1/fields/{field}/session`: ホスト認可（User JWT または `host_field` scope の Product Token）を通し、`FieldLiveHub` に `endpoints`（`addr` + optional `cert_sha256` / `sni`）を登録する。名義の `@handle` 改名後に追加セッションが張られた場合も `PresenceHub::rebind_existing_card` で既存ストリーム集合を保ったまま新アドレスへ付け替える。Unison はチャネル切断で 60 秒 `grace`、HTTP は 60 秒 lease 満了で 60 秒（または lease 期限をセッション終了とした）`grace` に入る。
   - `CloseSession` / `DELETE /v1/fields/{field}/session`: ホスト認可を通し、`grace` を残さず即座に消灯する。
-  - `Join` / `POST /v1/fields/{field}/join`: Guest-safe（`public` 会場のみ未ログイン可）。現在の台帳・メンバーシップ・LIVE 状態を評価し、`{ field, endpoints, joinToken, role, expiresAt }` を返す。個人の `CreoPersona` が保存されていれば `persona: { display_name: name, color: style.accent }` をクレームに添える。
+  - `Join` / `POST /v1/fields/{field}/join`: Guest-safe（`public` 会場のみ未ログイン可）。現在の台帳・メンバーシップ・LIVE 状態を評価し、`{ fieldId, field, title, role, endpoints, joinToken, expiresAt }` を返す。個人の `CreoPersona` が保存されていれば `persona: { display_name: name, color: style.accent }` をクレームに添える。
   - `GetJwks` / `GET /.well-known/hub-jwks.json`: `{ "keys": [{ "kty": "OKP", "crv": "Ed25519", "x": "...", "kid": "...", "use": "sig", "alg": "EdDSA" }] }`。
+
+- **Web `/@handle~slug` 会場案内シェルと OGP 非漏洩（`crates/chronista-hub-server/src/profile.rs` / `apps/hub-web`）**:
+  - `GET /@<handle>~<slug>` は `parse_field_address` で正規化し、非正規表記（全角チルダ `〜` / `～`、大文字、末尾 `/`）および取り置き中の旧 handle は正規 `/@<handle>~<slug>` へ `301`（`Cache-Control: no-store`）を返す。
+  - 名義が実在する場合、`storage.get_field_by_owner_slug(&u.usr_id, &slug)` が `Some(f)` かつ `f.visibility == Visibility::Public` のときだけ SSR 見出し・`<title>`・OGP メタタグに `f.title` と `f.description` を埋め込む。`private` / `shared` と未登録 `slug` はどちらも同一の最小シェル（`@<handle>~<slug>` / `Chronista Hub`）を `200 OK` で返すことで、HTTP ステータスや OGP から非公開会場の存在有無を判別できない（zero-existence-oracle）。
+  - ブラウザ上の `FieldVenuePage`（`apps/hub-web/src/components/FieldVenuePage.tsx`）は `hub-cfg` の `{ page: "field", handle, slug }` を受け、Unison `fields.GetField` で閲覧可能な台帳と LIVE 状態を表示し、LIVE 中は `fields.Join` で `endpoints` と `join_token` を取得する。
+
+- **ロビー共通コア・FFI・3 面 GUI（`chronista-hub-lobby-core` / `lobby-ffi` / `lobby-desktop` / `lobby-apple`）**:
+  - `LobbyEngine` は接続時に `UnisonFieldsSession::open(&client).await.ok()` で `fields` チャネルを任意オープンするため、pre-0.17.0 の旧 Hub へ繋いだ場合でも接続全体を落とさず `field_records: []` にフォールバックする。
+  - `Actor::publish` は `merge_field_liveness(&s.field_records, &s.roster.fields())` で台帳行（`canonical_address`）に LIVE `PresenceKind::ClubField` カードの `Connected` / `Grace`・`grace_until`・`occupancy`・`performer` を重ね、カード消滅時は即座に `FieldLiveness::Offline` に戻す。
+  - Desktop（`open_field_venue_url`）と Apple FFI（`AppleHubController::field_venue_url`）は、外部ブラウザを開く前に `canonical_address` が `@<handle>~<slug>` 形式（小文字英数字とハイフンのみ、`/`・`?`・`#`・空白・制御文字を含まない）であることを検証した上で `validate_browser_url` / `validate_external_url` を通す。
 
 ## やってはいけない
 
@@ -75,7 +85,10 @@ flowchart LR
 - `join_token` の `sub` クレームに Auth0 の生 `sub`（`.` を含み得る）を入れる。`club-field` の `presence.<sub>.<rest>` スロット境界規則（`.`・空白・制御文字禁止）を守るため、必ず Hub の `usr_id`（`usr_...`）または `guest:<hex>` を使う。
 - `private` 会場で `performer_users` や `room_id` 経由の外部ユーザーを通す（`private` はオーナー側以外を完全遮断する）。
 - SurrealDB SDK 4 の `SCHEMAFULL` テーブルで `option<T>` 列に `serde_json::json!({ "col": None })`（`Value::Null`）をそのまま bind する（`NULL` になり `Expected none | T but found NULL` で失敗する。`IF $has_col THEN $col ELSE NONE END` で明示的に `NONE` を書く）。
+- `GET /@<handle>~<slug>` の未認証 SSR / OGP で `private` / `shared` の会場タイトルを返したり、未登録 `slug` と異なる HTTP ステータス（`403` vs `404` 等）を返して非公開会場の存在オラクルを作る。
+- `OpenFieldWeb` / `field_venue_url` で未検証の文字列をそのまま `public_web_url` に連結して外部ブラウザへ渡す（必ず `@handle~slug` 構文検証と外部 URL スキーム検証の両方を通す）。
 
 ## Status log
 
 - 2026-12-28: Slice F1 + F2 初版設計（Draft）。
+- 2026-12-28: Slice F3（`/@handle~slug` 会場案内シェル、LobbyEngine 2 層マージ、Web / Desktop / iOS・visionOS 3 面 GUI、5 セクション順と `Channel` 表記統一）完了に伴い Active 化。

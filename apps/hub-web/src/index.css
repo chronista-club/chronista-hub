@@ -414,6 +414,11 @@ code {
   box-shadow: 0 0 0 4px var(--color-semantic-warning-subtle);
   animation: none;
 }
+.hub-dot[data-liveness="offline"] {
+  background: var(--color-text-disabled);
+  box-shadow: none;
+  animation: none;
+}
 @keyframes hub-pulse {
   50% {
     box-shadow: 0 0 0 7px var(--color-semantic-success-subtle);
@@ -616,4 +621,90 @@ code {
   width: 100%;
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 0.8em;
+}
+
+/* ---- Field（/@{handle}~{slug} 会場案内・玄関カード・エディタ） ---- */
+.hub-field-card {
+  display: flex;
+  gap: 0.75rem;
+  align-items: flex-start;
+  color: inherit;
+  text-decoration: none;
+}
+.hub-field-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  min-width: 0;
+  flex: 1;
+}
+.hub-field-card-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+}
+.hub-field-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+}
+.hub-field-label {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+}
+.hub-field-label .hub-dot {
+  margin-top: 0;
+}
+.hub-select-compact {
+  width: auto;
+  flex: 0 0 auto;
+}
+.hub-venue-head,
+.hub-venue-status {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+.hub-venue-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.hub-venue-owner {
+  font-weight: 600;
+  text-decoration: none;
+}
+.hub-venue-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.hub-venue-status-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.hub-venue-status-title .hub-dot {
+  margin-top: 0;
+}
+.hub-venue-cta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+}
+.hub-venue-related {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
 }

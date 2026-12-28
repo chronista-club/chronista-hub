@@ -49,5 +49,6 @@ fi
 echo "==> Building libchronista_hub_lobby_ffi.a for ${RUST_TARGET} (${PROFILE_DIR})"
 (cd "${REPO_ROOT}" && cargo build --locked -p chronista-hub-lobby-ffi --lib --no-default-features --target "${RUST_TARGET}" ${PROFILE_FLAG} < /dev/null)
 
+TARGET_DIR="${CARGO_TARGET_DIR:-${REPO_ROOT}/target}"
 mkdir -p "${BUILT_PRODUCTS_DIR}"
-cp "${REPO_ROOT}/target/${RUST_TARGET}/${PROFILE_DIR}/libchronista_hub_lobby_ffi.a" "${BUILT_PRODUCTS_DIR}/libchronista_hub_lobby_ffi.a"
+cp "${TARGET_DIR}/${RUST_TARGET}/${PROFILE_DIR}/libchronista_hub_lobby_ffi.a" "${BUILT_PRODUCTS_DIR}/libchronista_hub_lobby_ffi.a"

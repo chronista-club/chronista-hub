@@ -120,6 +120,7 @@ export interface Room {
   orgUser: string | null;
   createdBy: string;
   createdAt: string;
+  kind?: string;
 }
 
 export interface RoomDetail extends Room {
@@ -153,6 +154,27 @@ export interface ActiveRoom {
   subscribed: boolean;
 }
 
+export type FieldLiveness = "offline" | "connected" | "grace";
+
+export interface FieldRecord {
+  fieldId: string;
+  ownerUser: string;
+  ownerHandle: string;
+  slug: string;
+  canonicalAddress: string;
+  title: string;
+  description?: string | null;
+  visibility: Visibility;
+  roomId?: string | null;
+  liveness: FieldLiveness;
+  graceUntil?: number | null;
+  occupancy?: number | null;
+  performer?: string | null;
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
 export interface LobbySnapshot {
   connection: ConnectionStatus;
   me: MeProfile | null;
@@ -163,6 +185,7 @@ export interface LobbySnapshot {
   humans: HumanEntry[];
   machines: MachineEntry[];
   fields: FieldEntry[];
+  fieldRecords?: FieldRecord[];
   myPresence: DesiredPresence | null;
   activeRoom: ActiveRoom | null;
 }
@@ -256,7 +279,18 @@ export type UiCommandPayload =
       body: string;
       target: string | null;
     }
-  | { cmd: "deleteMessage"; roomId: string; msgId: string };
+  | { cmd: "deleteMessage"; roomId: string; msgId: string }
+  | {
+      cmd: "createField";
+      handle: string | null;
+      slug: string;
+      title: string;
+      description: string | null;
+      visibility: Visibility;
+      roomId: string | null;
+    }
+  | { cmd: "deleteField"; field: string }
+  | { cmd: "openFieldWeb"; canonicalAddress: string };
 
 export type UiEnvelope = UiCommandPayload & { requestId?: string };
 
@@ -375,6 +409,29 @@ export function canManageOrg(role: string | null | undefined): boolean {
 }
 
 /**
+ * 入力された Field slug（または `~slug` / `〜slug` / `@handle〜slug`）から
+ * 全角チルダ `〜`（U+301C）・`～`（U+FF5E）を半角 `~` に正規化して正規 slug を取り出す。
+ */
+export function normalizeFieldSlug(raw: string): string {
+  const norm = raw.trim().replace(/[〜～]/g, "~");
+  const tail = norm.includes("~") ? (norm.split("~").at(-1) ?? "") : norm;
+  return tail.trim().toLowerCase();
+}
+
+/** Field 台帳の編集・削除権限（個人オーナー本人、または団体の `owner` / `admin`）。 */
+export function canManageField(
+  field: Pick<FieldRecord, "ownerUser" | "ownerHandle">,
+  me: MeProfile | null | undefined,
+  orgs: readonly Organization[],
+): boolean {
+  if (me && me.usrId === field.ownerUser) return true;
+  const org = orgs.find(
+    (o) => o.usrId === field.ownerUser || o.handle === field.ownerHandle,
+  );
+  return canManageOrg(org?.role);
+}
+
+/**
  * 失敗したコマンドの文脈。同じ `conflict` でも、招待なら「既メンバー・招待済み」、
  * Org 作成なら handle 重複なので、文脈なしに言い換えない。
  */
@@ -444,6 +501,7 @@ export function createEmptySnapshot(): LobbySnapshot {
     humans: [],
     machines: [],
     fields: [],
+    fieldRecords: [],
     myPresence: null,
     activeRoom: null,
   };

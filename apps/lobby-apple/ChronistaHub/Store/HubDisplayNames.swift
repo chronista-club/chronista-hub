@@ -91,7 +91,7 @@ enum HubDisplayNames {
         at(inv.orgHandle) ?? inv.orgUser ?? ""
     }
 
-    /// Room 招待トレイの見出し（Room 名、無ければ ID）。
+    /// Channel 招待トレイの見出し（Channel 名、無ければ ID）。
     static func roomInvite(_ inv: AppleInvite) -> String {
         if let name = inv.roomName, !name.isEmpty { return name }
         return inv.roomId ?? ""

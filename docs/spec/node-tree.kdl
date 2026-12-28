@@ -1006,6 +1006,7 @@ fields {
     http "GET|PATCH|DELETE /v1/fields/{field}"
     http "PUT|DELETE /v1/fields/{field}/session" auth="user-jwt|product-token(host_field)"
     http "POST /v1/fields/{field}/join" auth="guest-read (public) | user-jwt"
+    web "GET /@{handle}~{slug}" description="Field 会場案内シェル。非正規チルダ・大文字・末尾 /・旧 handle は 301 (no-store)。public のみ個別 OGP、private/shared/未登録は同一最小シェル 200 (存在非開示)"
     unison-channel "fields" protocol-version="0.17.0" {
         request "CreateField" auth="user-jwt" description="handle?/slug/title/description?/visibility?/audience?/room_id?/performer_users?。個人は本人、団体は owner/admin"
         request "UpdateField" auth="user-jwt" description="field と差分。LIVE 中は可視性も即時再評価"

@@ -204,12 +204,12 @@ export function TopPage(props: { session: Session }) {
 							</article>
 
 							<article class="creo-card hub-card-stack" data-variant="outlined">
-								<h2 class="hub-section-title">Rooms</h2>
+								<h2 class="hub-section-title">Channels</h2>
 								<ul class="hub-plain-list" data-testid="my-rooms">
 									<For
 										each={rooms()}
 										fallback={
-											<li class="hub-muted">参加中の Room はありません。</li>
+											<li class="hub-muted">参加中の Channel はありません。</li>
 										}
 									>
 										{(r) => (

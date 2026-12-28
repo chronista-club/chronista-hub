@@ -23,6 +23,45 @@ export interface Room {
   slug: string | null;
   isPublic: boolean;
   kind: string;
+  ownerHandle?: string;
+}
+
+export type FieldLiveness = "offline" | "connected" | "grace";
+
+export interface FieldRecord {
+  fieldId: string;
+  ownerUser: string;
+  ownerHandle: string;
+  canonicalAddress: string;
+  slug: string;
+  title: string;
+  description: string | null;
+  visibility: "private" | "shared" | "public" | string;
+  roomId: string | null;
+  performerUsers?: string[];
+  createdBy: string;
+  createdAt: string;
+  updatedAt: string;
+  liveness: FieldLiveness;
+  graceUntil?: number | null;
+  occupancy: number | null;
+  performer: string | null;
+}
+
+export interface FieldEndpoint {
+  addr: string;
+  certSha256?: string | null;
+  sni?: string | null;
+}
+
+export interface FieldJoinTicket {
+  fieldId: string;
+  field: string;
+  title: string;
+  role: "performer" | "audience";
+  endpoints: FieldEndpoint[];
+  joinToken: string;
+  expiresAt: number;
 }
 
 export interface ActivityItem {

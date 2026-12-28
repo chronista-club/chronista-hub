@@ -471,6 +471,72 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         .await?;
     let room_id = st.snapshot.rooms[0].room_id.clone();
 
+    // 8b. CreateField -> OpenFieldWeb -> DeleteField
+    drain
+        .send_cmd(
+            &bridge,
+            "r10b",
+            UiCommand::CreateField {
+                handle: Some("atelier-org".into()),
+                slug: "party2027".into(),
+                title: "Atelier Floor".into(),
+                description: Some("Desktop stage".into()),
+                visibility: Visibility::Public,
+                room_id: Some(room_id.clone()),
+            },
+        )
+        .await?;
+    let st = drain
+        .wait_state("field created in snapshot.field_records", |s| {
+            s.snapshot
+                .field_records
+                .iter()
+                .any(|f| f.canonical_address == "@atelier-org~party2027")
+        })
+        .await?;
+    let field_id = st
+        .snapshot
+        .field_records
+        .iter()
+        .find(|f| f.canonical_address == "@atelier-org~party2027")
+        .unwrap()
+        .field_id
+        .clone();
+    drain
+        .send_cmd(
+            &bridge,
+            "r10c",
+            UiCommand::OpenFieldWeb {
+                canonical_address: "@atelier-org~party2027".into(),
+            },
+        )
+        .await?;
+    assert!(
+        browser
+            .opened
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u == "https://hub.chronista.club/@atelier-org~party2027")
+    );
+    drain
+        .send_cmd(
+            &bridge,
+            "r10d",
+            UiCommand::DeleteField {
+                field: field_id.clone(),
+            },
+        )
+        .await?;
+    drain
+        .wait_state("field deleted from snapshot.field_records", |s| {
+            s.snapshot
+                .field_records
+                .iter()
+                .all(|f| f.field_id != field_id)
+        })
+        .await?;
+
     // 9. SelectRoom -> SendMessage (with target) -> MarkRead
     drain
         .send_cmd(

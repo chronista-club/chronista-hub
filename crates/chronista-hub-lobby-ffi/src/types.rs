@@ -3,9 +3,10 @@
 use std::collections::HashMap;
 
 use chronista_hub_lobby_core::{
-    ActiveRoom, Audience, ConnectionStatus, DesiredPresence, FieldEntry, HumanEntry, Invite,
-    Liveness, LobbyEvent, LobbySnapshot, MachineEntry, MeProfile, Organization, OrganizationDetail,
-    ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind, Visibility,
+    ActiveRoom, Audience, ConnectionStatus, DesiredPresence, FieldEntry, FieldLiveness,
+    FieldRecord, HumanEntry, Invite, Liveness, LobbyEvent, LobbySnapshot, MachineEntry, MeProfile,
+    Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind,
+    Visibility,
 };
 use chronista_hub_sdk::Member;
 
@@ -286,6 +287,70 @@ impl From<FieldEntry> for AppleFieldEntry {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AppleFieldLiveness {
+    Offline,
+    Connected,
+    Grace,
+}
+
+impl From<FieldLiveness> for AppleFieldLiveness {
+    fn from(v: FieldLiveness) -> Self {
+        match v {
+            FieldLiveness::Offline => Self::Offline,
+            FieldLiveness::Connected => Self::Connected,
+            FieldLiveness::Grace => Self::Grace,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleFieldRecord {
+    pub field_id: String,
+    pub owner_user: String,
+    pub owner_handle: String,
+    pub slug: String,
+    pub canonical_address: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub visibility: AppleVisibility,
+    pub room_id: Option<String>,
+    pub liveness: AppleFieldLiveness,
+    pub grace_until: Option<i64>,
+    pub occupancy: Option<u32>,
+    pub performer: Option<String>,
+    pub created_by: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub audience: Option<AppleAudience>,
+    pub performer_users: Option<Vec<String>>,
+}
+
+impl From<FieldRecord> for AppleFieldRecord {
+    fn from(v: FieldRecord) -> Self {
+        Self {
+            field_id: v.field_id,
+            owner_user: v.owner_user,
+            owner_handle: v.owner_handle,
+            slug: v.slug,
+            canonical_address: v.canonical_address,
+            title: v.title,
+            description: v.description,
+            visibility: v.visibility.into(),
+            room_id: v.room_id,
+            liveness: v.liveness.into(),
+            grace_until: v.grace_until,
+            occupancy: v.occupancy,
+            performer: v.performer,
+            created_by: v.created_by,
+            created_at: v.created_at,
+            updated_at: v.updated_at,
+            audience: v.audience.map(Into::into),
+            performer_users: v.performer_users,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct AppleOrganization {
     pub usr_id: String,
@@ -385,6 +450,7 @@ pub struct AppleRoom {
     pub org_user: Option<String>,
     pub created_by: String,
     pub created_at: String,
+    pub kind: String,
 }
 
 impl From<Room> for AppleRoom {
@@ -395,6 +461,7 @@ impl From<Room> for AppleRoom {
             org_user: v.org_user,
             created_by: v.created_by,
             created_at: v.created_at,
+            kind: v.kind,
         }
     }
 }
@@ -507,6 +574,7 @@ pub struct AppleSnapshot {
     pub humans: Vec<AppleHumanEntry>,
     pub machines: Vec<AppleMachineEntry>,
     pub fields: Vec<AppleFieldEntry>,
+    pub field_records: Vec<AppleFieldRecord>,
     pub my_presence: Option<AppleDesiredPresence>,
     pub active_room: Option<AppleActiveRoom>,
 }
@@ -529,6 +597,7 @@ impl From<LobbySnapshot> for AppleSnapshot {
             humans: v.humans.into_iter().map(Into::into).collect(),
             machines: v.machines.into_iter().map(Into::into).collect(),
             fields: v.fields.into_iter().map(Into::into).collect(),
+            field_records: v.field_records.into_iter().map(Into::into).collect(),
             my_presence: v.my_presence.map(Into::into),
             active_room: v.active_room.map(Into::into),
         }

@@ -12,10 +12,13 @@ use base64::Engine;
 use chronista_hub_lobby_core::auth::StaticToken;
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::{
-    Audience, ConnectionStatus, HumanSummary, LobbyConfig, LobbyEngine, LobbyEvent, LobbySnapshot,
-    ReconnectPolicy, TrustAnchors, Visibility,
+    Audience, ConnectionStatus, CreateFieldRequest, FieldLiveness, HumanSummary, LobbyConfig,
+    LobbyEngine, LobbyEvent, LobbySnapshot, ReconnectPolicy, TrustAnchors, Visibility,
 };
-use chronista_hub_sdk::{ClubFieldSummary, PresenceUpsertRequest, UnisonPresenceSession};
+use chronista_hub_sdk::{
+    ClubFieldSummary, FieldEndpoint, OpenFieldSessionRequest, PresenceUpsertRequest,
+    UnisonFieldsSession, UnisonPresenceSession,
+};
 use chronista_hub_server::auth::StubVerifier;
 use chronista_hub_server::config::UnisonCert;
 use chronista_hub_server::db::{connect_mem, run_pending_migrations};
@@ -254,6 +257,74 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
     assert_eq!(
         alice.room_detail(&room.room_id).await?.machines,
         vec!["nd_bob_machine"]
+    );
+
+    // 3b. Field ledger (Plan B): create_field -> snapshot().field_records + live overlay -> delete_field.
+    let created_field = alice
+        .create_field(&CreateFieldRequest {
+            handle: Some("lobby-team".into()),
+            slug: "party2027".into(),
+            title: "Midnight Burst".into(),
+            description: Some("Open floor".into()),
+            visibility: Some(Visibility::Public),
+            room_id: Some(room.room_id.clone()),
+            ..Default::default()
+        })
+        .await?;
+    assert_eq!(created_field.canonical_address, "@lobby-team~party2027");
+    assert!(
+        alice
+            .snapshot()
+            .field_records
+            .iter()
+            .any(|f| f.field_id == created_field.field_id && f.liveness == FieldLiveness::Offline)
+    );
+    let stage_fields = UnisonFieldsSession::open(&stage).await?;
+    stage_fields
+        .open_session(&OpenFieldSessionRequest {
+            field: "@lobby-team~party2027".into(),
+            endpoints: vec![FieldEndpoint::addr("[::1]:7879")],
+            occupancy: Some(7),
+            performer: Some("@alice".into()),
+        })
+        .await?;
+    let a_live = until(&alice, "alice sees live overlay on field_records", |s| {
+        s.field_records.iter().any(|f| {
+            f.canonical_address == "@lobby-team~party2027"
+                && f.liveness == FieldLiveness::Connected
+                && f.occupancy == Some(7)
+        })
+    })
+    .await?;
+    assert_eq!(
+        a_live
+            .field_records
+            .iter()
+            .find(|f| f.canonical_address == "@lobby-team~party2027")
+            .and_then(|f| f.performer.as_deref()),
+        Some("@alice")
+    );
+    // Without calling bob.refresh(), Bob's engine sees the unknown ClubField presence upsert
+    // and auto-syncs `field_records` so `@lobby-team~party2027` appears immediately as a FieldRecord.
+    until(
+        &bob,
+        "bob auto-syncs newly live field into field_records without manual refresh",
+        |s| {
+            s.field_records.iter().any(|f| {
+                f.canonical_address == "@lobby-team~party2027"
+                    && f.liveness == FieldLiveness::Connected
+                    && f.occupancy == Some(7)
+            })
+        },
+    )
+    .await?;
+    assert!(alice.delete_field(&created_field.field_id).await?);
+    assert!(
+        alice
+            .snapshot()
+            .field_records
+            .iter()
+            .all(|f| f.field_id != created_field.field_id)
     );
 
     // 4. Room chat: live delivery, read cursor, tombstone replacement.

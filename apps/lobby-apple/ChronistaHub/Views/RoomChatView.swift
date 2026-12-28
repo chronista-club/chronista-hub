@@ -22,7 +22,7 @@ struct RoomChatView: View {
         } else {
             VStack {
                 Spacer()
-                Text("Room を選択してください")
+                Text("Channel を選択してください")
                     .creoText(.body)
                     .foregroundStyle(theme.textSecondary)
                 Spacer()

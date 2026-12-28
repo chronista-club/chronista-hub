@@ -10,8 +10,8 @@ use chronista_hub_lobby_core::auth::{
 };
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::{
-    Audience, HumanSummary, LobbyConfig, LobbyEngine, LobbyError, LobbyEvent, LobbySnapshot,
-    OrganizationDetail, ReconnectPolicy, RoomDetail, StoreError, Visibility,
+    Audience, CreateFieldRequest, HumanSummary, LobbyConfig, LobbyEngine, LobbyError, LobbyEvent,
+    LobbySnapshot, OrganizationDetail, ReconnectPolicy, RoomDetail, StoreError, Visibility,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
@@ -164,6 +164,17 @@ enum EngineCommand {
     DeleteMessage {
         room_id: String,
         msg_id: String,
+    },
+    CreateField {
+        handle: Option<String>,
+        slug: String,
+        title: String,
+        description: Option<String>,
+        visibility: Visibility,
+        room_id: Option<String>,
+    },
+    DeleteField {
+        field: String,
     },
 }
 
@@ -1297,12 +1308,75 @@ async fn execute_engine_command(
             .await
             .map(|_| ())
             .map_err(map_lobby_err),
+        EngineCommand::CreateField {
+            handle,
+            slug,
+            title,
+            description,
+            visibility,
+            room_id,
+        } => {
+            let clean_handle = handle
+                .map(|h| h.trim().trim_start_matches('@').to_string())
+                .filter(|h| !h.is_empty());
+            let clean_room = room_id
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty());
+            engine
+                .create_field(&CreateFieldRequest {
+                    handle: clean_handle,
+                    slug,
+                    title,
+                    description,
+                    visibility: Some(visibility),
+                    room_id: clean_room,
+                    ..Default::default()
+                })
+                .await
+                .map(|_| ())
+                .map_err(map_lobby_err)
+        }
+        EngineCommand::DeleteField { field } => engine
+            .delete_field(&field)
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
     }
+}
+
+fn validate_canonical_field_address(raw: &str) -> Result<&str, AppleFfiError> {
+    let reject = || AppleFfiError::InvalidUrl {
+        message: format!("invalid field canonical address '{raw}'"),
+    };
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\\'))
+    {
+        return Err(reject());
+    }
+    let Some(rest) = raw.strip_prefix('@') else {
+        return Err(reject());
+    };
+    let Some((handle, slug)) = rest.split_once('~') else {
+        return Err(reject());
+    };
+    let valid_seg = |s: &str| {
+        (1..=63).contains(&s.len())
+            && !s.starts_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if !valid_seg(handle) || !valid_seg(slug) {
+        return Err(reject());
+    }
+    Ok(raw)
 }
 
 /// UniFFI Object managing an internal multi-thread Tokio runtime, PKCE login, and `LobbyEngine`.
 #[derive(uniffi::Object)]
 pub struct AppleHubController {
+    public_web_url: String,
     settings_url: String,
     shared_state: Arc<RwLock<AppleHostState>>,
     tx: mpsc::UnboundedSender<ActorMsg>,
@@ -1319,6 +1393,7 @@ impl AppleHubController {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let resolved = ResolvedConfig::from_ffi(config, reconnect)?;
+        let public_web_url = resolved.public_web_url.clone();
         let settings_url = resolved.settings_url()?;
 
         std::fs::create_dir_all(&resolved.data_dir).map_err(|e| AppleFfiError::Storage {
@@ -1394,6 +1469,7 @@ impl AppleHubController {
         });
 
         Ok(Arc::new(Self {
+            public_web_url,
             settings_url,
             shared_state,
             tx,
@@ -1435,6 +1511,13 @@ impl AppleHubController {
     /// Returns the validated `/settings` web URL (`https://` or loopback `http://`).
     pub fn settings_url(&self) -> String {
         self.settings_url.clone()
+    }
+
+    /// Validates `@handle~slug` and returns the external `/@handle~slug` venue URL.
+    pub fn field_venue_url(&self, canonical_address: String) -> Result<String, AppleFfiError> {
+        let addr = validate_canonical_field_address(&canonical_address)?;
+        let candidate = format!("{}/{}", self.public_web_url.trim_end_matches('/'), addr);
+        validate_external_url(&candidate).map(|u| u.into())
     }
 
     /// Notifies the controller that the iOS / visionOS scene transitioned to `.active`.
@@ -1707,6 +1790,30 @@ impl AppleHubController {
     ) -> Result<(), AppleFfiError> {
         self.send_rpc(EngineCommand::DeleteMessage { room_id, msg_id })
             .await
+    }
+
+    pub async fn create_field(
+        &self,
+        handle: Option<String>,
+        slug: String,
+        title: String,
+        description: Option<String>,
+        visibility: AppleVisibility,
+        room_id: Option<String>,
+    ) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::CreateField {
+            handle,
+            slug,
+            title,
+            description,
+            visibility: visibility.into(),
+            room_id,
+        })
+        .await
+    }
+
+    pub async fn delete_field(&self, field: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::DeleteField { field }).await
     }
 
     /// Stops `LobbyEngine` while preserving saved tokens and cursors on disk.

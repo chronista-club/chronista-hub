@@ -1,5 +1,13 @@
 /** サーバーが `<script id="hub-cfg" type="application/json">` に置くページの材料。 */
-export type RoutePage = "top" | "start" | "settings" | "persona" | "frontdoor" | "notFound" | "message";
+export type RoutePage =
+  | "top"
+  | "start"
+  | "settings"
+  | "persona"
+  | "frontdoor"
+  | "field"
+  | "notFound"
+  | "message";
 
 export interface AuthConfig {
   issuer: string;
@@ -24,7 +32,7 @@ export interface AppEntry {
 }
 
 export interface HubConfig {
-  route: { page: RoutePage; handle?: string };
+  route: { page: RoutePage; handle?: string; slug?: string };
   auth: AuthConfig | null;
   unison: UnisonConfig;
   apps?: AppEntry[];

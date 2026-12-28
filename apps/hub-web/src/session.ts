@@ -144,6 +144,10 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		if (/^https:\/\//i.test(url)) deps.assign(url);
 	}
 
+	function openFloorBurst(url: string) {
+		if (/^floorburst:\/\/dive\?/i.test(url)) deps.assign(url);
+	}
+
 	/** ログインが失敗・キャンセルで戻ってきたとき、押していたボタンを実行しないように捨てる。 */
 	function discardPending() {
 		deps.storage.removeItem(PENDING);
@@ -180,6 +184,7 @@ export function createSession(cfg: HubConfig, deps: SessionDeps) {
 		login,
 		logout,
 		openExternal,
+		openFloorBurst,
 		takePending,
 		discardPending,
 	};

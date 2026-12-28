@@ -440,6 +440,194 @@ export async function runDomTests() {
           "Field row shows connected liveness, title, and occupancy",
         );
 
+        // 3b. Verify 5-section order (People -> Machines -> Fields -> Channels -> Organizations),
+        // Channel label, and 2-layer Field ledger + (+ Field) creation / openFieldWeb / deleteField
+        const sidebarSections = [
+          ...document.querySelectorAll("aside [data-testid]"),
+        ]
+          .map((el) => el.getAttribute("data-testid"))
+          .filter((id) =>
+            [
+              "roster-people",
+              "roster-machines",
+              "roster-fields",
+              "channels-section",
+              "organizations-section",
+            ].includes(id ?? ""),
+          );
+        assert(
+          JSON.stringify(sidebarSections) ===
+            JSON.stringify([
+              "roster-people",
+              "roster-machines",
+              "roster-fields",
+              "channels-section",
+              "organizations-section",
+            ]),
+          "Sidebar ordered People -> Machines -> Fields -> Channels -> Organizations: " +
+            JSON.stringify(sidebarSections),
+        );
+        assert(
+          document
+            .querySelector('[data-testid="channels-section"]')
+            ?.textContent?.includes("Channels") &&
+            document
+              .querySelector('[data-testid="toggle-new-room"]')
+              ?.textContent?.includes("+ Channel"),
+          "Channels section and + Channel button rendered",
+        );
+
+        const savedRoomsForFieldTest = state.snapshot.rooms;
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            rooms: [
+              ...savedRoomsForFieldTest,
+              {
+                roomId: "rm_personal",
+                name: "Personal Studio",
+                orgUser: null,
+                createdBy: "usr_alice",
+                createdAt: "2026-12-09T00:00:00Z",
+                kind: "standard",
+              },
+              {
+                roomId: "rm_other_personal",
+                name: "Bob Personal",
+                orgUser: null,
+                createdBy: "usr_bob",
+                createdAt: "2026-12-09T00:00:00Z",
+                kind: "standard",
+              },
+              {
+                roomId: "rm_direct",
+                name: "Direct DM",
+                orgUser: null,
+                createdBy: "usr_alice",
+                createdAt: "2026-12-09T00:00:00Z",
+                kind: "direct",
+              },
+            ],
+          },
+        });
+
+        click('[data-testid="toggle-new-field"]');
+        await tick();
+        const personalRoomSel = document.querySelector(
+          '[data-testid="create-field-room"]',
+        ) as HTMLSelectElement;
+        const personalRoomValues = [...personalRoomSel.options].map((o) => o.value);
+        assert(
+          JSON.stringify(personalRoomValues) === JSON.stringify(["", "rm_personal"]),
+          "Personal owner only lists own non-org standard channels: " +
+            JSON.stringify(personalRoomValues),
+        );
+        personalRoomSel.value = "rm_personal";
+        personalRoomSel.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+
+        setInput(
+          document.querySelector('[data-testid="create-field-title"]') as HTMLInputElement,
+          "Midnight Burst",
+        );
+        setInput(
+          document.querySelector('[data-testid="create-field-slug"]') as HTMLInputElement,
+          "〜Party2027",
+        );
+        const ownerSel = document.querySelector(
+          '[data-testid="create-field-owner"]',
+        ) as HTMLSelectElement;
+        ownerSel.value = "chronista";
+        ownerSel.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+
+        const orgRoomSel = document.querySelector(
+          '[data-testid="create-field-room"]',
+        ) as HTMLSelectElement;
+        const orgRoomValues = [...orgRoomSel.options].map((o) => o.value);
+        assert(
+          orgRoomSel.value === "" &&
+            JSON.stringify(orgRoomValues) === JSON.stringify(["", "rm_1"]),
+          "Switching Field owner resets room draft and lists only org standard channels: value=" +
+            orgRoomSel.value +
+            " options=" +
+            JSON.stringify(orgRoomValues),
+        );
+        orgRoomSel.value = "rm_1";
+        orgRoomSel.dispatchEvent(new Event("change", { bubbles: true }));
+        const visSel = document.querySelector(
+          '[data-testid="create-field-visibility"]',
+        ) as HTMLSelectElement;
+        visSel.value = "public";
+        visSel.dispatchEvent(new Event("change", { bubbles: true }));
+        await tick();
+        document
+          .querySelector('[data-testid="create-field-form"]')!
+          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        await tick();
+        const createFieldCmd = commands.at(-1);
+        assert(
+          createFieldCmd?.cmd === "createField" &&
+            createFieldCmd.handle === "chronista" &&
+            createFieldCmd.slug === "party2027" &&
+            createFieldCmd.title === "Midnight Burst" &&
+            createFieldCmd.visibility === "public" &&
+            createFieldCmd.roomId === "rm_1",
+          "createField normalizes fullwidth tilde and sends canonical payload: " +
+            JSON.stringify(createFieldCmd),
+        );
+
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            rooms: savedRoomsForFieldTest,
+            fieldRecords: [
+              {
+                fieldId: "fld_party",
+                ownerUser: "usr_org1",
+                ownerHandle: "chronista",
+                slug: "party2027",
+                canonicalAddress: "@chronista~party2027",
+                title: "Midnight Burst",
+                description: null,
+                visibility: "public",
+                roomId: "rm_1",
+                liveness: "offline",
+                graceUntil: null,
+                occupancy: null,
+                performer: null,
+                createdBy: "usr_alice",
+                createdAt: "2026-12-28T00:00:00Z",
+                updatedAt: "2026-12-28T00:00:00Z",
+              },
+            ],
+          },
+        });
+        assert(
+          document
+            .querySelector('[data-testid="field-@chronista~party2027"]')
+            ?.textContent?.includes("@chronista~party2027") &&
+            !!document.querySelector('[data-testid="field-cf_stage_1"]') &&
+            document
+              .querySelector('[data-testid="roster-fields"] h2')
+              ?.textContent?.includes("Fields (2)"),
+          "2-layer FieldRecord row rendered alongside unmatched live FieldEntry with total count Fields (2)",
+        );
+        click('[data-testid="open-field-party2027"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "openFieldWeb" &&
+            commands.at(-1)?.canonicalAddress === "@chronista~party2027",
+          "openFieldWeb command dispatched",
+        );
+        click('[data-testid="delete-field-party2027"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "deleteField" &&
+            commands.at(-1)?.field === "fld_party",
+          "deleteField command dispatched for owner/admin",
+        );
+
         // 4. Door switch: private -> shared (org + room audience chips) -> public -> off
         setInput(
           document.querySelector('[data-testid="presence-status-input"]') as HTMLInputElement,

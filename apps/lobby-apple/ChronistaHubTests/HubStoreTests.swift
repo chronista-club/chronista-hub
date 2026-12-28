@@ -121,11 +121,18 @@ final class HubStoreTests: XCTestCase {
             name: "general",
             orgUser: "usr_org_valid",
             createdBy: "usr_me",
-            createdAt: "2026-12-10T00:00:00Z"
+            createdAt: "2026-12-10T00:00:00Z",
+            kind: "standard"
         )
 
         store.sharedGroups = ["usr_org_valid", "rm_stale_removed", "rm_valid"]
         store.messageDraft = "draft text"
+        store.showNewField = true
+        store.fieldTitleDraft = "Midnight Burst"
+        store.fieldSlugDraft = "〜party2027"
+        store.fieldOwnerDraft = "studio"
+        store.fieldVisibilityDraft = .public
+        store.fieldRoomDraft = "rm_valid"
 
         var loggedInState = store.hostState
         loggedInState.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
@@ -135,12 +142,13 @@ final class HubStoreTests: XCTestCase {
 
         XCTAssertEqual(store.sharedGroups, ["usr_org_valid", "rm_valid"])
         XCTAssertEqual(store.messageDraft, "draft text")
+        XCTAssertTrue(store.showNewField)
 
         // RoomRevoked event closes detail sheet and sets notice
         store.showRoomDetail = true
         store.applyHostEvent(.roomRevoked(roomId: "rm_valid"))
         XCTAssertFalse(store.showRoomDetail)
-        XCTAssertEqual(store.notice?.text, "Room (rm_valid) へのアクセスが終了しました。")
+        XCTAssertEqual(store.notice?.text, "Channel (rm_valid) へのアクセスが終了しました。")
 
         // Transitioning back to loggedOut clears all drafts & sharedGroups
         var loggedOutState = loggedInState
@@ -149,6 +157,12 @@ final class HubStoreTests: XCTestCase {
 
         XCTAssertEqual(store.sharedGroups, [])
         XCTAssertEqual(store.messageDraft, "")
+        XCTAssertFalse(store.showNewField)
+        XCTAssertEqual(store.fieldTitleDraft, "")
+        XCTAssertEqual(store.fieldSlugDraft, "")
+        XCTAssertEqual(store.fieldOwnerDraft, "")
+        XCTAssertEqual(store.fieldVisibilityDraft, .private)
+        XCTAssertEqual(store.fieldRoomDraft, "")
 
         await store.shutdown()
     }
@@ -171,14 +185,16 @@ final class HubStoreTests: XCTestCase {
             name: "lobby",
             orgUser: "usr_org_1",
             createdBy: "usr_me",
-            createdAt: "2026-12-10T00:00:00Z"
+            createdAt: "2026-12-10T00:00:00Z",
+            kind: "standard"
         )
         let room2 = AppleRoom(
             roomId: "rm_2",
             name: "dev",
             orgUser: "usr_org_1",
             createdBy: "usr_me",
-            createdAt: "2026-12-10T00:00:00Z"
+            createdAt: "2026-12-10T00:00:00Z",
+            kind: "standard"
         )
         let initialPresence = AppleDesiredPresence(
             statusText: "集中作業中",
@@ -418,6 +434,184 @@ final class HubStoreTests: XCTestCase {
             "authorization denied: access_denied",
             "first callback surfaces clean OAuth denial once; duplicate callback is ignored without 'no active login flow'"
         )
+
+        await store.shutdown()
+    }
+
+    func testFieldSlugNormalizationAndManagementAuthorization() async throws {
+        XCTAssertEqual(HubStore.normalizeFieldSlug("party2027"), "party2027")
+        XCTAssertEqual(HubStore.normalizeFieldSlug("  ~Party-2027  "), "party-2027")
+        XCTAssertEqual(HubStore.normalizeFieldSlug("〜Studio"), "studio")
+        XCTAssertEqual(HubStore.normalizeFieldSlug("～Live-Stage"), "live-stage")
+        XCTAssertEqual(HubStore.normalizeFieldSlug("@anycreative〜Party2027"), "party2027")
+        XCTAssertEqual(HubStore.normalizeFieldSlug("@mako~"), "")
+
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_me",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_me",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        state.snapshot.orgs = [
+            AppleOrganization(
+                usrId: "usr_org_owner",
+                handle: "anycreative",
+                displayName: "Anycreative",
+                canonicalPath: "/@anycreative",
+                accountType: "organization",
+                role: "owner"
+            ),
+            AppleOrganization(
+                usrId: "usr_org_admin",
+                handle: "studio-admin",
+                displayName: nil,
+                canonicalPath: "/@studio-admin",
+                accountType: "organization",
+                role: "admin"
+            ),
+            AppleOrganization(
+                usrId: "usr_org_member",
+                handle: "club-crew",
+                displayName: nil,
+                canonicalPath: "/@club-crew",
+                accountType: "organization",
+                role: "member"
+            )
+        ]
+        store.applyHostState(state)
+
+        func makeField(ownerUser: String, ownerHandle: String) -> AppleFieldRecord {
+            AppleFieldRecord(
+                fieldId: "fld_1",
+                ownerUser: ownerUser,
+                ownerHandle: ownerHandle,
+                slug: "party2027",
+                canonicalAddress: "@\(ownerHandle)~party2027",
+                title: "Party 2027",
+                description: nil,
+                visibility: .public,
+                roomId: nil,
+                liveness: .offline,
+                graceUntil: nil,
+                occupancy: nil,
+                performer: nil,
+                createdBy: "usr_me",
+                createdAt: "t",
+                updatedAt: "t",
+                audience: nil,
+                performerUsers: nil
+            )
+        }
+
+        XCTAssertTrue(store.canManageField(makeField(ownerUser: "usr_me", ownerHandle: "mako")))
+        XCTAssertTrue(store.canManageField(makeField(ownerUser: "usr_org_owner", ownerHandle: "anycreative")))
+        XCTAssertTrue(store.canManageField(makeField(ownerUser: "usr_org_admin", ownerHandle: "studio-admin")))
+        XCTAssertFalse(store.canManageField(makeField(ownerUser: "usr_org_member", ownerHandle: "club-crew")))
+        XCTAssertFalse(store.canManageField(makeField(ownerUser: "usr_other", ownerHandle: "other")))
+
+        // Eligible Field Channels filtering & reset on owner switch + unmatched live fields count
+        state.snapshot.rooms = [
+            AppleRoom(
+                roomId: "rm_personal_mine",
+                name: "personal-studio",
+                orgUser: nil,
+                createdBy: "usr_me",
+                createdAt: "t",
+                kind: "standard"
+            ),
+            AppleRoom(
+                roomId: "rm_personal_other",
+                name: "other-studio",
+                orgUser: nil,
+                createdBy: "usr_other",
+                createdAt: "t",
+                kind: "standard"
+            ),
+            AppleRoom(
+                roomId: "rm_direct",
+                name: "dm",
+                orgUser: nil,
+                createdBy: "usr_me",
+                createdAt: "t",
+                kind: "direct"
+            ),
+            AppleRoom(
+                roomId: "rm_org_anycreative",
+                name: "center",
+                orgUser: "usr_org_owner",
+                createdBy: "usr_other",
+                createdAt: "t",
+                kind: "standard"
+            ),
+            AppleRoom(
+                roomId: "rm_org_direct",
+                name: "org-dm",
+                orgUser: "usr_org_owner",
+                createdBy: "usr_me",
+                createdAt: "t",
+                kind: "direct"
+            )
+        ]
+        state.snapshot.fieldRecords = [
+            makeField(ownerUser: "usr_org_owner", ownerHandle: "anycreative")
+        ]
+        state.snapshot.fields = [
+            AppleFieldEntry(
+                id: "@anycreative~party2027",
+                owner: "usr_org_owner",
+                visibility: .public,
+                audience: nil,
+                liveness: .connected,
+                graceUntil: nil,
+                updatedAt: 1,
+                title: "Party 2027",
+                occupancy: 5,
+                performer: "DJ Mako",
+                endpoint: nil
+            ),
+            AppleFieldEntry(
+                id: "cf_legacy_stage",
+                owner: "usr_other",
+                visibility: .public,
+                audience: nil,
+                liveness: .connected,
+                graceUntil: nil,
+                updatedAt: 1,
+                title: "Legacy Stage",
+                occupancy: 3,
+                performer: nil,
+                endpoint: nil
+            )
+        ]
+        store.applyHostState(state)
+
+        // Personal owner ("") only lists own non-org standard channels
+        store.fieldOwnerDraft = ""
+        XCTAssertEqual(store.eligibleFieldRooms.map(\.roomId), ["rm_personal_mine"])
+        store.fieldRoomDraft = "rm_personal_mine"
+
+        // Switching to @anycreative resets incompatible fieldRoomDraft and lists only org standard channels
+        store.fieldOwnerDraft = "anycreative"
+        XCTAssertEqual(store.fieldRoomDraft, "")
+        XCTAssertEqual(store.eligibleFieldRooms.map(\.roomId), ["rm_org_anycreative"])
+        store.fieldRoomDraft = "rm_org_anycreative"
+
+        // Switching back to personal ("") resets org room draft too
+        store.fieldOwnerDraft = ""
+        XCTAssertEqual(store.fieldRoomDraft, "")
+
+        // Unmatched live fields remain visible alongside fieldRecords without duplicating matched @handle~slug
+        XCTAssertEqual(store.unmatchedLiveFields.map(\.id), ["cf_legacy_stage"])
+        XCTAssertEqual(store.totalFieldsCount, 2)
 
         await store.shutdown()
     }

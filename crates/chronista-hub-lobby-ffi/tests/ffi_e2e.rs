@@ -17,8 +17,8 @@ use chronista_hub_lobby_core::ReconnectPolicy;
 use chronista_hub_lobby_core::auth::{FileTokenStore, TokenSet, TokenStore, code_challenge_s256};
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_ffi::{
-    AppleAuthStatus, AppleConnectionState, AppleHostEvent, AppleHostState, AppleHubConfig,
-    AppleHubController, AppleHubListener, AppleVisibility, UiPrefs,
+    AppleAuthStatus, AppleConnectionState, AppleFieldLiveness, AppleHostEvent, AppleHostState,
+    AppleHubConfig, AppleHubController, AppleHubListener, AppleVisibility, UiPrefs,
 };
 use chronista_hub_server::auth::StubVerifier;
 use chronista_hub_server::config::UnisonCert;
@@ -456,6 +456,65 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         })
         .await?;
     let room_id = st.snapshot.rooms[0].room_id.clone();
+
+    // 7b. CreateField -> snapshot.field_records + field_venue_url validation -> DeleteField
+    controller
+        .create_field(
+            Some("spatial-org".into()),
+            "party2027".into(),
+            "Spatial Stage".into(),
+            Some("Vision Pro venue".into()),
+            AppleVisibility::Public,
+            Some(room_id.clone()),
+        )
+        .await?;
+    let st = drain
+        .wait_state("field created in snapshot.field_records", |s| {
+            s.snapshot
+                .field_records
+                .iter()
+                .any(|f| f.canonical_address == "@spatial-org~party2027")
+        })
+        .await?;
+    let created_field = st
+        .snapshot
+        .field_records
+        .iter()
+        .find(|f| f.canonical_address == "@spatial-org~party2027")
+        .unwrap()
+        .clone();
+    assert_eq!(created_field.liveness, AppleFieldLiveness::Offline);
+    assert_eq!(
+        controller.field_venue_url(created_field.canonical_address.clone())?,
+        "https://hub.chronista.club/@spatial-org~party2027"
+    );
+    for invalid_addr in [
+        "",
+        "spatial-org~party2027",
+        "@spatial-org",
+        "@spatial-org~",
+        "@~party2027",
+        "@spatial-org~party2027/../../settings",
+        "@spatial-org~party2027?x=1",
+        "@spatial-org~party2027#frag",
+        "@spatial-org~party2027\n--evil",
+    ] {
+        assert!(
+            controller.field_venue_url(invalid_addr.into()).is_err(),
+            "must reject invalid canonical_address: {invalid_addr}"
+        );
+    }
+    controller
+        .delete_field(created_field.field_id.clone())
+        .await?;
+    drain
+        .wait_state("field deleted from snapshot.field_records", |s| {
+            s.snapshot
+                .field_records
+                .iter()
+                .all(|f| f.field_id != created_field.field_id)
+        })
+        .await?;
 
     // 8. SelectRoom -> SendMessage(target="agent@machine") -> MarkRead -> on_foreground()
     controller.select_room(Some(room_id.clone())).await?;
