@@ -92,3 +92,4 @@ flowchart LR
 
 - 2026-12-28: Slice F1 + F2 初版設計（Draft）。
 - 2026-12-28: Slice F3（`/@handle~slug` 会場案内シェル、LobbyEngine 2 層マージ、Web / Desktop / iOS・visionOS 3 面 GUI、5 セクション順と `Channel` 表記統一）完了に伴い Active 化。
+- 2026-12-28: `v0.19.0` としてリリース出荷。
