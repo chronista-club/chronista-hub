@@ -112,8 +112,11 @@ impl Config {
         let unison_cert_out = std::env::var("CHRONISTA_HUB_CERT_OUT")
             .ok()
             .filter(|s| !s.is_empty());
-        let federation_auth_required =
-            std::env::var("CHRONISTA_HUB_FEDERATION_AUTH").as_deref() == Ok("required");
+        let federation_auth_required = parse_federation_auth_required(
+            std::env::var("CHRONISTA_HUB_FEDERATION_AUTH")
+                .ok()
+                .as_deref(),
+        );
 
         let db_url = resolve_db_url(
             std::env::var("CHRONISTA_HUB_DB_URL").ok().as_deref(),
@@ -188,6 +191,11 @@ impl Config {
     }
 }
 
+// 設定漏れや誤記で匿名の登録・中継が開かないよう、緩和は明示の "permissive" だけにする。
+pub fn parse_federation_auth_required(value: Option<&str>) -> bool {
+    value != Some("permissive")
+}
+
 pub fn resolve_db_url(db_url: Option<&str>, db_path: Option<&str>) -> String {
     if let Some(url) = db_url.filter(|s| !s.is_empty()) {
         return url.to_string();
@@ -237,6 +245,22 @@ fn trailing_slash(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn federation_auth_is_fail_closed_unless_explicitly_permissive() {
+        for v in [
+            None,
+            Some(""),
+            Some("required"),
+            Some("true"),
+            Some("1"),
+            Some("false"),
+            Some("permisive"),
+        ] {
+            assert!(parse_federation_auth_required(v), "{v:?}");
+        }
+        assert!(!parse_federation_auth_required(Some("permissive")));
+    }
 
     #[test]
     fn db_url_defaults_to_embedded_rocksdb() {

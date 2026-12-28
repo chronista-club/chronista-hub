@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+Phase 0 セキュリティ封鎖 — イベント・relay・Node 登録の主体拘束（`mem_1CiUUGikvo1rt3yH3Ju1v6`、監査 `mem_1CiU6wpZh44aDWwa29vh1c`）。DB migration `021_hub_event_publisher_checked.surql`（additive）。
+
+### Security
+
+- **破壊的** `POST /v1/events`: product-token 専用（user JWT は 401）。`app_id` は token の app と一致し名簿で active なこと。envelope に `actor_sub` を必須化し、`resource.handle` は本人か名義を出せる所属団体に限る。`vp-node` / `vp-world` は 400。投影は federation の行・owner 付きの行・別名義の行を変更も削除もしない。旧版が受理した未処理 event は名義を確かめられないため、適用せず dead-letter にする。
+- **破壊的** Unison protocol **`0.18.0`** `relay.open`: `from` を必須化し、同じ接続で認証済みの持ち主が `Register` した `node_id` に限る。呼び出し元から見えない `private` / `shared` の宛先は、不在と同じ `offline` を返す。
+- `nodes.Register`: `handle` が他人・他団体の claim 済み名義（予約名・改名後の取り置きを含む。`@name`・`name/…`・`name#…`・`name~…` の先頭も同じ）なら拒否する。hostname のような誰の名義でもないラベルは従来どおり通る。
+- `CHRONISTA_HUB_FEDERATION_AUTH`: 既定を認証必須へ反転。緩和は `permissive` の明示だけ。
+
 Field（`@handle~slug`）永続台帳・LIVE セッション点灯・入場認可と短命 EdDSA `join_token` / JWKS 配布、および `/@handle~slug` 会場案内と 3 面 GUI に対応（[spec 07](./07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`、`mem_1CiPkzbEzrsoKoV8eSGufr`）。
 
 ### Added

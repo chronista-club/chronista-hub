@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use base64::Engine;
 use chronista_hub_server::auth::StubVerifier;
 use chronista_hub_server::config::UnisonCert;
 use chronista_hub_server::db::run_pending_migrations;
@@ -32,13 +33,37 @@ async fn spawn_hub() -> Result<(ServerHandle, String)> {
         UnisonCert::Dev,
         None,
         Arc::new(StubVerifier),
-        false,
+        true,
         Storage::new(db),
     )
     .await?;
     let local = handle.local_addr();
     let addr = format!("[{}]:{}", local.ip(), local.port());
     Ok((handle, addr))
+}
+
+// relay の from は認証済みで Register した node_id に限るため、全員が同じ持ち主としてつなぐ。
+async fn connect(client: &ProtocolClient, addr: &str) -> Result<()> {
+    let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+    let jwt = format!(
+        "{}.{}.sig",
+        b64(r#"{"alg":"none"}"#),
+        b64(r#"{"sub":"sub|owner"}"#)
+    );
+    client.connect_with_credential(addr, jwt.as_bytes()).await?;
+    Ok(())
+}
+
+async fn register(client: &ProtocolClient, node_id: &str) -> Result<UnisonChannel> {
+    let nodes = client.open_channel("nodes").await?;
+    let reply: Value = nodes
+        .request(
+            "Register",
+            &json!({ "node_id": node_id, "handle": node_id }),
+        )
+        .await?;
+    assert!(reply.get("error").is_none(), "{reply}");
+    Ok(nodes)
 }
 
 fn payload(msg: &unison::network::ProtocolMessage) -> Value {
@@ -63,7 +88,7 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
             }
         })
         .await;
-    target.connect(&addr).await?;
+    connect(&target, &addr).await?;
     let nodes: UnisonChannel = target.open_channel("nodes").await?;
     let _: Value = nodes
         .request(
@@ -73,7 +98,8 @@ async fn relay_forwards_frames_to_registered_target_in_order() -> Result<()> {
         .await?;
 
     let source = ProtocolClient::insecure_localhost()?;
-    source.connect(&addr).await?;
+    connect(&source, &addr).await?;
+    let _source_nodes = register(&source, "nd_source").await?;
     let relay: UnisonChannel = source.open_channel("relay").await?;
     relay
         .send_event("open", &json!({ "to": "nd_target", "from": "nd_source" }))
@@ -117,7 +143,8 @@ async fn relay_reports_offline_for_unregistered_target() -> Result<()> {
     let (handle, addr) = spawn_hub().await?;
 
     let source = ProtocolClient::insecure_localhost()?;
-    source.connect(&addr).await?;
+    connect(&source, &addr).await?;
+    let _source_nodes = register(&source, "nd_source").await?;
     let relay: UnisonChannel = source.open_channel("relay").await?;
     relay
         .send_event("open", &json!({ "to": "nd_nobody", "from": "nd_source" }))
@@ -137,7 +164,7 @@ async fn stale_connection_close_preserves_reconnected_node_in_registry() -> Resu
     let (handle, addr) = spawn_hub().await?;
 
     let target_old = ProtocolClient::insecure_localhost()?;
-    target_old.connect(&addr).await?;
+    connect(&target_old, &addr).await?;
     let nodes_old: UnisonChannel = target_old.open_channel("nodes").await?;
     for (id, h) in [
         ("nd_target", "relay-target"),
@@ -164,7 +191,7 @@ async fn stale_connection_close_preserves_reconnected_node_in_registry() -> Resu
             }
         })
         .await;
-    target_new.connect(&addr).await?;
+    connect(&target_new, &addr).await?;
     let nodes_new: UnisonChannel = target_new.open_channel("nodes").await?;
     let _: Value = nodes_new
         .request(
@@ -177,8 +204,8 @@ async fn stale_connection_close_preserves_reconnected_node_in_registry() -> Resu
     target_old.disconnect().await?;
 
     let observer = ProtocolClient::insecure_localhost()?;
-    observer.connect(&addr).await?;
-    let observer_nodes: UnisonChannel = observer.open_channel("nodes").await?;
+    connect(&observer, &addr).await?;
+    let observer_nodes = register(&observer, "nd_observer").await?;
 
     let find_connected = |reply: &Value, id: &str| -> Option<bool> {
         reply["nodes"]

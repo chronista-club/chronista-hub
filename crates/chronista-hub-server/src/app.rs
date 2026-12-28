@@ -297,36 +297,10 @@ async fn post_events(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let bearer = headers.get("authorization").and_then(|v| v.to_str().ok());
-    let app_token = headers.get("x-app-token").and_then(|v| v.to_str().ok());
-    let required = ["register_resource".to_string()];
-    match authenticate(
-        st.verifier.as_ref(),
-        Some(&st.product_tokens),
-        bearer,
-        app_token,
-        &[PrincipalKind::User, PrincipalKind::App],
-        &required,
-    )
-    .await
-    {
-        Ok(_principal) => {}
-        Err(AuthError::Unauthorized) => {
-            return Ok((
-                StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": "unauthorized" })),
-            )
-                .into_response());
-        }
-        Err(AuthError::Unavailable) => return Ok(db_unavailable()),
-        Err(AuthError::InsufficientScope { missing }) => {
-            return Ok((
-                StatusCode::FORBIDDEN,
-                Json(json!({ "error": "insufficient scope", "missing_scopes": missing })),
-            )
-                .into_response());
-        }
-    }
+    let app_id = match require_app(&st, &headers, "register_resource").await {
+        Ok(id) => id,
+        Err(resp) => return Ok(*resp),
+    };
 
     let value: serde_json::Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -338,7 +312,7 @@ async fn post_events(
                 .into_response());
         }
     };
-    let envelope = match validate_envelope(&value) {
+    let mut envelope = match validate_envelope(&value) {
         Ok(e) => e,
         Err(errors) => {
             return Ok((
@@ -348,6 +322,24 @@ async fn post_events(
                 .into_response());
         }
     };
+
+    let forbidden =
+        |msg: &str| (StatusCode::FORBIDDEN, Json(json!({ "error": msg }))).into_response();
+    if envelope.app_id != app_id {
+        return Ok(forbidden("app_id does not match the app token"));
+    }
+    if st.storage.get_active_app(&app_id).await?.is_none() {
+        return Ok(forbidden("the app is not active in the roster"));
+    }
+    let actor_sub = value
+        .get("actor_sub")
+        .and_then(|v| v.as_str())
+        .unwrap_or_default();
+    match check_publisher(&st, &envelope.resource.handle, actor_sub).await? {
+        // tree は handle の完全一致で引くため、保存は現在の正規形に揃える。
+        Ok((publisher, _)) => envelope.resource.handle = publisher.handle.unwrap_or_default(),
+        Err(resp) => return Ok(*resp),
+    }
 
     let result = st.event_log.append(&envelope).await?;
     if !result.accepted {
@@ -906,10 +898,7 @@ pub(crate) async fn check_publisher(
         ));
     };
     // 索引は usr_id に付くため、旧 handle からの削除も現在の名義へ解決する。
-    let publisher = match st.storage.get_user_by_handle(&h).await? {
-        Some(u) => Some(u),
-        None => st.storage.resolve_moved_handle(&h).await?,
-    };
+    let publisher = st.storage.handle_holder(&h).await?;
     let Some(publisher) = publisher.filter(|u| u.public().is_some()) else {
         return Ok(err(
             StatusCode::NOT_FOUND,

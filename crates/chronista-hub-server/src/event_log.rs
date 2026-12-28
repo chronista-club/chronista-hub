@@ -16,6 +16,7 @@ struct EventRowContent<'a> {
     #[serde(flatten)]
     envelope: &'a EventEnvelope,
     received_at: i64,
+    publisher_checked: bool,
 }
 
 fn now_ms() -> i64 {
@@ -35,6 +36,7 @@ impl EventLog {
         Self { db }
     }
 
+    /// `resource.handle` の名義権限を検証し終えた event だけを渡すこと。
     pub async fn append(&self, event: &EventEnvelope) -> anyhow::Result<AppendResult> {
         if self.has_idempotency(&event.idempotency).await? {
             return Ok(AppendResult {
@@ -59,6 +61,7 @@ impl EventLog {
         let content = EventRowContent {
             envelope: event,
             received_at: now_ms(),
+            publisher_checked: true,
         };
         self.db
             .conn()

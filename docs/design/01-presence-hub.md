@@ -132,6 +132,7 @@ now < end + grace                                → Grace { until: end + grace 
 - チャネルごとにセッション ID を振り、チャネルが `Leave` なしで閉じたら `end_session`（猶予へ）。
 - `ConnState`（接続ごと、`Weak<ConnectionContext>` で引く）が `verified_machines` を持ち、`nodes` と `presence` の両チャネルで共有する。記録するのは、認証済みで `nodes.Register` に成功した `node_id` と、`presence.Upsert` で `vp-node` 行のオーナー本人が登録した `machine` の `id`。`nodes.Unregister` で外す。
 - `nodes.Register`: `visibility = shared` + `audience` を受け、`hub_resource` に保存し、`PresenceHub` に `machine`（サマリーは `name` / `endpoints`）として反映する。切断で `RelayRegistry` は即削除、`PresenceHub` は猶予。`Unregister` は両方即削除。未認証（permissive）登録はオーナーが無いので Presence に載せない。
+- `relay.open`: `from` は同じ接続の `verified_machines` に限る。宛先は `Storage::node_visible_to`（`can_view_presence`）で判定し、見えない宛先は不在と同じ `offline` を返す。
 
 ## やってはいけない
 

@@ -46,6 +46,14 @@ fn sample_event(event_id: &str, idem: &str, res: Resource) -> EventEnvelope {
     }
 }
 
+const MITO_SUB: &str = "sub|mito";
+
+async fn claim_mito(storage: &Storage) {
+    let usr = storage.ensure_user(MITO_SUB).await.unwrap().usr_id;
+    let claimed = storage.claim_handle(&usr, "mito").await.unwrap();
+    assert!(claimed.is_some());
+}
+
 async fn setup_test() -> (Storage, EventLog, ProductTokenStore) {
     let db = connect_test("chronista", "hub").await.unwrap();
     let applied = run_pending_migrations(&db, migrations_dir()).await.unwrap();
@@ -162,7 +170,10 @@ async fn storage_crud() {
             .payload["title"],
         "v2"
     );
-    storage.delete_resource("atlas_1").await.unwrap();
+    storage
+        .delete_resource(&sample_resource("atlas_1", "mito"))
+        .await
+        .unwrap();
     assert!(
         storage
             .get_resource_by_id("atlas_1")
@@ -505,14 +516,25 @@ async fn rest_read_hides_nonpublic_legacy_vp_world_rows() {
         created_at: "2026-07-11T00:00:00Z".into(),
         updated_at: "2026-07-23T00:00:00Z".into(),
     };
-    storage
-        .upsert_resource(&legacy("vp-world:wld_priv", Visibility::Private))
-        .await
-        .unwrap();
-    storage
-        .upsert_resource(&legacy("vp-world:wld_pub", Visibility::Public))
-        .await
-        .unwrap();
+    // イベント経路は vp-world を書けないので、旧版が残した行は DB へ直接置く。
+    for row in [
+        legacy("vp-world:wld_priv", Visibility::Private),
+        legacy("vp-world:wld_pub", Visibility::Public),
+    ] {
+        let mut content = serde_json::to_value(&row).unwrap();
+        let id = content.as_object_mut().unwrap().remove("id").unwrap();
+        content["rid"] = id;
+        storage
+            .db()
+            .conn()
+            .query("CREATE type::record('hub_resource', $rid) CONTENT $content")
+            .bind(("rid", row.id.clone()))
+            .bind(("content", content))
+            .await
+            .unwrap()
+            .check()
+            .unwrap();
+    }
 
     let tree = storage
         .get_resources_by_handle("vp-disco", &opts)
@@ -616,6 +638,7 @@ async fn consumer_applies_event_to_storage() {
 #[tokio::test]
 async fn http_publish_then_read() {
     let (storage, log, product_tokens) = setup_test().await;
+    claim_mito(&storage).await;
     let consumer = spawn_consumer(log.clone(), storage.clone(), 50);
     let state = AppState {
         storage,
@@ -636,6 +659,7 @@ async fn http_publish_then_read() {
         "kind": "resource.created",
         "idempotency": "idem_http_1",
         "emitted_at": "2026-06-11T00:00:00Z",
+        "actor_sub": MITO_SUB,
         "resource": sample_resource("atlas_http", "mito"),
     }))
     .unwrap();
@@ -770,6 +794,7 @@ async fn product_token_rotate_overlap() {
 #[tokio::test]
 async fn admin_endpoints_gated_and_issue_flow() {
     let (storage, log, product_tokens) = setup_test().await;
+    claim_mito(&storage).await;
 
     let state_no_admin = AppState {
         storage: storage.clone(),
@@ -847,6 +872,7 @@ async fn admin_endpoints_gated_and_issue_flow() {
     let event = serde_json::json!({
         "event_id": "ev_pt_1", "app_id": "creo-memories", "kind": "resource.created",
         "idempotency": "idem_pt_1", "emitted_at": now,
+        "actor_sub": MITO_SUB,
         "resource": sample_resource("atlas_pt", "mito"),
     });
     let resp = router

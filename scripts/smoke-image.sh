@@ -29,12 +29,16 @@ wait_for_health() {
 }
 BASE=$(base_url)
 wait_for_health
+# イベントの handle は actor_sub 本人（または所属団体）の名義に限る。
+EVENTS_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJldmVudHMtZTJlIn0.sig'
+curl --silent --show-error --fail --max-time 5 -o /dev/null -X PUT "$BASE/v1/me/handle" \
+  -H "Authorization: Bearer $EVENTS_JWT" -H 'Content-Type: application/json' -d '{"handle":"events-e2e"}'
 curl --silent --show-error --fail --max-time 5 -X POST "$BASE/v1/events" \
   -H 'Content-Type: application/json' -H 'X-App-Token: app:creo-memories:register_resource' \
-  --data '{"event_id":"ev_smoke_1","app_id":"creo-memories","kind":"resource.created","idempotency":"idem_smoke_1","emitted_at":"2026-11-12T00:00:00Z","resource":{"id":"atlas_smoke","type":"memories-atlas","path":"/creo-memories/atlas_smoke","handle":"mito","visibility":"public","payload":{"title":"Image smoke"},"createdAt":"2026-11-12T00:00:00Z","updatedAt":"2026-11-12T00:00:00Z"}}'
+  --data '{"event_id":"ev_smoke_1","app_id":"creo-memories","actor_sub":"events-e2e","kind":"resource.created","idempotency":"idem_smoke_1","emitted_at":"2026-11-12T00:00:00Z","resource":{"id":"atlas_smoke","type":"memories-atlas","path":"/creo-memories/atlas_smoke","handle":"events-e2e","visibility":"public","payload":{"title":"Image smoke"},"createdAt":"2026-11-12T00:00:00Z","updatedAt":"2026-11-12T00:00:00Z"}}'
 found=false
 for _ in $(seq 1 30); do
-  if curl --silent --fail --max-time 2 "$BASE/v1/tree/@mito" | grep -q 'atlas_smoke'; then
+  if curl --silent --fail --max-time 2 "$BASE/v1/tree/@events-e2e" | grep -q 'atlas_smoke'; then
     found=true
     break
   fi
@@ -48,7 +52,7 @@ curl -fs -X POST "$BASE/v1/rooms/$ROOM/messages" -H "$AUTH" -H 'Content-Type: ap
 "$ENGINE" restart "$CONTAINER" >/dev/null
 BASE=$(base_url)
 wait_for_health
-curl --silent --fail --max-time 2 "$BASE/v1/tree/@mito" | grep -q 'atlas_smoke'
+curl --silent --fail --max-time 2 "$BASE/v1/tree/@events-e2e" | grep -q 'atlas_smoke'
 curl -fs "$BASE/v1/rooms/$ROOM/messages?after_seq=0" -H "$AUTH" | jq -e '.lastSeq == 1 and .messages[0].body == "image restart" and .messages[0].target == "agent@machine"'
 # Web 面は web-builder stage が作った dist を埋め込んでいる（シェル HTML と同一オリジンの資産）。
 PAGE=$(curl -fs -H 'Accept: text/html' "$BASE/@anycreative")

@@ -32,7 +32,8 @@ const snap = await stream.request("SubscribeRoom", { room_id: center.roomId });
 if (snap.event !== "snapshot" || !Array.isArray(snap.messages)) fail("SubscribeRoom", snap);
 
 const guestPost = await rooms.request("SendMessage", { room_id: center.roomId, body: "guest" });
-if (guestPost.error !== "user authentication required") fail("guest must not post", guestPost);
+// 本番と同じ認証必須（既定）での拒否理由。
+if (guestPost.error !== "authentication required (scope 'federation.read')") fail("guest must not post", guestPost);
 
 await client.disconnect("done");
 console.log(`unison-smoke: OK (${identity.name} ${identity.version}, @anycreative#center lastSeq=${snap.lastSeq})`);

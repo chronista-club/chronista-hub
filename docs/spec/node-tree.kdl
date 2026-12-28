@@ -225,7 +225,7 @@ api {
 
     ingress {
         endpoint "POST /events" auth="product-token" {
-            description "Batch event publish from products"
+            description "Event publish from products. app_id must match the token; resource.handle must be a name actor_sub can act for; vp-node / vp-world are reserved"
         }
     }
 
@@ -402,6 +402,7 @@ event-schema {
     field "sequence_number" int       required=#true description="(app_id, resource_id) 単位 monotonic"
     field "prev_event_id"   uuid      description="strict causality 用、 任意"
     field "idempotency"     string    description="同 event 多重送信に対する guard key"
+    field "actor_sub"       string    required=#true description="アプリが本人確認した Creo ID の sub。resource.handle の名義権限の検証に使い、保存しない"
     field "signature"       string    description="HMAC-SHA256 hex (G3 signing)"
     field "signature_ts"    timestamp description="signature 生成時刻、 replay 防止"
     field "emitted_at"      timestamp required=#true

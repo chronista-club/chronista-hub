@@ -30,6 +30,18 @@ use crate::presence::{Audience, ViewerContext, can_view_presence};
 const VP_NODE_REST_GUARD: &str =
     " AND NOT (type IN ['vp-node', 'vp-world'] AND visibility != 'public')";
 
+const EVENT_WRITABLE_GUARD: &str = "(owner = NONE OR owner = NULL)
+    AND type NOT IN ['vp-node', 'vp-world'] AND handle IN $handles";
+
+fn reject_reserved(r: &Resource) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !crate::model::is_reserved_resource(&r.id, &r.r#type),
+        "resource '{}' is reserved for federation",
+        r.id
+    );
+    Ok(())
+}
+
 #[derive(Debug, Clone, Default)]
 pub struct TreeReadOptions {
     pub visibility: Option<Visibility>,
@@ -789,26 +801,72 @@ impl Storage {
         self.get_user_by_id(usr_id).await
     }
 
+    // イベント取り込み専用。federation の行・owner 付きの行・別名義の行には触れない。
     pub async fn upsert_resource(&self, resource: &Resource) -> anyhow::Result<()> {
+        reject_reserved(resource)?;
         let row = ResourceRow::from_resource(resource);
-        self.db
+        let sql = format!(
+            "UPSERT type::record('hub_resource', $rid) CONTENT $content
+             WHERE rid = NONE OR ({EVENT_WRITABLE_GUARD})"
+        );
+        let written: Vec<Value> = self
+            .db
             .conn()
-            .query("UPSERT type::record('hub_resource', $rid) CONTENT $content")
+            .query(sql)
             .bind(("rid", resource.id.clone()))
             .bind(("content", serde_json::to_value(&row)?))
+            .bind(("handles", self.event_handles(&resource.handle).await?))
             .await?
-            .check()?;
+            .take(0)?;
+        anyhow::ensure!(
+            !written.is_empty(),
+            "resource '{}' is not writable by events under this handle",
+            resource.id
+        );
         Ok(())
     }
 
-    pub async fn delete_resource(&self, id: &str) -> anyhow::Result<()> {
-        self.db
+    pub async fn delete_resource(&self, resource: &Resource) -> anyhow::Result<()> {
+        reject_reserved(resource)?;
+        let sql = format!(
+            "DELETE type::record('hub_resource', $rid) WHERE {EVENT_WRITABLE_GUARD};
+             SELECT VALUE rid FROM type::record('hub_resource', $rid);"
+        );
+        let mut resp = self
+            .db
             .conn()
-            .query("DELETE type::record('hub_resource', $rid)")
-            .bind(("rid", id.to_string()))
+            .query(sql)
+            .bind(("rid", resource.id.clone()))
+            .bind(("handles", self.event_handles(&resource.handle).await?))
             .await?
             .check()?;
+        // 元から無い行の削除は再送として成功扱い、残った行は拒否されたもの。
+        let left: Vec<String> = resp.take(1)?;
+        anyhow::ensure!(
+            left.is_empty(),
+            "resource '{}' is not deletable by events under this handle",
+            resource.id
+        );
         Ok(())
+    }
+
+    // 改名しても行は旧 handle のまま残るため、取り置き中の旧 handle も同じ名義とみなす。
+    async fn event_handles(&self, handle: &str) -> anyhow::Result<Vec<String>> {
+        let mut handles = vec![handle.to_string()];
+        if let Some(u) = self.get_user_by_handle(handle).await?
+            && let Some(old) = self.get_reserve_of(&u.usr_id).await?
+        {
+            handles.push(old.handle);
+        }
+        Ok(handles)
+    }
+
+    /// `handle` を現に持つ、または改名後の取り置きとして持つ名義。
+    pub async fn handle_holder(&self, handle: &str) -> anyhow::Result<Option<UserEntry>> {
+        match self.get_user_by_handle(handle).await? {
+            Some(u) => Ok(Some(u)),
+            None => self.resolve_moved_handle(handle).await,
+        }
     }
 
     pub async fn register_node(
@@ -952,6 +1010,42 @@ impl Storage {
             .into_iter()
             .map(|n| n.resource)
             .collect())
+    }
+
+    /// 1 つの node が viewer に見えるか。未登録も見えないものとして `false`。
+    pub async fn node_visible_to(
+        &self,
+        node_id: &str,
+        viewer: &ViewerContext,
+    ) -> anyhow::Result<bool> {
+        #[derive(Deserialize)]
+        struct Row {
+            #[serde(default)]
+            owner: Option<String>,
+            visibility: Visibility,
+            #[serde(default)]
+            audience: Option<Audience>,
+        }
+        let rows: Vec<Value> = self
+            .db
+            .conn()
+            .query(
+                "SELECT owner, visibility, audience FROM hub_resource
+                 WHERE rid = $rid AND type = 'vp-node' LIMIT 1",
+            )
+            .bind(("rid", format!("vp-node:{node_id}")))
+            .await?
+            .take(0)?;
+        let Some(row) = rows.into_iter().next() else {
+            return Ok(false);
+        };
+        let row: Row = serde_json::from_value(row)?;
+        Ok(can_view_presence(
+            row.owner.as_deref(),
+            row.visibility,
+            &row.audience.unwrap_or_default(),
+            viewer,
+        ))
     }
 
     // shared の絞り込みは Presence と同じ can_view_presence 一本に任せる。
