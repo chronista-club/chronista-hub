@@ -83,6 +83,8 @@ pub struct LobbySnapshot {
     #[serde(default)]
     pub field_records: Vec<FieldRecord>,
     pub my_presence: Option<DesiredPresence>,
+    #[serde(default)]
+    pub front_door_show_presence: Option<bool>,
     pub active_room: Option<ActiveRoom>,
 }
 

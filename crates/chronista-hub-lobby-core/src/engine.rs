@@ -13,8 +13,8 @@ use chronista_hub_sdk::{
     Audience, CreateFieldRequest, FieldRecord, HumanSummary, MeProfile, Organization,
     OrganizationDetail, PresenceDelta, PresenceKind, PresenceUpsertRequest, Room, RoomDetail,
     RoomMessage, RoomStreamEvent, SdkError, UnisonAccountSession, UnisonFieldsSession,
-    UnisonPresenceSession, UnisonPresenceSubscription, UnisonRoomSubscription, UnisonRoomsSession,
-    Visibility,
+    UnisonFrontDoorSession, UnisonPresenceSession, UnisonPresenceSubscription,
+    UnisonRoomSubscription, UnisonRoomsSession, Visibility,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -27,6 +27,10 @@ use unison::network::{
 use crate::auth::{AccessTokenSource, AuthError};
 use crate::cursor::{CursorStore, MemoryCursorStore};
 use crate::persist::StoreError;
+use crate::presence::{
+    MemoryPresencePrefStore, PresencePrefStore, default_desired_presence,
+    sanitize_presence_for_membership,
+};
 use crate::snapshot::{
     ConnectionStatus, DesiredPresence, LobbyEvent, LobbySnapshot, RoomBuffer, Roster,
 };
@@ -118,6 +122,10 @@ pub struct LobbyConfig {
     pub trust: TrustAnchors,
     pub tokens: Arc<dyn AccessTokenSource>,
     pub cursors: Arc<dyn CursorStore>,
+    pub presence_prefs: Arc<dyn PresencePrefStore>,
+    /// 初回起動時（`presence_prefs` が未選択のとき）、参加中の全 Org / Channel への `shared`
+    /// （未参加なら `private`）を自動で立てる。
+    pub auto_default_presence: bool,
     pub reconnect: ReconnectPolicy,
     /// 1 回の接続試行（トークン取得・接続・初期同期）の上限。
     pub connect_timeout: Duration,
@@ -132,6 +140,8 @@ impl LobbyConfig {
             trust: TrustAnchors::System,
             tokens,
             cursors: Arc::new(MemoryCursorStore::new()),
+            presence_prefs: Arc::new(MemoryPresencePrefStore::new()),
+            auto_default_presence: false,
             reconnect: ReconnectPolicy::default(),
             connect_timeout: Duration::from_secs(15),
             history_page: 50,
@@ -145,6 +155,16 @@ impl LobbyConfig {
 
     pub fn with_cursors(mut self, cursors: Arc<dyn CursorStore>) -> Self {
         self.cursors = cursors;
+        self
+    }
+
+    pub fn with_presence_prefs(mut self, prefs: Arc<dyn PresencePrefStore>) -> Self {
+        self.presence_prefs = prefs;
+        self
+    }
+
+    pub fn with_auto_default_presence(mut self, enabled: bool) -> Self {
+        self.auto_default_presence = enabled;
         self
     }
 
@@ -170,6 +190,7 @@ struct Link {
     rooms: UnisonRoomsSession,
     presence: UnisonPresenceSession,
     fields: Option<UnisonFieldsSession>,
+    front_door: Option<UnisonFrontDoorSession>,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, LobbyError>>;
@@ -177,7 +198,7 @@ type Reply<T> = oneshot::Sender<Result<T, LobbyError>>;
 enum Command {
     Refresh(Reply<()>),
     SetMe(Box<MeProfile>, Reply<()>),
-    SetPresence(Option<DesiredPresence>, Reply<()>),
+    SetPresence(Option<DesiredPresence>, bool, Reply<()>),
     SelectRoom(Option<String>, Reply<()>),
     MarkRead(u64, Reply<u64>),
     Suspend(Reply<()>),
@@ -418,13 +439,18 @@ impl LobbyEngine {
             visibility,
             audience,
         };
-        self.request(|r| Command::SetPresence(Some(desired), r))
+        self.request(|r| Command::SetPresence(Some(desired), true, r))
             .await
     }
 
-    /// 扉を閉じる（猶予なしの Leave）。再接続しても勝手に再点灯しない。
+    /// 扉を閉じる（猶予なしの Leave）。明示オフとして永続化し、再接続・再起動しても勝手に再点灯しない。
     pub async fn clear_my_presence(&self) -> Result<(), LobbyError> {
-        self.request(|r| Command::SetPresence(None, r)).await
+        self.request(|r| Command::SetPresence(None, true, r)).await
+    }
+
+    /// ログアウト時にライブ在席カードだけを即座に消す。保存済みの公開範囲設定は上書きしない。
+    pub async fn leave_my_presence_for_logout(&self) -> Result<(), LobbyError> {
+        self.request(|r| Command::SetPresence(None, false, r)).await
     }
 
     /// `Some(room_id)` で保存済み既読カーソルから購読を開き、`None` で閉じる。
@@ -503,8 +529,14 @@ struct State {
     rooms: Vec<Room>,
     room_invites: Vec<chronista_hub_sdk::Invite>,
     field_records: Vec<FieldRecord>,
+    front_door_show_presence: Option<bool>,
     roster: Roster,
     desired: Option<DesiredPresence>,
+    /// `presence_prefs` から復元済み、またはこのセッション中にユーザーが明示操作済み。
+    presence_explicit: bool,
+    presence_loaded: bool,
+    /// `usr_id` 取得前（未接続時）に行われた明示設定を、`get_me()` 完了後に保存する。
+    pending_persist: bool,
     /// 未接続中に扉を閉じた。再接続時に Leave を送って猶予中のカードも消す。
     pending_leave: bool,
     selected: Option<String>,
@@ -649,6 +681,7 @@ impl Actor {
                 &s.roster.fields(),
             ),
             my_presence: s.desired.clone(),
+            front_door_show_presence: s.front_door_show_presence,
             active_room: s.buffer.as_ref().map(RoomBuffer::view),
         });
     }
@@ -773,12 +806,14 @@ impl Actor {
             }
         };
         let fields = UnisonFieldsSession::open(&client).await.ok();
+        let front_door = UnisonFrontDoorSession::open(&client).await.ok();
         let link = Arc::new(Link {
             client,
             account,
             rooms,
             presence,
             fields,
+            front_door,
         });
         self.link = Some(Arc::clone(&link));
         self.conn_events = Some(conn_events);
@@ -788,6 +823,7 @@ impl Actor {
         let (snapshot, sub) = UnisonPresenceSubscription::subscribe(&link.client, None).await?;
         self.state.roster.replace(snapshot);
         self.presence_sub = Some(sub);
+        self.apply_initial_presence_policy();
         self.restore_presence(&link).await?;
         if let Some(room) = self.state.selected.clone() {
             match self.subscribe_room(&link, &room).await {
@@ -829,7 +865,75 @@ impl Actor {
             Some(fields) => fields.list_fields(None).await.unwrap_or_default(),
             None => Vec::new(),
         };
+        self.state.front_door_show_presence = match (
+            &link.front_door,
+            self.state.me.as_ref().and_then(|m| m.handle.as_deref()),
+        ) {
+            (Some(fd), Some(handle)) => fd
+                .get_front_door(handle, Some(1), None)
+                .await
+                .ok()
+                .map(|d| d.toggles.show_presence),
+            _ => None,
+        };
         Ok(())
+    }
+
+    fn flush_pending_presence_pref(&mut self) {
+        if !self.state.pending_persist {
+            return;
+        }
+        let Some(usr) = self.usr_id() else {
+            return;
+        };
+        self.state.pending_persist = false;
+        if let Err(e) = self
+            .cfg
+            .presence_prefs
+            .set(&usr, self.state.desired.as_ref())
+        {
+            self.emit(LobbyEvent::Error {
+                message: format!("presence prefs write: {e}"),
+            });
+        }
+    }
+
+    fn apply_initial_presence_policy(&mut self) {
+        self.flush_pending_presence_pref();
+        if self.state.pending_leave || self.state.presence_explicit {
+            return;
+        }
+        if !self.state.presence_loaded
+            && let Some(usr) = self.usr_id()
+        {
+            match self.cfg.presence_prefs.get(&usr) {
+                Ok(Some(saved)) => {
+                    self.state.desired = saved.map(|d| {
+                        sanitize_presence_for_membership(d, &self.state.orgs, &self.state.rooms)
+                    });
+                    self.state.presence_explicit = true;
+                    self.state.presence_loaded = true;
+                    return;
+                }
+                Ok(None) => {
+                    self.state.presence_loaded = true;
+                }
+                Err(e) => {
+                    // Fail closed: 読取エラー時は意図しない広域公開（Shared）へ倒さない。
+                    self.emit(LobbyEvent::Error {
+                        message: format!("presence prefs read: {e}"),
+                    });
+                    self.state.presence_loaded = true;
+                    return;
+                }
+            }
+        }
+        if self.cfg.auto_default_presence {
+            self.state.desired = Some(default_desired_presence(
+                &self.state.orgs,
+                &self.state.rooms,
+            ));
+        }
     }
 
     /// 望む扉の状態を Hub に合わせる。Hub が拒否した場合は通知だけして接続は続ける。
@@ -1023,8 +1127,8 @@ impl Actor {
                 self.publish();
                 let _ = reply.send(Ok(()));
             }
-            Command::SetPresence(desired, reply) => {
-                let result = self.set_presence(desired).await;
+            Command::SetPresence(desired, persist, reply) => {
+                let result = self.set_presence(desired, persist).await;
                 self.publish();
                 let _ = reply.send(result);
             }
@@ -1079,22 +1183,56 @@ impl Actor {
     }
 
     async fn refresh(&mut self, link: &Link) -> Result<(), LobbyError> {
+        let prev_desired = self.state.desired.clone();
         let result = async {
             self.state.me = Some(link.account.get_me().await?);
             self.sync_lists(link).await
         }
         .await;
+        if result.is_ok() && self.cfg.auto_default_presence && !self.state.presence_explicit {
+            self.apply_initial_presence_policy();
+            if self.state.desired != prev_desired
+                && let Err(LobbyError::Transport(m)) = self.restore_presence(link).await
+            {
+                self.link_lost(m).await;
+            }
+        }
         if let Err(LobbyError::Transport(m)) = &result {
             self.link_lost(m.clone()).await;
         }
         result
     }
 
-    async fn set_presence(&mut self, desired: Option<DesiredPresence>) -> Result<(), LobbyError> {
+    async fn set_presence(
+        &mut self,
+        desired: Option<DesiredPresence>,
+        persist: bool,
+    ) -> Result<(), LobbyError> {
         let previous = self.state.desired.clone();
+        let prev_explicit = self.state.presence_explicit;
         self.state.desired = desired.clone();
+        if persist {
+            self.state.presence_explicit = true;
+            self.state.presence_loaded = true;
+        }
+        let persist_pref = |this: &mut Self| {
+            if !persist {
+                return;
+            }
+            if let Some(usr) = this.usr_id() {
+                this.state.pending_persist = false;
+                if let Err(e) = this.cfg.presence_prefs.set(&usr, desired.as_ref()) {
+                    this.emit(LobbyEvent::Error {
+                        message: format!("presence prefs write: {e}"),
+                    });
+                }
+            } else {
+                this.state.pending_persist = true;
+            }
+        };
         let Some(link) = self.online_link() else {
             // 未接続: 次の接続で restore_presence が反映する。
+            persist_pref(self);
             self.state.pending_leave = desired.is_none();
             return Ok(());
         };
@@ -1108,16 +1246,19 @@ impl Actor {
         };
         match result.map_err(LobbyError::from) {
             Ok(()) => {
+                persist_pref(self);
                 self.state.pending_leave = false;
                 Ok(())
             }
             Err(LobbyError::Transport(m)) => {
+                persist_pref(self);
                 self.state.pending_leave = desired.is_none();
                 self.link_lost(m).await;
                 Ok(())
             }
             Err(e) => {
                 self.state.desired = previous;
+                self.state.presence_explicit = prev_explicit;
                 Err(e)
             }
         }

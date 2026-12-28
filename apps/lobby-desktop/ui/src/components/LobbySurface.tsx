@@ -26,7 +26,9 @@ import {
   atHandle,
   canManageField,
   canManageOrg,
+  defaultPresenceGroups,
   describeHubError,
+  describePresenceExposure,
   enrolledMachineHandles,
   enrolledMachineLabel,
   errorContextFor,
@@ -401,6 +403,19 @@ export function LobbySurface(props: LobbySurfaceProps) {
     app: appDraft().trim() || null,
   });
 
+  const presenceExposure = createMemo(() =>
+    describePresenceExposure({
+      myPresence: myPresence(),
+      orgs: snapshot().orgs,
+      rooms: snapshot().rooms,
+      meHandle: me()?.handle ?? null,
+      frontDoorShowPresence: snapshot().frontDoorShowPresence ?? null,
+      draftStatusText: statusDraft(),
+      draftApp: appDraft(),
+      statusEdited: statusEdited(),
+    }),
+  );
+
   const selectDoor = async (mode: DoorMode) => {
     setNotice(null);
     if (mode === "off") {
@@ -417,13 +432,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setSharedGroups(existing);
       }
       if (existing.length === 0) {
-        // Default to active room or first available room/org if present; otherwise open chip selector
-        const activeId = snapshot().activeRoom?.roomId;
-        const fallbackGroup =
-          (activeId && valid.has(activeId) ? activeId : undefined) ??
-          snapshot().rooms[0]?.roomId ??
-          snapshot().orgs[0]?.usrId;
-        if (!fallbackGroup) {
+        const defaults = defaultPresenceGroups(
+          snapshot().orgs,
+          snapshot().rooms,
+        );
+        if (defaults.length === 0) {
           setDoorPickerMode("shared");
           setNotice({
             tone: "info",
@@ -431,7 +444,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
           });
           return;
         }
-        setSharedGroups([fallbackGroup]);
+        setSharedGroups(defaults);
         setDoorPickerMode(null);
         const s = effectiveSummary();
         await props.bridge.send({
@@ -439,7 +452,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
           visibility: "shared",
           statusText: s.statusText,
           app: s.app,
-          audienceGroups: [fallbackGroup],
+          audienceGroups: defaults,
         });
         setStatusEdited(false);
         return;
@@ -1074,6 +1087,38 @@ export function LobbySurface(props: LobbySurfaceProps) {
                   更新
                 </button>
               </form>
+
+              <div
+                class="lobby-exposure"
+                data-scope={presenceExposure().scope}
+                data-testid="presence-exposure"
+              >
+                <div class="lobby-exposure-row">
+                  <span
+                    class="presence-dot"
+                    data-liveness={myPresence() ? "connected" : "off"}
+                    aria-hidden="true"
+                  />
+                  <span class="lobby-exposure-text">
+                    {presenceExposure().visibilityLabel}
+                  </span>
+                </div>
+                <Show when={presenceExposure().contentLabel} keyed>
+                  {(content) => (
+                    <div class="lobby-exposure-meta">表示中: {content}</div>
+                  )}
+                </Show>
+                <Show when={presenceExposure().publicPageLabel} keyed>
+                  {(pageNote) => (
+                    <div class="lobby-exposure-meta">{pageNote}</div>
+                  )}
+                </Show>
+                <Show when={presenceExposure().hasPendingDraft}>
+                  <div class="lobby-exposure-pending">
+                    未保存の変更あり（「更新」で反映）
+                  </div>
+                </Show>
+              </div>
             </section>
 
             {/* Ambient Presence Roster (3 quiet sections) */}

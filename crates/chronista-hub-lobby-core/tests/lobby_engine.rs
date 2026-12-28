@@ -11,13 +11,14 @@ use anyhow::{Result, ensure};
 use base64::Engine;
 use chronista_hub_lobby_core::auth::StaticToken;
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
+use chronista_hub_lobby_core::presence::{FilePresencePrefStore, PresencePrefStore};
 use chronista_hub_lobby_core::{
     Audience, ConnectionStatus, CreateFieldRequest, FieldLiveness, HumanSummary, LobbyConfig,
     LobbyEngine, LobbyEvent, LobbySnapshot, ReconnectPolicy, TrustAnchors, Visibility,
 };
 use chronista_hub_sdk::{
-    ClubFieldSummary, FieldEndpoint, OpenFieldSessionRequest, PresenceUpsertRequest,
-    UnisonFieldsSession, UnisonPresenceSession,
+    ClubFieldSummary, FieldEndpoint, FrontDoorUpdate, OpenFieldSessionRequest,
+    PresenceUpsertRequest, UnisonFieldsSession, UnisonFrontDoorSession, UnisonPresenceSession,
 };
 use chronista_hub_server::auth::StubVerifier;
 use chronista_hub_server::config::UnisonCert;
@@ -523,5 +524,136 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
     assert!(bob.refresh().await.is_err());
     server.shutdown().await?;
     let _ = std::fs::remove_dir_all(bob_cursor_path.parent().unwrap());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn auto_default_presence_persists_explicit_choices_and_reads_front_door_toggle() -> Result<()>
+{
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "lobby-presence-default").await?;
+    run_pending_migrations(
+        &db,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let storage = Storage::new(db);
+    let presence = PresenceHub::new(PresenceConfig {
+        grace: GRACE,
+        ..PresenceConfig::default()
+    });
+    let server = spawn_hub("[::1]:0", &storage, &presence).await?;
+    let addr = server.local_addr().to_string();
+    let dir = temp_cursor_file("presence-default")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let prefs_path = dir.join("presence-prefs.json");
+    let cursors = Arc::new(FileCursorStore::open(dir.join("cursors.json"))?);
+    let prefs = Arc::new(FilePresencePrefStore::open(&prefs_path)?);
+
+    let start = |prefs: Arc<FilePresencePrefStore>| {
+        LobbyEngine::start(
+            LobbyConfig::new(addr.clone(), Arc::new(StaticToken(user_jwt("carol-sub"))))
+                .with_trust(TrustAnchors::SkipVerification)
+                .with_cursors(cursors.clone())
+                .with_presence_prefs(prefs as Arc<dyn PresencePrefStore>)
+                .with_auto_default_presence(true)
+                .with_reconnect(ReconnectPolicy {
+                    initial: Duration::from_millis(50),
+                    max: Duration::from_millis(200),
+                    jitter: 0.0,
+                }),
+        )
+    };
+
+    // 1. First launch with no orgs/rooms defaults to Private (not persisted yet).
+    let carol = start(prefs.clone());
+    let snap = until(&carol, "carol default private", |s| {
+        connected(s) && s.my_presence.is_some()
+    })
+    .await?;
+    let me = carol.claim_initial_handle("carol").await?;
+    assert_eq!(
+        snap.my_presence.as_ref().unwrap().visibility,
+        Visibility::Private
+    );
+    assert_eq!(prefs.get(&me.usr_id)?, None);
+
+    // 2. Creating an org + refresh automatically upgrades unset default to Shared(all groups).
+    let org = carol
+        .create_organization("carol-org", Some("Carol Org"))
+        .await?;
+    let snap = until(&carol, "carol upgraded to shared", |s| {
+        s.my_presence.as_ref().is_some_and(|p| {
+            p.visibility == Visibility::Shared
+                && p.audience
+                    .as_ref()
+                    .is_some_and(|a| a.groups.contains(&org.usr_id))
+        })
+    })
+    .await?;
+    assert_eq!(snap.front_door_show_presence, Some(false));
+
+    // Toggle frontdoor show_presence ON and verify LobbySnapshot picks it up on refresh.
+    let raw = ProtocolClient::insecure_localhost()?;
+    raw.connect_with_credential(&addr, user_jwt("carol-sub").as_bytes())
+        .await?;
+    let fd = UnisonFrontDoorSession::open(&raw).await?;
+    fd.update_front_door(
+        "carol",
+        &FrontDoorUpdate {
+            show_presence: Some(true),
+            ..Default::default()
+        },
+    )
+    .await?;
+    carol.refresh().await?;
+    until(&carol, "front_door_show_presence updated", |s| {
+        s.front_door_show_presence == Some(true)
+    })
+    .await?;
+
+    // 3. Explicit Off persists across engine restart (never auto-re-lit).
+    carol.clear_my_presence().await?;
+    assert_eq!(prefs.get(&me.usr_id)?, Some(None));
+    carol.shutdown().await?;
+
+    let reopened = Arc::new(FilePresencePrefStore::open(&prefs_path)?);
+    let carol2 = start(reopened);
+    let s2 = until(&carol2, "carol2 stays off", connected).await?;
+    assert_eq!(s2.my_presence, None);
+
+    // 4. Logout leave clears live card without overwriting saved Public choice.
+    carol2
+        .set_my_presence(
+            HumanSummary {
+                app: Some("hub".into()),
+                status_text: Some("back online".into()),
+            },
+            Visibility::Public,
+            None,
+        )
+        .await?;
+    carol2.leave_my_presence_for_logout().await?;
+    assert_eq!(carol2.snapshot().my_presence, None);
+    carol2.shutdown().await?;
+
+    let reopened2 = Arc::new(FilePresencePrefStore::open(&prefs_path)?);
+    let carol3 = start(reopened2);
+    let s3 = until(&carol3, "carol3 restores public after logout", |s| {
+        connected(s)
+            && s.my_presence.as_ref().is_some_and(|p| {
+                p.visibility == Visibility::Public
+                    && p.summary.status_text.as_deref() == Some("back online")
+            })
+    })
+    .await?;
+    assert_eq!(s3.my_presence.unwrap().summary.app.as_deref(), Some("hub"));
+
+    carol3.shutdown().await?;
+    let _ = raw.disconnect().await;
+    server.shutdown().await?;
+    let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }

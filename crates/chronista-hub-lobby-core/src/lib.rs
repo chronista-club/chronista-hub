@@ -10,6 +10,7 @@ pub mod auth;
 pub mod cursor;
 mod engine;
 mod persist;
+pub mod presence;
 mod snapshot;
 
 pub use engine::{LobbyConfig, LobbyEngine, LobbyError, ReconnectPolicy};

@@ -576,6 +576,7 @@ pub struct AppleSnapshot {
     pub fields: Vec<AppleFieldEntry>,
     pub field_records: Vec<AppleFieldRecord>,
     pub my_presence: Option<AppleDesiredPresence>,
+    pub front_door_show_presence: Option<bool>,
     pub active_room: Option<AppleActiveRoom>,
 }
 
@@ -599,6 +600,7 @@ impl From<LobbySnapshot> for AppleSnapshot {
             fields: v.fields.into_iter().map(Into::into).collect(),
             field_records: v.field_records.into_iter().map(Into::into).collect(),
             my_presence: v.my_presence.map(Into::into),
+            front_door_show_presence: v.front_door_show_presence,
             active_room: v.active_room.map(Into::into),
         }
     }
