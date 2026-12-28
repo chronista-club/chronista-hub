@@ -15,6 +15,7 @@ import { roomSlugFromHash } from "../route";
 import type { Session } from "../session";
 import type {
 	ActivityItem,
+	FieldRecord,
 	FrontDoor,
 	PresenceCard,
 	Publisher,
@@ -184,6 +185,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 		roomSlugFromHash(location.hash),
 	);
 	const [publishers, setPublishers] = createSignal<Publisher[]>([]);
+	const [fields, setFields] = createSignal<FieldRecord[]>([]);
 	const [editing, setEditing] = createSignal(false);
 	const [contact, setContact] = createSignal<Room | null>(null);
 	const [busy, setBusy] = createSignal(false);
@@ -212,6 +214,12 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 			setActivity(d.activity?.items ?? []);
 			setCursor(d.activity?.nextCursor ?? null);
 			document.title = `${d.displayName ?? `@${d.handle}`} — Chronista Hub`;
+			const listedFields = await hub
+				.call<{ fields: FieldRecord[] }>("fields", "ListFields", {
+					handle: props.handle,
+				})
+				.catch(() => null);
+			setFields(listedFields?.fields ?? []);
 			if (hub.authenticated) {
 				const pubs = await hub
 					.call<{ publishers: Publisher[] }>("account", "ListPublishers")
@@ -440,6 +448,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 							<DoorEditor
 								session={s}
 								door={d}
+								onFieldsChanged={(next) => setFields(next)}
 								onSaved={(n) => {
 									setDoor({
 										...n,
@@ -465,15 +474,57 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 							)}
 						</Show>
 
+						<Show when={fields().length > 0}>
+							<section class="hub-section" data-testid="fields-section">
+								<h2 class="hub-section-title">Field</h2>
+								<div class="hub-grid">
+									<For each={fields()}>
+										{(f) => (
+											<a
+												class="creo-card hub-field-card"
+												data-variant="outlined"
+												href={`/@${f.ownerHandle}~${f.slug}`}
+												data-testid={`field-card-${f.slug}`}
+											>
+												<span
+													class="hub-dot"
+													data-liveness={f.liveness}
+													aria-hidden="true"
+												/>
+												<div class="hub-field-card-body">
+													<div class="hub-field-card-top">
+														<strong>{f.title}</strong>
+														<span class="creo-badge" data-size="s">
+															{f.liveness === "connected"
+																? "LIVE"
+																: f.liveness === "grace"
+																	? "猶予中"
+																	: "待機中"}
+														</span>
+													</div>
+													<span class="hub-muted">~{f.slug}</span>
+													<Show when={f.occupancy != null}>
+														<span class="hub-muted">
+															{f.occupancy} 人が参加中
+														</span>
+													</Show>
+												</div>
+											</a>
+										)}
+									</For>
+								</div>
+							</section>
+						</Show>
+
 						<Show when={d.publicRooms}>
 							<section class="hub-section" data-testid="rooms-section">
-								<h2 class="hub-section-title">公開 Room</h2>
+								<h2 class="hub-section-title">公開 Channel</h2>
 								<div class="hub-chips" role="list">
 									<For
 										each={(d.publicRooms ?? []).filter((r) => r.slug)}
 										fallback={
 											<span class="hub-muted">
-												公開 Room はまだありません。
+												公開 Channel はまだありません。
 											</span>
 										}
 									>

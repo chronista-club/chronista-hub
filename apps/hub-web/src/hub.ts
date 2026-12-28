@@ -16,7 +16,12 @@ import {
 	type RoomSnapshot,
 } from "./room-events";
 
-export type ChannelName = "frontdoor" | "rooms" | "account" | "presence";
+export type ChannelName =
+	| "frontdoor"
+	| "rooms"
+	| "account"
+	| "presence"
+	| "fields";
 
 /** Hub は失敗を `{ error, reason?, until? }` の reply で返す（transport の失敗とは別）。 */
 export class HubError extends Error {

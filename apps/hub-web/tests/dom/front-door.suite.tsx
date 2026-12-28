@@ -500,6 +500,199 @@ async function thePersonaStandsAtTheFrontDoorOnlyWhenSet() {
 	}
 }
 
+async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
+	// 1. 玄関エディタで全角チルダ `〜` 入力から Field を作成・一覧表示できる
+	history.replaceState(null, "", "/@anycreative");
+	const createdFields: Record<string, unknown>[] = [];
+	const baseField = {
+		fieldId: "fld_party",
+		ownerUser: "usr_anycreative",
+		ownerHandle: "anycreative",
+		canonicalAddress: "@anycreative~party2027",
+		slug: "party2027",
+		title: "Midnight Burst",
+		description: "オープンフロア",
+		visibility: "public",
+		roomId: "rm_anycreativecenter",
+		performerUsers: [],
+		createdBy: "usr_mito",
+		createdAt: "2026-12-28T00:00:00Z",
+		updatedAt: "2026-12-28T00:00:00Z",
+		liveness: "offline",
+		occupancy: null,
+		performer: null,
+	};
+	const h1 = await harness(
+		CFG,
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({
+				publishers: [
+					{
+						usrId: "usr_anycreative",
+						handle: "anycreative",
+						displayName: "ANYCREATIVE",
+						accountType: "organization",
+						canonicalPath: "/@anycreative",
+						role: "owner",
+						publications: [],
+					},
+				],
+			}),
+			GetFrontDoor: () => door({ isFollowing: false }),
+			ListRooms: () => ({ rooms: [CENTER], invites: [] }),
+			ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
+			__messages: () => [],
+			ListFields: () => ({ fields: createdFields }),
+			CreateField: (p) => {
+				const f = {
+					...baseField,
+					slug: String(p.slug),
+					canonicalAddress: `@anycreative~${String(p.slug)}`,
+					title: String(p.title),
+					description: (p.description as string | undefined) ?? null,
+					visibility: String(p.visibility ?? "private"),
+					roomId: (p.room_id as string | undefined) ?? null,
+				};
+				createdFields.push(f);
+				return f;
+			},
+		},
+		{ token },
+	);
+	let dispose = mount(h1.session);
+	await tick(6);
+	assert(
+		$('[data-testid="rooms-section"]')?.textContent?.includes("公開 Channel"),
+		"Channel label shown on front door",
+	);
+	await click('[data-testid="door-editor-toggle"]');
+	await tick(4);
+	await type('[data-testid="new-field-title"]', "Midnight Burst");
+	await type('[data-testid="new-field-slug"]', "〜Party2027");
+	await type('[data-testid="new-field-desc"]', "オープンフロア");
+	const visSel = $<HTMLSelectElement>('[data-testid="new-field-visibility"]')!;
+	assert(visSel, "field visibility selector exists");
+	visSel.value = "public";
+	visSel.dispatchEvent(new Event("change", { bubbles: true }));
+	await tick();
+	const roomSel = $<HTMLSelectElement>('[data-testid="new-field-room"]')!;
+	assert(roomSel, "field related channel selector exists");
+	roomSel.value = "rm_anycreativecenter";
+	roomSel.dispatchEvent(new Event("change", { bubbles: true }));
+	await tick();
+	await submit('[data-testid="new-field"]');
+	const cf = h1.hub.last("CreateField")!.payload;
+	assert(
+		cf.handle === "anycreative" &&
+			cf.slug === "party2027" &&
+			cf.title === "Midnight Burst" &&
+			cf.visibility === "public" &&
+			cf.room_id === "rm_anycreativecenter",
+		"CreateField normalizes fullwidth tilde and sends canonical payload",
+	);
+	assert(
+		!!$('[data-testid="owned-field-fld_party"]'),
+		"created field listed in DoorEditor",
+	);
+	assert(
+		$<HTMLAnchorElement>('[data-testid="field-card-party2027"]')?.getAttribute(
+			"href",
+		) === "/@anycreative~party2027",
+		"front door lists visible field card linking to /@handle~slug",
+	);
+	dispose();
+
+	// 2. `/@anycreative~party2027` 会場案内ページ: 開演前 → LIVE 入場（fields.Join + floorburst://dive）→ 終演後 & 関連 #center 導線
+	history.replaceState(null, "", "/@anycreative~party2027");
+	let currentLiveness: "offline" | "connected" = "offline";
+	const h2 = await harness(
+		{
+			...CFG,
+			route: { page: "field", handle: "anycreative", slug: "party2027" },
+		},
+		{
+			GetField: () => {
+				const { performerUsers: _omittedForGuest, ...publicView } = baseField;
+				return {
+					...publicView,
+					graceUntil: null,
+					liveness: currentLiveness,
+					occupancy: currentLiveness === "connected" ? 12 : null,
+					performer: currentLiveness === "connected" ? "DJ Mako" : null,
+				};
+			},
+			ResolveRoom: () => ({ ...CENTER, ownerHandle: "anycreative" }),
+			Join: () => ({
+				fieldId: "fld_party",
+				field: "@anycreative~party2027",
+				title: "Midnight Burst",
+				role: "audience",
+				endpoints: [{ addr: "203.0.113.10:4433" }],
+				joinToken: "jwt.ed25519.ticket",
+				expiresAt: 1798419900,
+			}),
+		},
+	);
+	dispose = mount(h2.session);
+	await tick(6);
+	assert(
+		$('[data-testid="venue-title"]')?.textContent === "Midnight Burst",
+		"venue title rendered",
+	);
+	assert(
+		$('[data-testid="venue-phase"]')?.getAttribute("data-phase") === "upcoming",
+		"pre-show upcoming state before first LIVE",
+	);
+	assert(!$('[data-testid="venue-dive"]'), "no dive button while offline");
+	assert(
+		$<HTMLAnchorElement>(
+			'[data-testid="venue-related-channel"]',
+		)?.getAttribute("href") === "/@anycreative#center",
+		"related channel link points to /@anycreative#center",
+	);
+
+	// LIVE 点灯後に更新すると FloorBurst 入場導線が出て、Join チケット付き Deep Link を起動する
+	currentLiveness = "connected";
+	await click('[data-testid="venue-refresh"]');
+	await tick(4);
+	assert(
+		$('[data-testid="venue-phase"]')?.getAttribute("data-phase") === "live",
+		"LIVE phase after session opens",
+	);
+	assert(
+		$<HTMLAnchorElement>('[data-testid="venue-deeplink"]')?.getAttribute(
+			"href",
+		) === "floorburst://dive?field=@anycreative~party2027",
+		"canonical floorburst://dive deep link shown",
+	);
+	await click('[data-testid="venue-dive"]');
+	await tick(4);
+	assert(
+		h2.hub.last("Join")?.payload.field === "@anycreative~party2027",
+		"fields.Join called for venue",
+	);
+	assert(
+		h2.assigned.at(-1) ===
+			"floorburst://dive?field=@anycreative~party2027&host=203.0.113.10%3A4433&token=jwt.ed25519.ticket",
+		"FloorBurst launched with host + EdDSA join_token",
+	);
+
+	// セッション終了後に更新すると「終演」状態に遷移し、CSP インライン style もゼロ
+	currentLiveness = "offline";
+	await click('[data-testid="venue-refresh"]');
+	await tick(4);
+	assert(
+		$('[data-testid="venue-phase"]')?.getAttribute("data-phase") === "ended",
+		"post-show ended phase after LIVE closes",
+	);
+	assert(
+		!document.querySelector("#root [style]"),
+		"no inline style on venue page (CSP style-src 'self')",
+	);
+	dispose();
+}
+
 export async function runSuite() {
 	await guestSeesTheFrontDoorAndTheCenterStream();
 	await sectionsThatAreOffAreNotDrawn();
@@ -509,4 +702,5 @@ export async function runSuite() {
 	await aPendingJoinIsCompletedAfterLogin();
 	await aPendingActionWaitsWhileTheProfileCannotBeRead();
 	await thePersonaStandsAtTheFrontDoorOnlyWhenSet();
+	await ownersCreateFieldsAndVisitorsDiveFromVenuePage();
 }

@@ -20,8 +20,9 @@ pub use snapshot::{
 };
 
 pub use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, HumanSummary, Invite, Liveness, MachineSummary, MeProfile,
-    Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind,
-    Visibility,
+    Audience, ClubFieldSummary, CreateFieldRequest, FieldEndpoint, FieldJoinRole, FieldJoinTicket,
+    FieldLiveness, FieldRecord, FieldUpdate, HumanSummary, Invite, Liveness, MachineSummary,
+    MeProfile, Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail, RoomMessage,
+    SenderKind, Visibility,
 };
 pub use unison::network::TrustAnchors;

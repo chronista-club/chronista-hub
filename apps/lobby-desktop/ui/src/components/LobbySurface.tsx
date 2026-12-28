@@ -11,6 +11,7 @@ import type {
   ActiveRoom,
   ConnectionStatus,
   FieldEntry,
+  FieldRecord,
   HumanEntry,
   Invite,
   LobbyBridge,
@@ -23,6 +24,7 @@ import type {
 } from "../bridge";
 import {
   atHandle,
+  canManageField,
   canManageOrg,
   describeHubError,
   enrolledMachineHandles,
@@ -31,6 +33,7 @@ import {
   inviteeLabel,
   inviteLabel,
   memberLabel,
+  normalizeFieldSlug,
   resolveMessageTarget,
   senderLabel,
 } from "../bridge";
@@ -101,6 +104,14 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const [roomNameDraft, setRoomNameDraft] = createSignal("");
   const [roomOrgDraft, setRoomOrgDraft] = createSignal("");
 
+  const [showNewField, setShowNewField] = createSignal(false);
+  const [fieldTitleDraft, setFieldTitleDraft] = createSignal("");
+  const [fieldSlugDraft, setFieldSlugDraft] = createSignal("");
+  const [fieldOwnerDraft, setFieldOwnerDraft] = createSignal("");
+  const [fieldVisibilityDraft, setFieldVisibilityDraft] =
+    createSignal<Visibility>("private");
+  const [fieldRoomDraft, setFieldRoomDraft] = createSignal("");
+
   // Active room conversation & drawer drafts
   const [messageDraft, setMessageDraft] = createSignal("");
   const [targetAgentMachine, setTargetAgentMachine] = createSignal(false);
@@ -132,7 +143,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setShowRoomDrawer(false);
         setNotice({
           tone: "info",
-          text: `Room (${ev.roomId}) へのアクセスが終了しました。`,
+          text: `Channel (${ev.roomId}) へのアクセスが終了しました。`,
         });
       } else if (ev.type === "authenticationFailed") {
         setNotice({ tone: "error", text: `認証エラー: ${ev.message}` });
@@ -205,6 +216,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setShowNewRoom(false);
         setRoomNameDraft("");
         setRoomOrgDraft("");
+        setShowNewField(false);
+        setFieldTitleDraft("");
+        setFieldSlugDraft("");
+        setFieldOwnerDraft("");
+        setFieldVisibilityDraft("private");
+        setFieldRoomDraft("");
         setMessageDraft("");
         setTargetAgentMachine(false);
         setSelectedMachineHandle(null);
@@ -409,7 +426,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
           setDoorPickerMode("shared");
           setNotice({
             tone: "info",
-            text: "指定公開にするには Organization または Room に参加してください。",
+            text: "指定公開にするには Organization または Channel に参加してください。",
           });
           return;
         }
@@ -487,7 +504,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
     if (targetVisibility === "shared" && validShared.length === 0) {
       setNotice({
         tone: "info",
-        text: "公開先の Organization または Room を 1 つ以上選んでください。",
+        text: "公開先の Organization または Channel を 1 つ以上選んでください。",
       });
       return;
     }
@@ -558,6 +575,90 @@ export function LobbySurface(props: LobbySurfaceProps) {
       setRoomNameDraft("");
       setRoomOrgDraft("");
       setShowNewRoom(false);
+    }
+  };
+
+  const manageableOrgs = createMemo(() =>
+    snapshot().orgs.filter((o) => canManageOrg(o.role)),
+  );
+
+  const eligibleFieldRooms = createMemo<Room[]>(() => {
+    const owner = fieldOwnerDraft().trim();
+    const standardRooms = snapshot().rooms.filter((r) => {
+      const k = r.kind ?? "standard";
+      return k === "standard" || k === "";
+    });
+    if (owner.length > 0) {
+      const selectedOrg = snapshot().orgs.find((o) => o.handle === owner);
+      if (!selectedOrg) return [];
+      return standardRooms.filter((r) => r.orgUser === selectedOrg.usrId);
+    }
+    const myId = me()?.usrId;
+    if (!myId) return [];
+    return standardRooms.filter(
+      (r) => !r.orgUser && r.createdBy === myId,
+    );
+  });
+
+  createEffect(
+    () => eligibleFieldRooms(),
+    (eligible) => {
+      const cur = fieldRoomDraft();
+      if (cur && !eligible.some((r) => r.roomId === cur)) {
+        setFieldRoomDraft("");
+      }
+    },
+  );
+
+  const fieldRecordsList = createMemo<FieldRecord[]>(
+    () => snapshot().fieldRecords ?? [],
+  );
+
+  const unmatchedLiveFields = createMemo<FieldEntry[]>(() => {
+    const records = fieldRecordsList();
+    return snapshot().fields.filter(
+      (entry) => !records.some((r) => r.canonicalAddress === entry.id),
+    );
+  });
+
+  const totalFieldsCount = createMemo(
+    () => fieldRecordsList().length + unmatchedLiveFields().length,
+  );
+
+  const submitCreateField = async (ev: Event) => {
+    ev.preventDefault();
+    const title = fieldTitleDraft().trim();
+    const slug = normalizeFieldSlug(fieldSlugDraft());
+    if (!title || !/^[a-z0-9][a-z0-9-]{0,62}$/.test(slug)) {
+      setNotice({
+        tone: "error",
+        text: "Field 名と ~slug（小文字英数とハイフン）を入力してください。",
+      });
+      return;
+    }
+    const owner = fieldOwnerDraft().trim();
+    const rawRoom = fieldRoomDraft().trim();
+    const roomId =
+      rawRoom.length > 0 &&
+      eligibleFieldRooms().some((r) => r.roomId === rawRoom)
+        ? rawRoom
+        : null;
+    const res = await props.bridge.send({
+      cmd: "createField",
+      handle: owner.length > 0 ? owner : null,
+      slug,
+      title,
+      description: null,
+      visibility: fieldVisibilityDraft(),
+      roomId,
+    });
+    if (res.ok) {
+      setFieldTitleDraft("");
+      setFieldSlugDraft("");
+      setFieldOwnerDraft("");
+      setFieldVisibilityDraft("private");
+      setFieldRoomDraft("");
+      setShowNewField(false);
     }
   };
 
@@ -1076,137 +1177,261 @@ export function LobbySurface(props: LobbySurfaceProps) {
             <section class="lobby-section" data-testid="roster-fields">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
-                  Fields ({snapshot().fields.length})
+                  Fields ({totalFieldsCount()})
                 </h2>
-              </div>
-              <div class="lobby-roster-list">
-                <For
-                  each={snapshot().fields}
-                  fallback={
-                    <span class="lobby-muted">開いている Field はありません</span>
-                  }
-                >
-                  {(field: FieldEntry) => (
-                    <div
-                      class="lobby-roster-row"
-                      data-testid={`field-${field.id}`}
-                    >
-                      <div class="lobby-roster-main">
-                        <span
-                          class="presence-dot"
-                          data-liveness={field.liveness}
-                          title={
-                            field.liveness === "connected" ? "接続中" : "猶予中"
-                          }
-                        />
-                        <div class="lobby-roster-text">
-                          <span class="lobby-roster-primary">
-                            {field.summary.title ?? field.id}
-                          </span>
-                          <Show when={field.summary.performer} keyed>
-                            {(perf) => (
-                              <span class="lobby-roster-sub">{perf}</span>
-                            )}
-                          </Show>
-                        </div>
-                      </div>
-                      <Show
-                        when={
-                          field.summary.occupancy !== null &&
-                          field.summary.occupancy !== undefined
-                        }
-                      >
-                        <span class="lobby-badge">
-                          {field.summary.occupancy} 人
-                        </span>
-                      </Show>
-                    </div>
-                  )}
-                </For>
-              </div>
-            </section>
-
-            {/* Places: Invites, Organizations, Rooms */}
-            <section class="lobby-section" data-testid="places-section">
-              <div class="lobby-section-header">
-                <h2 class="lobby-section-title">Organizations & Rooms</h2>
-                <div class="lobby-inline-row">
-                  <Show when={me()?.handle}>
-                    <button
-                      type="button"
-                      class="lobby-btn lobby-btn-quiet"
-                      data-testid="toggle-new-org"
-                      onClick={() => setShowNewOrg(!showNewOrg())}
-                    >
-                      + Org
-                    </button>
-                  </Show>
+                <Show when={me()?.handle}>
                   <button
                     type="button"
                     class="lobby-btn lobby-btn-quiet"
-                    data-testid="toggle-new-room"
-                    onClick={() => setShowNewRoom(!showNewRoom())}
+                    data-testid="toggle-new-field"
+                    onClick={() => setShowNewField(!showNewField())}
                   >
-                    + Room
+                    + Field
                   </button>
-                </div>
+                </Show>
               </div>
 
-              {/* Pending Invites Tray */}
-              <Show
-                when={
-                  snapshot().orgInvites.length > 0 ||
-                  snapshot().roomInvites.length > 0
-                }
-              >
-                <div class="lobby-roster-list" data-testid="invites-tray">
-                  <For each={snapshot().orgInvites}>
-                    {(inv: Invite) => {
-                      const orgRef = inv.orgUser ?? "";
-                      return (
-                        <div
-                          class="lobby-invite-row"
-                          data-testid={`org-invite-${orgRef}`}
-                        >
-                          <span>
-                            Org 招待: {inviteLabel(inv)}
-                            <Show when={atHandle(inv.inviterHandle)} keyed>
-                              {(by) => <span class="lobby-muted"> from {by}</span>}
-                            </Show>
-                          </span>
-                          <div class="lobby-inline-row">
-                            <button
-                              type="button"
-                              class="lobby-btn lobby-btn-primary"
-                              data-testid={`accept-org-${orgRef}`}
-                              onClick={() =>
-                                void props.bridge.send({
-                                  cmd: "acceptOrgInvite",
-                                  handle: orgRef,
-                                })
-                              }
-                            >
-                              参加
-                            </button>
-                            <button
-                              type="button"
-                              class="lobby-btn"
-                              data-testid={`decline-org-${orgRef}`}
-                              onClick={() =>
-                                void props.bridge.send({
-                                  cmd: "cancelOrgInvite",
-                                  handle: orgRef,
-                                  user: me()?.usrId ?? inv.inviteeUser,
-                                })
-                              }
-                            >
-                              辞退
-                            </button>
+              <Show when={showNewField()}>
+                <form
+                  class="lobby-card"
+                  data-testid="create-field-form"
+                  onSubmit={(ev) => void submitCreateField(ev)}
+                >
+                  <input
+                    type="text"
+                    class="lobby-input"
+                    placeholder="Field 名 (例: Midnight Burst)"
+                    aria-label="Field 名"
+                    data-testid="create-field-title"
+                    value={fieldTitleDraft()}
+                    onInput={(ev) => setFieldTitleDraft(ev.currentTarget.value)}
+                  />
+                  <input
+                    type="text"
+                    class="lobby-input"
+                    placeholder="~slug (例: party2027)"
+                    aria-label="Field slug"
+                    data-testid="create-field-slug"
+                    value={fieldSlugDraft()}
+                    onInput={(ev) => setFieldSlugDraft(ev.currentTarget.value)}
+                  />
+                  <Show when={manageableOrgs().length > 0}>
+                    <select
+                      class="lobby-select"
+                      aria-label="Field 名義"
+                      data-testid="create-field-owner"
+                      value={fieldOwnerDraft()}
+                      onChange={(ev) => {
+                        setFieldOwnerDraft(ev.currentTarget.value);
+                        setFieldRoomDraft("");
+                      }}
+                    >
+                      <option value="">@{me()?.handle}</option>
+                      <For each={manageableOrgs()}>
+                        {(org) => (
+                          <option value={org.handle}>@{org.handle}</option>
+                        )}
+                      </For>
+                    </select>
+                  </Show>
+                  <select
+                    class="lobby-select"
+                    aria-label="Field 公開範囲"
+                    data-testid="create-field-visibility"
+                    value={fieldVisibilityDraft()}
+                    onChange={(ev) =>
+                      setFieldVisibilityDraft(
+                        ev.currentTarget.value as Visibility,
+                      )
+                    }
+                  >
+                    <option value="private">非公開</option>
+                    <option value="shared">限定公開</option>
+                    <option value="public">公開</option>
+                  </select>
+                  <Show when={eligibleFieldRooms().length > 0}>
+                    <select
+                      class="lobby-select"
+                      aria-label="関連 Channel"
+                      data-testid="create-field-room"
+                      value={fieldRoomDraft()}
+                      onChange={(ev) =>
+                        setFieldRoomDraft(ev.currentTarget.value)
+                      }
+                    >
+                      <option value="">関連 Channel なし</option>
+                      <For each={eligibleFieldRooms()}>
+                        {(r) => <option value={r.roomId}># {r.name}</option>}
+                      </For>
+                    </select>
+                  </Show>
+                  <div class="lobby-inline-row">
+                    <button
+                      type="submit"
+                      class="lobby-btn lobby-btn-primary"
+                      data-testid="create-field-submit"
+                    >
+                      Field を作成
+                    </button>
+                  </div>
+                </form>
+              </Show>
+
+              <div class="lobby-roster-list">
+                <Show
+                  when={totalFieldsCount() > 0}
+                  fallback={
+                    <span class="lobby-muted">Field はまだありません</span>
+                  }
+                >
+                  <For each={fieldRecordsList()}>
+                    {(rec: FieldRecord) => (
+                      <div
+                        class="lobby-roster-row"
+                        data-testid={`field-${rec.canonicalAddress}`}
+                      >
+                        <div class="lobby-roster-main">
+                          <span
+                            class="presence-dot"
+                            data-liveness={
+                              rec.liveness === "offline"
+                                ? undefined
+                                : rec.liveness
+                            }
+                            title={
+                              rec.liveness === "connected"
+                                ? "LIVE"
+                                : rec.liveness === "grace"
+                                  ? "猶予中"
+                                  : "待機中"
+                            }
+                          />
+                          <div class="lobby-roster-text">
+                            <span class="lobby-roster-primary">
+                              {rec.title}
+                            </span>
+                            <span class="lobby-roster-sub">
+                              {rec.canonicalAddress}
+                              <Show when={rec.performer} keyed>
+                                {(perf) => <> · {perf}</>}
+                              </Show>
+                            </span>
                           </div>
                         </div>
-                      );
-                    }}
+                        <div class="lobby-inline-row">
+                          <Show
+                            when={
+                              rec.occupancy !== null &&
+                              rec.occupancy !== undefined
+                            }
+                            fallback={
+                              <span class="lobby-badge">
+                                {rec.liveness === "connected"
+                                  ? "LIVE"
+                                  : rec.liveness === "grace"
+                                    ? "猶予中"
+                                    : "待機中"}
+                              </span>
+                            }
+                          >
+                            <span class="lobby-badge">{rec.occupancy} 人</span>
+                          </Show>
+                          <button
+                            type="button"
+                            class="lobby-btn lobby-btn-quiet"
+                            data-testid={`open-field-${rec.slug}`}
+                            onClick={() =>
+                              void props.bridge.send({
+                                cmd: "openFieldWeb",
+                                canonicalAddress: rec.canonicalAddress,
+                              })
+                            }
+                          >
+                            会場
+                          </button>
+                          <Show
+                            when={canManageField(rec, me(), snapshot().orgs)}
+                          >
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-quiet"
+                              data-testid={`delete-field-${rec.slug}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "deleteField",
+                                  field: rec.fieldId,
+                                })
+                              }
+                            >
+                              削除
+                            </button>
+                          </Show>
+                        </div>
+                      </div>
+                    )}
                   </For>
+                  <For each={unmatchedLiveFields()}>
+                    {(field: FieldEntry) => (
+                      <div
+                        class="lobby-roster-row"
+                        data-testid={`field-${field.id}`}
+                      >
+                        <div class="lobby-roster-main">
+                          <span
+                            class="presence-dot"
+                            data-liveness={field.liveness}
+                            title={
+                              field.liveness === "connected"
+                                ? "接続中"
+                                : "猶予中"
+                            }
+                          />
+                          <div class="lobby-roster-text">
+                            <span class="lobby-roster-primary">
+                              {field.summary.title ?? field.id}
+                            </span>
+                            <Show when={field.summary.performer} keyed>
+                              {(perf) => (
+                                <span class="lobby-roster-sub">{perf}</span>
+                              )}
+                            </Show>
+                          </div>
+                        </div>
+                        <Show
+                          when={
+                            field.summary.occupancy !== null &&
+                            field.summary.occupancy !== undefined
+                          }
+                        >
+                          <span class="lobby-badge">
+                            {field.summary.occupancy} 人
+                          </span>
+                        </Show>
+                      </div>
+                    )}
+                  </For>
+                </Show>
+              </div>
+            </section>
+
+            {/* 4. Channels (@handle#slug / #channel) */}
+            <section class="lobby-section" data-testid="channels-section">
+              <div class="lobby-section-header">
+                <h2 class="lobby-section-title">
+                  Channels ({snapshot().rooms.length})
+                </h2>
+                <button
+                  type="button"
+                  class="lobby-btn lobby-btn-quiet"
+                  data-testid="toggle-new-room"
+                  onClick={() => setShowNewRoom(!showNewRoom())}
+                >
+                  + Channel
+                </button>
+              </div>
+
+              <Show when={snapshot().roomInvites.length > 0}>
+                <div class="lobby-roster-list" data-testid="room-invites-tray">
                   <For each={snapshot().roomInvites}>
                     {(inv: Invite) => {
                       const roomId = inv.roomId ?? "";
@@ -1216,9 +1441,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           data-testid={`room-invite-${roomId}`}
                         >
                           <span>
-                            Room 招待: {inviteLabel(inv)}
+                            Channel 招待: {inviteLabel(inv)}
                             <Show when={atHandle(inv.inviterHandle)} keyed>
-                              {(by) => <span class="lobby-muted"> from {by}</span>}
+                              {(by) => (
+                                <span class="lobby-muted"> from {by}</span>
+                              )}
                             </Show>
                           </span>
                           <div class="lobby-inline-row">
@@ -1257,7 +1484,174 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 </div>
               </Show>
 
-              {/* + Org Form */}
+              <Show when={showNewRoom()}>
+                <form
+                  class="lobby-card"
+                  data-testid="create-room-form"
+                  onSubmit={(ev) => void submitCreateRoom(ev)}
+                >
+                  <input
+                    type="text"
+                    class="lobby-input"
+                    placeholder="Channel 名"
+                    aria-label="Channel 名"
+                    data-testid="create-room-name"
+                    value={roomNameDraft()}
+                    onInput={(ev) => setRoomNameDraft(ev.currentTarget.value)}
+                  />
+                  <Show when={snapshot().orgs.length > 0}>
+                    <select
+                      class="lobby-select"
+                      aria-label="所属 Organization"
+                      data-testid="create-room-org"
+                      value={roomOrgDraft()}
+                      onChange={(ev) =>
+                        setRoomOrgDraft(ev.currentTarget.value)
+                      }
+                    >
+                      <option value="">独立 Channel</option>
+                      <For each={snapshot().orgs}>
+                        {(org) => (
+                          <option value={org.handle}>@{org.handle}</option>
+                        )}
+                      </For>
+                    </select>
+                  </Show>
+                  <div class="lobby-inline-row">
+                    <button
+                      type="submit"
+                      class="lobby-btn lobby-btn-primary"
+                      data-testid="create-room-submit"
+                    >
+                      Channel を作成
+                    </button>
+                  </div>
+                </form>
+              </Show>
+
+              <div class="lobby-room-list" data-testid="rooms-list">
+                <For
+                  each={snapshot().rooms}
+                  fallback={
+                    <span class="lobby-muted">
+                      参加中の Channel はありません
+                    </span>
+                  }
+                >
+                  {(room: Room) => {
+                    const selected = () =>
+                      snapshot().activeRoom?.roomId === room.roomId;
+                    const unread = () => roomUnread(room);
+                    const org = () =>
+                      room.orgUser ? orgByUsrId().get(room.orgUser) : undefined;
+                    return (
+                      <button
+                        type="button"
+                        class="lobby-room-item"
+                        data-selected={selected() ? "true" : "false"}
+                        data-testid={`room-item-${room.roomId}`}
+                        onClick={() => {
+                          void props.bridge.send({
+                            cmd: "selectRoom",
+                            roomId: room.roomId,
+                          });
+                        }}
+                      >
+                        <span class="lobby-inline-row">
+                          <span># {room.name}</span>
+                          <Show when={org()}>
+                            {(o) => (
+                              <span class="lobby-badge">@{o().handle}</span>
+                            )}
+                          </Show>
+                        </span>
+                        <Show when={unread() > 0}>
+                          <span
+                            class="lobby-unread-pill"
+                            data-testid={`room-unread-${room.roomId}`}
+                          >
+                            {unread()}
+                          </span>
+                        </Show>
+                      </button>
+                    );
+                  }}
+                </For>
+              </div>
+            </section>
+
+            {/* 5. Organizations (@org) */}
+            <section class="lobby-section" data-testid="organizations-section">
+              <div class="lobby-section-header">
+                <h2 class="lobby-section-title">
+                  Organizations ({snapshot().orgs.length})
+                </h2>
+                <Show when={me()?.handle}>
+                  <button
+                    type="button"
+                    class="lobby-btn lobby-btn-quiet"
+                    data-testid="toggle-new-org"
+                    onClick={() => setShowNewOrg(!showNewOrg())}
+                  >
+                    + Org
+                  </button>
+                </Show>
+              </div>
+
+              <Show when={snapshot().orgInvites.length > 0}>
+                <div class="lobby-roster-list" data-testid="org-invites-tray">
+                  <For each={snapshot().orgInvites}>
+                    {(inv: Invite) => {
+                      const orgRef = inv.orgUser ?? "";
+                      return (
+                        <div
+                          class="lobby-invite-row"
+                          data-testid={`org-invite-${orgRef}`}
+                        >
+                          <span>
+                            Org 招待: {inviteLabel(inv)}
+                            <Show when={atHandle(inv.inviterHandle)} keyed>
+                              {(by) => (
+                                <span class="lobby-muted"> from {by}</span>
+                              )}
+                            </Show>
+                          </span>
+                          <div class="lobby-inline-row">
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-primary"
+                              data-testid={`accept-org-${orgRef}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "acceptOrgInvite",
+                                  handle: orgRef,
+                                })
+                              }
+                            >
+                              参加
+                            </button>
+                            <button
+                              type="button"
+                              class="lobby-btn"
+                              data-testid={`decline-org-${orgRef}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "cancelOrgInvite",
+                                  handle: orgRef,
+                                  user: me()?.usrId ?? inv.inviteeUser,
+                                })
+                              }
+                            >
+                              辞退
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    }}
+                  </For>
+                </div>
+              </Show>
+
               <Show when={showNewOrg()}>
                 <form
                   class="lobby-card"
@@ -1296,54 +1690,16 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 </form>
               </Show>
 
-              {/* + Room Form */}
-              <Show when={showNewRoom()}>
-                <form
-                  class="lobby-card"
-                  data-testid="create-room-form"
-                  onSubmit={(ev) => void submitCreateRoom(ev)}
-                >
-                  <input
-                    type="text"
-                    class="lobby-input"
-                    placeholder="Room 名"
-                    aria-label="Room 名"
-                    data-testid="create-room-name"
-                    value={roomNameDraft()}
-                    onInput={(ev) => setRoomNameDraft(ev.currentTarget.value)}
-                  />
-                  <Show when={snapshot().orgs.length > 0}>
-                    <select
-                      class="lobby-select"
-                      aria-label="所属 Organization"
-                      data-testid="create-room-org"
-                      value={roomOrgDraft()}
-                      onChange={(ev) =>
-                        setRoomOrgDraft(ev.currentTarget.value)
-                      }
-                    >
-                      <option value="">独立 Room</option>
-                      <For each={snapshot().orgs}>
-                        {(org) => (
-                          <option value={org.handle}>@{org.handle}</option>
-                        )}
-                      </For>
-                    </select>
+              <Show
+                when={snapshot().orgs.length > 0}
+                fallback={
+                  <Show when={snapshot().orgInvites.length === 0}>
+                    <span class="lobby-muted">
+                      所属している Organization はありません
+                    </span>
                   </Show>
-                  <div class="lobby-inline-row">
-                    <button
-                      type="submit"
-                      class="lobby-btn lobby-btn-primary"
-                      data-testid="create-room-submit"
-                    >
-                      Room を作成
-                    </button>
-                  </div>
-                </form>
-              </Show>
-
-              {/* Organizations Chips */}
-              <Show when={snapshot().orgs.length > 0}>
+                }
+              >
                 <div class="lobby-chip-wrap" data-testid="orgs-list">
                   <For each={snapshot().orgs}>
                     {(org) => (
@@ -1479,66 +1835,17 @@ export function LobbySurface(props: LobbySurfaceProps) {
                   );
                 }}
               </Show>
-
-              {/* Rooms List */}
-              <div class="lobby-room-list" data-testid="rooms-list">
-                <For
-                  each={snapshot().rooms}
-                  fallback={
-                    <span class="lobby-muted">参加中の Room はありません</span>
-                  }
-                >
-                  {(room: Room) => {
-                    const selected = () =>
-                      snapshot().activeRoom?.roomId === room.roomId;
-                    const unread = () => roomUnread(room);
-                    const org = () =>
-                      room.orgUser ? orgByUsrId().get(room.orgUser) : undefined;
-                    return (
-                      <button
-                        type="button"
-                        class="lobby-room-item"
-                        data-selected={selected() ? "true" : "false"}
-                        data-testid={`room-item-${room.roomId}`}
-                        onClick={() => {
-                          void props.bridge.send({
-                            cmd: "selectRoom",
-                            roomId: room.roomId,
-                          });
-                        }}
-                      >
-                        <span class="lobby-inline-row">
-                          <span># {room.name}</span>
-                          <Show when={org()}>
-                            {(o) => (
-                              <span class="lobby-badge">@{o().handle}</span>
-                            )}
-                          </Show>
-                        </span>
-                        <Show when={unread() > 0}>
-                          <span
-                            class="lobby-unread-pill"
-                            data-testid={`room-unread-${room.roomId}`}
-                          >
-                            {unread()}
-                          </span>
-                        </Show>
-                      </button>
-                    );
-                  }}
-                </For>
-              </div>
             </section>
           </aside>
 
-          {/* Right / Active Room Mailbox Pane — keyed ONLY on primitive roomId so state pushes preserve focus & IME */}
-          <main class="lobby-room-column" aria-label="Room チャット">
+          {/* Right / Active Channel Mailbox Pane — keyed ONLY on primitive roomId so state pushes preserve focus & IME */}
+          <main class="lobby-room-column" aria-label="Channel チャット">
             <Show
               when={activeRoom()?.roomId}
               keyed
               fallback={
                 <div class="lobby-room-empty" data-testid="no-active-room">
-                  <span>Room を選択してください</span>
+                  <span>Channel を選択してください</span>
                 </div>
               }
             >
@@ -1794,11 +2101,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
                       </form>
                     </div>
 
-                    {/* Room Details Drawer */}
+                    {/* Channel Details Drawer */}
                     <Show when={showRoomDrawer()}>
                       <aside
                         class="lobby-drawer"
-                        aria-label="Room 詳細"
+                        aria-label="Channel 詳細"
                         data-testid="room-drawer"
                       >
                         <div class="lobby-section">
@@ -1843,7 +2150,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               type="text"
                               class="lobby-input"
                               placeholder="@handle を招待"
-                              aria-label="Room 招待先"
+                              aria-label="Channel 招待先"
                               data-testid="room-invite-input"
                               value={roomInviteDraft()}
                               onInput={(ev) =>
@@ -1988,7 +2295,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                   });
                               }}
                             >
-                              この Room から退出
+                              この Channel から退出
                             </button>
                           )}
                         </Show>

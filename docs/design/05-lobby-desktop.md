@@ -28,14 +28,14 @@ flowchart LR
 - **状態と通知**: `LobbyHostState` は `auth`（`loggedOut` / `loggingIn` / `loggedIn` + `error`）、`hub`（Unison 接続先と公開 Web URL）、`theme`（`ui-prefs.json` に原子的保存）、`snapshot`（`LobbySnapshot`）、`activeRoomDetail`（`RoomDetail`）、`orgDetails`、`roomProgress`（Room ごとの既読・最新 seq）を 1 つの値にまとめる。出力は `HostPush`（`state` / `event` / `commandResult`）の `mpsc::UnboundedReceiver` に流すため、`wry` の `evaluate_script` とヘッドレス統合テスト（`tests/bridge_e2e.rs`）が同一の `LobbyBridgeHost` を駆動する。
 - **単発・キャンセル安全な PKCE ログイン**: `StartLogin` は `LoopbackCallback::bind(callback_port)`（既定 `32800`、テストは `0`）を開き、確定した `redirect_uri` と一時的な `MemoryTokenStore` で `Authenticator::begin_login()` を呼んで認可 URL を `BrowserOpener` に渡す。進行中の `StartLogin` 再送は二重 bind を避けるため既存の待機を維持する。`CancelLogin` は callback 待機とトークン交換の双方を含む待機タスクを中断して `LoopbackCallback` を drop し、ポートを解放して `loggedOut` に戻す。トークンの `FileTokenStore` への書き込みは actor 側で `attempt_id` の一致を確認した後にのみ行う。
 - **非ブロッキング起動と失効時の降格**: 起動時に `tokens.json` が存在すれば HTTP 検証を待たずに即座に `LobbyEngine` を起動し、オフライン時でもウィンドウ表示を妨げない。接続試行時の refresh で IdP が 4xx を返して `LobbyEvent::AuthenticationFailed` が届いた場合、別タスク（タイムアウト付き）で `AuthError::LoginRequired` を確認し、失効していればトークンを消去してエンジンを止め `loggedOut` に戻す。
-- **FIFO 管理 RPC ワーカー**: `ClaimInitialHandle`・`CreateOrg`・`CreateRoom`・`SelectRoom`・`SendMessage` などの Unison RPC はエンジン世代ごとの単一 FIFO ワーカーチャネルに流す。`SelectRoom` と `MarkRead`（対象 `roomId` 付き）の順序逆転を防ぎつつ、actor ループ自体は塞がないため通信遅延中でも `CancelLogin`・`Logout`・スナップショット反映が即応する。
+- **FIFO 管理 RPC ワーカー**: `ClaimInitialHandle`・`CreateOrg`・`CreateRoom`・`CreateField`・`DeleteField`・`SelectRoom`・`SendMessage` などの Unison RPC はエンジン世代ごとの単一 FIFO ワーカーチャネルに流す。`SelectRoom` と `MarkRead`（対象 `roomId` 付き）の順序逆転を防ぎつつ、actor ループ自体は塞がないため通信遅延中でも `CancelLogin`・`Logout`・スナップショット反映が即応する。
 - **ログアウトと終了の区別**:
   - `Logout`: 短時間のタイムアウト付きで `clear_my_presence()` と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
   - アプリ終了（メニュー Quit / `LoopDestroyed`）: タイムアウト付きで `LobbyEngine::shutdown()` のみを呼び、`tokens.json` と `cursors.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
 
 ## セキュリティ境界
 
-- **外部ブラウザ起動の URL 検証（`validate_browser_url`）**: `BrowserOpener` を呼ぶ前に必ず `reqwest::Url` として解析し、制御文字を含む文字列を拒否した上で、`https://<host>` または `http://127.0.0.1` / `http://localhost` / `http://[::1]` だけを許可する。`file:`・`javascript:`・`data:`・外部ホストへの平文 `http:` はすべて拒否する。Windows の実ブラウザ起動は `cmd.exe` の `&` 解釈を避けるため `rundll32.exe url.dll,FileProtocolHandler` を使う。
+- **外部ブラウザ起動の URL 検証（`validate_browser_url` / `open_field_venue_url`）**: `BrowserOpener` を呼ぶ前に必ず `reqwest::Url` として解析し、制御文字を含む文字列を拒否した上で、`https://<host>` または `http://127.0.0.1` / `http://localhost` / `http://[::1]` だけを許可する。`file:`・`javascript:`・`data:`・外部ホストへの平文 `http:` はすべて拒否する。Field 会場ページを開く `OpenFieldWeb` は、さらに `validate_canonical_field_address` で `@<handle>~<slug>` 形式（`/`・`?`・`#`・空白・制御文字禁止）を検証してから `public_web_url` に連結する。Windows の実ブラウザ起動は `cmd.exe` の `&` 解釈を避けるため `rundll32.exe url.dll,FileProtocolHandler` を使う。
 - **WebView 遷移ロックとデータ分離（`is_allowed_navigation_url` / `WebContext`）**: HTML バンドルは custom protocol `lobby`（macOS は `lobby://localhost/`、Windows は `http://lobby.localhost/`）で `/` および `/index.html` にのみ `Content-Security-Policy` 付きで配信し（他パスは `404`）、WebView2 の `NavigateToString` 2 MB 上限を回避する。`WebContext` のデータ保存先は `<data_dir>/webview` に固定する。`with_navigation_handler` は `Url::parse` で scheme・host・port を検査し、自アプリの custom protocol origin への遷移だけを許可する（`http://lobby.localhost.evil.example/` のような前方一致偽装も拒否する）。
 - **スクリプト注入境界（`encode_host_push_script`）**: `evaluate_script` に渡す JSON 文字列は `U+2028`・`U+2029`・`</` をエスケープしてから `window.__LOBBY_PUSH__(...)` に渡す。
 
@@ -43,7 +43,8 @@ flowchart LR
 
 - テーマは `@chronista-club/creo-ui` の CSS カスタムプロパティを使い、保存値は `{family}-{mode}`（6 スタイル × システム / ライト / ダークの 18 値、既定 `oldschool-dark`）。`data-theme` には解決済みの `{family}-{light|dark}` を置き、`システム` は `prefers-color-scheme` の変化に追従する。切替は下端 `downEdge` フッター右端の `ThemeMenu`（Web 面と共有）に一本化し、トップバーには置かない。
 - 気配インジケータ（`.presence-dot`）は `liveness === "connected"` を常時点灯、`liveness === "grace"` を緩やかな明滅で描き分ける。`@media (prefers-reduced-motion: reduce)` 環境ではアニメーションを止め、`grace` を中空リング（枠線のみ）にして動きなしで識別できるようにする。
-- `Audience.groups` には Hub サーバーの `ViewerContext.groups` と同じ識別子（Organization は `org.usrId`、Room は `room.roomId`）を入れる。
+- 左サイドバーは上から `ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` の順に並べる。ユーザー向けの UI 表記は `Channel` / `Channels` に統一する（IPC コマンド名やプロトコル上の `roomId` は互換維持）。`Fields` セクションは `+ Field` 作成（全角チルダ `〜` / `～` の正規化、個人 / 管理 `@org` 名義、公開範囲、関連 Channel 指定）・削除・会場リンクを備え、永続台帳 `snapshot.fieldRecords`（LIVE 状態オーバーレイ済み）を優先表示し、空のとき（旧 Hub 接続時など）は揮発 `snapshot.fields` にフォールバックする。
+- `Audience.groups` には Hub サーバーの `ViewerContext.groups` と同じ識別子（Organization は `org.usrId`、Channel は `room.roomId`）を入れる。
 - アクティブ Room の表示中は、受信済みメッセージの最大 `seq` が `readSeq` を上回った時点で自動的に `markRead` を送る。
 - チャット入力欄は全体宛て `→ Machine Agent`（`agent@machine`）に加え、`activeRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を導出する。チップ未選択でも本文先頭が在籍 Machine の `@<handle>`（または一意な short host `@<host>`）に一致すれば `resolveMessageTarget` で `target` を補完し、人間メンバーへの `@mention` には反応しない。Machine 発言者は `senderHandle` → `machineHandles` → `senderId` の順で表示する（人間メンバーとは混同しない）。
 

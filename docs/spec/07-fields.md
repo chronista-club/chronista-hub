@@ -1,7 +1,7 @@
 # 07. Field（`@handle~slug` 永続台帳・LIVE セッション・入場認可 `join_token`）
 
-> **Status**: Draft
-> **Related**: `mem_1CiPkjSqK3g1rKMcNpmMw1`（Conception）、`mem_1CiSTxS2qWVVG9tfz8VdWR`（2026-12-28 裁定：案 B）、`mem_1CiPkzLnMFjtEA9YExBquk`（Action F1）、`mem_1CiPkzY3WARbhovkJQ3bUe`（Action F2）、[spec 01](./01-presence-and-audience.md)、[spec 02](./02-rooms-and-mailbox.md)、[spec 06](./06-creo-persona.md)
+> **Status**: Active
+> **Related**: `mem_1CiTHRU7Krd5XcPKcF4Fhx`（Creo 正本 Spec `[[hub-addressing]]`）、`mem_1CiPkjSqK3g1rKMcNpmMw1`（Conception）、`mem_1CiSTxS2qWVVG9tfz8VdWR`（2026-12-28 裁定：案 B）、`mem_1CiPkzLnMFjtEA9YExBquk`（Action F1）、`mem_1CiPkzY3WARbhovkJQ3bUe`（Action F2）、`mem_1CiPkzbEzrsoKoV8eSGufr`（Action F3）、[spec 01](./01-presence-and-audience.md)、[spec 02](./02-rooms-and-mailbox.md)、[spec 06](./06-creo-persona.md)
 > **How**: [design 09](../design/09-fields.md)、使い方は [guide 07](../guide/07-fields-sdk.md)
 
 ## Abstract
@@ -21,14 +21,14 @@ EdDSA（Ed25519）署名の短命 `join_token`（`role: performer | audience`）
 
 ## Scope
 
-- **対象（Slice F1 + F2）**:
+- **対象（Slice F1 + F2 + F3）**:
   - `migrations/020_fields.surql`（`field` 永続台帳テーブル、`hub_signing_key` Ed25519 署名鍵テーブル）
   - Unison protocol `0.17.0` の `fields` チャネル（台帳 CRUD、LIVE `OpenSession` / `CloseSession`、`Join`、`GetJwks`）および REST `/v1/fields`・`GET /.well-known/hub-jwks.json`
   - `PresenceHub`（`kind: "club-field"`）との LIVE 可視連動（生 `endpoints` は Presence カードには出さず `Join` 通過者にのみ返す）
   - ヘッドレス `club-field` 用の Product Token スコープ（`host_field`）
-  - Rust SDK（`chronista-hub-sdk`）および Lean 4 / Quint 形式検証
-- **対象外（Slice F3 / 別 repo）**:
-  - Web `/@handle~slug` 会場案内ページ・Hub 3 面 GUI の `+ Field` 操作面（Slice F3: `mem_1CiPkzbEzrsoKoV8eSGufr`）
+  - Rust SDK（`chronista-hub-sdk`）・ロビー共通コア（`chronista-hub-lobby-core`）・Apple UniFFI（`chronista-hub-lobby-ffi`）および Lean 4 / Quint 形式検証
+  - Web `GET /@<handle>~<slug>` 会場案内シェル（OGP 非漏洩）および Hub 3 面 GUI（Web / Desktop / iOS・visionOS）の `+ Field` 台帳操作・サイドバー 5 セクション構成（`Channels` UI 表記統一）
+- **対象外（別 repo）**:
   - `club-field` バイナリ側の `--hub` 自動接続クライアント実装（`club-field` repo 側 CF3）
 
 ## Requirements
@@ -71,6 +71,16 @@ EdDSA（Ed25519）署名の短命 `join_token`（`role: performer | audience`）
     - Header: `{ "alg": "EdDSA", "typ": "JWT", "kid": "<kid>" }`
     - Claims: `iss`（Hub issuer）、`aud: "club-field"`、`sub`（認証済みは `usr_id`、未ログイン Guest は `guest:<hex>` — `.`・空白・制御文字を含まない）、`exp`（発行から 300 秒）、`nbf`（発行時刻）、`field`（正規 `@handle~slug`）、`field_id`、`role`（`"performer"` | `"audience"`）、`handle`（認証済みユーザーの handle または `null`）、`persona`（個人の `CreoPersona` があれば `{ "display_name": name, "color": accent }`）。
   - **JWKS 配布**: `GET /.well-known/hub-jwks.json`（および Unison `fields.GetJwks`）で RFC 8037 `OKP` `Ed25519`（`use: "sig"`, `alg: "EdDSA"`, `kid`）の JWK Set を返す。
+
+### 5. Web 会場案内（`/@handle~slug`）と 3 面 GUI
+
+- **会場案内 URL（`GET /@<handle>~<slug>`）**:
+  - 全角チルダ（`〜` / `～`）、大文字混じり、末尾 `/`、または取り置き期間中の旧 `@old_handle~slug` は正規 URL `/@<handle>~<slug>` へ `301`（`Cache-Control: no-store`）で案内する。名義自体が存在しない場合のみ `404` を返す。
+  - **OGP 非漏洩（zero-existence-oracle）**: 実在かつ `visibility == public` の Field だけ SSR HTML・`<title>`・`og:title` / `og:description` に会場の `title` と `description` を載せる。`private` / `shared` の Field と未登録の `slug` はどちらも同一の最小シェル（見出し `@<handle>~<slug>`・説明 `"Chronista Hub"`）を `200 OK` で返し、未認証 HTTP / OGP クローラに対して非公開会場の存在有無を一切漏らさない。クライアント起動後は Unison `fields.GetField` で閲覧権のある会場情報と LIVE 状態を描画し、LIVE 中は `fields.Join` で入場チケットを発行できる。
+- **3 面 GUI（Web / Desktop / iOS・visionOS）**:
+  - Web（`/@{handle}` 玄関管理・トップ・会場ページ）、Desktop（`apps/lobby-desktop`）、Apple（`apps/lobby-apple`）のすべてで `+ Field` 作成（個人名義または管理権限を持つ `@org` 名義、全角チルダ入力の正規化、公開範囲、関連 Channel 指定）・台帳削除・会場ページ起動を提供する。
+  - ロビーの `Fields` 一覧は永続台帳 `fieldRecords` に LIVE `PresenceKind::ClubField` の稼働状態（`connected` / `grace` / `offline`、`occupancy`、`performer`）を重ねた 2 層表示とし、`fields` チャネルを持たない旧 Hub 接続時は従来の `fields`（LIVE のみ）へ自動フォールバックする。
+  - ロビー左サイドバーのセクション順は上から `ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` に揃え、ユーザー向けの画面表記は `Room` / `Rooms` から `Channel` / `Channels` へ統一する（Unison チャネル名 `rooms` や既存 API フィールド名は互換維持）。
 
 ## 形式検証
 

@@ -37,7 +37,7 @@ flowchart LR
 
 ## セキュリティ境界
 
-- **外部 URL 検証（`validate_external_url` / `check_apple_external_url`）**: `ASWebAuthenticationSession` や外部ブラウザ（`/settings`）に渡す URL は必ず `reqwest::Url` で検証し、制御文字を拒否した上で `https://<host>` または loopback（`http://127.0.0.1` / `http://localhost` / `http://[::1]`）のみを許可する。
+- **外部 URL 検証（`validate_external_url` / `check_apple_external_url` / `field_venue_url`）**: `ASWebAuthenticationSession` や外部ブラウザ（`/settings`・`/@handle~slug` 会場案内）に渡す URL は必ず `reqwest::Url` で検証し、制御文字を拒否した上で `https://<host>` または loopback（`http://127.0.0.1` / `http://localhost` / `http://[::1]`）のみを許可する。`AppleHubController::field_venue_url` はさらに `@<handle>~<slug>` の構文（`/`・`?`・`#`・空白・制御文字禁止）を検証してから `public_web_url` に結合する。
 - **TLS 検証省略の loopback 限定（fail-closed）**: `insecure_local_tls` が `true` のとき、接続先 `unison_endpoint` が `127.0.0.1` / `localhost` / `[::1]` でなければ初期化自体を `InvalidConfig` エラーで拒否する。
 
 ## UI・テーマ・空間表示
@@ -53,7 +53,8 @@ Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge
 - 通信・認証・Room 選択の状態は引き続き `HubStore` / Rust コアが所有する。レイアウトのために第二の状態を作らない。
 
 - **`CreoUI` 6 スタイル × 外観モード 3 択**: ローカル Swift Package `CreoUI`（`apps/lobby-apple/scripts/prepare-apple-deps.sh` が `.deps/creo-ui-swift` へリンク）の `CreoThemeFamily` 6 種（Old School / Creo / Sora / Contrast / Tale / Ichimi）× `system` / `light` / `dark` を `HubThemeSelection` として扱い、保存値 `{family}-{mode}`（18 値、既定 `oldschool-dark`）を `ui-prefs.json` に永続化する。適用は `hubTheme(_:)`（App ルートと `.sheet`）に集約し、`system` は `preferredColorScheme(nil)` + `colorScheme` からの light / dark 解決で OS 外観に追従、`light` / `dark` は固定テーマ + 固定の color scheme。mode で View を分岐させず environment だけを差し替える（子の `@State` を保つため）。
-- **アダプティブレイアウト**: Apple Vision Pro および iPad（regular width）では左カラム（ステータス・People / Machines / Fields・Organizations & Rooms）と右カラム（Room チャット）の 2 カラム分割とし、iPhone（compact width）では一覧と Room チャットを単一カラムで切り替える。visionOS ではウインドウに `.glassBackgroundEffect()` を適用し、視線とピンチ操作に適したタップ領域を確保する。
+- **アダプティブレイアウト**: Apple Vision Pro および iPad（regular width）では左カラム（`ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` の 5 セクション）と右カラム（Channel チャット）の 2 カラム分割とし、iPhone（compact width）では一覧と Channel チャットを単一カラムで切り替える。ユーザー向け UI 表記は Desktop・Web と揃えて `Channel` / `Channels` に統一する。visionOS ではウインドウに `.glassBackgroundEffect()` を適用し、視線とピンチ操作に適したタップ領域を確保する。
+- **Fields 2 層表示と台帳操作**: `SidebarView` の `Fields` セクションは `+ Field` 作成（`HubStore.normalizeFieldSlug` による全角チルダ `〜` / `～` 正規化、名義・公開範囲・関連 Channel 選択）・会場 Safari 起動・管理者削除を備え、永続台帳 `snapshot.fieldRecords`（`.connected` / `.grace` / `.offline` を `PresenceDotView` で表示）を優先し、空のときは `snapshot.fields` にフォールバックする。
 - **在席ドットの2軸表示**: `PresenceDotView` の中心は接続状態、外周リングは `AppleVisibility` を表す。`nil` は在席オフ（消灯＋薄い輪）、private は細い輪、shared は破線、public は連続線。20pt の領域を保ち、状態遷移で一覧を揺らさない。選択肢のプレビュー・ヘッダー・People / Machines / Fields の一覧はこの部品を共有する。ヘッダーは公開先選択途中の `doorPickerMode` ではなく、確定済み `snapshot.myPresence` を参照する。
 - **Reduce Motion 対応**: `PresenceDotView` は `@Environment(\.accessibilityReduceMotion)` を参照し、`grace`（猶予中）を通常時は緩やかな明滅、視差効果を減らす設定時はアニメーションなしの中空リングで表現する。
 - **Machine Agent 宛先チップと名前解決**: `RoomChatView` と `HubDisplayNames` は `AppleRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を `→ Machine Agent`（`agent@machine`）と並べて表示し、チップ未選択時は本文先頭の `@<handle>` / 一意な `@<host>` から `target` を導出する。Machine の発言者名は `senderHandle` → `machineHandles` → `senderId` の順で解決し、人間の `me` / `members` とは分離する。

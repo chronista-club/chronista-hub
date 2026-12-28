@@ -157,7 +157,7 @@ struct RoomDetailSheet: View {
                 }
             }
         } label: {
-            Text("この Room から退出")
+            Text("この Channel から退出")
                 .font(.system(size: CreoUITokens.typographySizeM, weight: .semibold))
                 .foregroundStyle(theme.semanticErrorText)
                 .frame(maxWidth: .infinity, minHeight: 46)

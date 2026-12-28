@@ -18,6 +18,12 @@ import {
   tokenClaims,
 } from "../src/auth";
 import { formatWhen } from "../src/format";
+import {
+  floorBurstDiveUrl,
+  isValidFieldSlug,
+  normalizeFieldSlug,
+  venuePhase,
+} from "../src/field-venue";
 
 const b64url = (s: string) =>
   Buffer.from(s).toString("base64").replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
@@ -270,5 +276,61 @@ describe("format", () => {
   test("dates read in Japanese", () => {
     expect(formatWhen("2026-12-15T03:04:00Z", "Asia/Tokyo")).toBe("2026年12月15日 12:04");
     expect(formatWhen("not a date")).toBe("");
+  });
+});
+
+describe("field venue (@handle~slug)", () => {
+  test("normalizes fullwidth tildes and leading @handle~ prefixes into canonical slug", () => {
+    expect(normalizeFieldSlug("Party2027")).toBe("party2027");
+    expect(normalizeFieldSlug("~Party2027")).toBe("party2027");
+    expect(normalizeFieldSlug("〜Party-2027")).toBe("party-2027");
+    expect(normalizeFieldSlug("～studio")).toBe("studio");
+    expect(normalizeFieldSlug("@anycreative〜Live-Floor")).toBe("live-floor");
+    expect(isValidFieldSlug("party-2027")).toBe(true);
+    expect(isValidFieldSlug("-bad")).toBe(false);
+    expect(isValidFieldSlug("")).toBe(false);
+  });
+
+  test("builds floorburst://dive deep links with and without join ticket", () => {
+    const guestRecord: import("../src/types").FieldRecord = {
+      fieldId: "fld_party",
+      ownerUser: "usr_anycreative",
+      ownerHandle: "anycreative",
+      canonicalAddress: "@anycreative~party2027",
+      slug: "party2027",
+      title: "Midnight Burst",
+      description: null,
+      visibility: "public",
+      roomId: null,
+      createdBy: "usr_mito",
+      createdAt: "2026-12-28T00:00:00Z",
+      updatedAt: "2026-12-28T00:00:00Z",
+      liveness: "connected",
+      graceUntil: null,
+      occupancy: 12,
+      performer: "DJ Mako",
+    };
+    const ticket: import("../src/types").FieldJoinTicket = {
+      fieldId: guestRecord.fieldId,
+      field: guestRecord.canonicalAddress,
+      title: guestRecord.title,
+      role: "audience",
+      endpoints: [{ addr: "203.0.113.10:4433" }],
+      joinToken: "eyJhbGciOiJFZERTQSJ9.payload.sig",
+      expiresAt: 1798419900,
+    };
+    expect(floorBurstDiveUrl(guestRecord.canonicalAddress)).toBe(
+      "floorburst://dive?field=@anycreative~party2027",
+    );
+    expect(floorBurstDiveUrl(ticket.field, ticket)).toBe(
+      "floorburst://dive?field=@anycreative~party2027&host=203.0.113.10%3A4433&token=eyJhbGciOiJFZERTQSJ9.payload.sig",
+    );
+  });
+
+  test("derives venue phase across upcoming, live, grace, and ended", () => {
+    expect(venuePhase("offline", false)).toBe("upcoming");
+    expect(venuePhase("connected", false)).toBe("live");
+    expect(venuePhase("grace", true)).toBe("grace");
+    expect(venuePhase("offline", true)).toBe("ended");
   });
 });

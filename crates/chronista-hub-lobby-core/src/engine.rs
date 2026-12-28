@@ -10,10 +10,11 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use chronista_hub_sdk::{
-    Audience, HumanSummary, MeProfile, Organization, OrganizationDetail, PresenceDelta,
-    PresenceKind, PresenceUpsertRequest, Room, RoomDetail, RoomMessage, RoomStreamEvent, SdkError,
-    UnisonAccountSession, UnisonPresenceSession, UnisonPresenceSubscription,
-    UnisonRoomSubscription, UnisonRoomsSession, Visibility,
+    Audience, CreateFieldRequest, FieldRecord, HumanSummary, MeProfile, Organization,
+    OrganizationDetail, PresenceDelta, PresenceKind, PresenceUpsertRequest, Room, RoomDetail,
+    RoomMessage, RoomStreamEvent, SdkError, UnisonAccountSession, UnisonFieldsSession,
+    UnisonPresenceSession, UnisonPresenceSubscription, UnisonRoomSubscription, UnisonRoomsSession,
+    Visibility,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -168,6 +169,7 @@ struct Link {
     account: UnisonAccountSession,
     rooms: UnisonRoomsSession,
     presence: UnisonPresenceSession,
+    fields: Option<UnisonFieldsSession>,
 }
 
 type Reply<T> = oneshot::Sender<Result<T, LobbyError>>;
@@ -378,6 +380,26 @@ impl LobbyEngine {
         self.after_admin(()).await
     }
 
+    pub async fn create_field(&self, req: &CreateFieldRequest) -> Result<FieldRecord, LobbyError> {
+        let link = self.link()?;
+        let fields = link
+            .fields
+            .as_ref()
+            .ok_or_else(|| LobbyError::Hub("fields channel not supported by hub".into()))?;
+        let created = fields.create_field(req).await?;
+        self.after_admin(created).await
+    }
+
+    pub async fn delete_field(&self, field: &str) -> Result<bool, LobbyError> {
+        let link = self.link()?;
+        let fields = link
+            .fields
+            .as_ref()
+            .ok_or_else(|| LobbyError::Hub("fields channel not supported by hub".into()))?;
+        let deleted = fields.delete_field(field).await?;
+        self.after_admin(deleted).await
+    }
+
     /// 自分の扉を開ける。接続中なら即 Upsert し、以後は再接続のたびに自動で再送する。
     pub async fn set_my_presence(
         &self,
@@ -480,6 +502,7 @@ struct State {
     org_invites: Vec<chronista_hub_sdk::Invite>,
     rooms: Vec<Room>,
     room_invites: Vec<chronista_hub_sdk::Invite>,
+    field_records: Vec<FieldRecord>,
     roster: Roster,
     desired: Option<DesiredPresence>,
     /// 未接続中に扉を閉じた。再接続時に Leave を送って猶予中のカードも消す。
@@ -621,6 +644,10 @@ impl Actor {
             humans: s.roster.humans(),
             machines: s.roster.machines(),
             fields: s.roster.fields(),
+            field_records: crate::snapshot::merge_field_liveness(
+                &s.field_records,
+                &s.roster.fields(),
+            ),
             my_presence: s.desired.clone(),
             active_room: s.buffer.as_ref().map(RoomBuffer::view),
         });
@@ -745,11 +772,13 @@ impl Actor {
                 return Err(e.into());
             }
         };
+        let fields = UnisonFieldsSession::open(&client).await.ok();
         let link = Arc::new(Link {
             client,
             account,
             rooms,
             presence,
+            fields,
         });
         self.link = Some(Arc::clone(&link));
         self.conn_events = Some(conn_events);
@@ -796,6 +825,10 @@ impl Actor {
         self.state.org_invites = orgs.invites;
         self.state.rooms = rooms.rooms;
         self.state.room_invites = rooms.invites;
+        self.state.field_records = match &link.fields {
+            Some(fields) => fields.list_fields(None).await.unwrap_or_default(),
+            None => Vec::new(),
+        };
         Ok(())
     }
 
@@ -899,7 +932,20 @@ impl Actor {
     async fn on_presence(&mut self, event: Result<Option<PresenceDelta>, SdkError>) {
         match event {
             Ok(Some(PresenceDelta::Upserted(card))) => {
+                let unknown_club_field = card.kind == PresenceKind::ClubField
+                    && !self
+                        .state
+                        .field_records
+                        .iter()
+                        .any(|r| r.canonical_address == card.id);
                 self.state.roster.upsert(*card);
+                if unknown_club_field
+                    && let Some(link) = self.online_link()
+                    && let Some(fields_ch) = &link.fields
+                    && let Ok(list) = fields_ch.list_fields(None).await
+                {
+                    self.state.field_records = list;
+                }
                 self.publish();
             }
             Ok(Some(PresenceDelta::Removed { kind, id })) => {

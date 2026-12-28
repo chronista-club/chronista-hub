@@ -16,8 +16,8 @@ use chronista_hub_lobby_core::auth::{
 };
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::{
-    Audience, HumanSummary, LobbyConfig, LobbyEngine, LobbyEvent, LobbySnapshot,
-    OrganizationDetail, RoomDetail, StoreError, Visibility,
+    Audience, CreateFieldRequest, HumanSummary, LobbyConfig, LobbyEngine, LobbyEvent,
+    LobbySnapshot, OrganizationDetail, RoomDetail, StoreError, Visibility,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -66,6 +66,42 @@ pub fn open_external_url(opener: &dyn BrowserOpener, raw: &str) -> Result<Url, S
     let url = validate_browser_url(raw)?;
     opener.open_validated(&url)?;
     Ok(url)
+}
+
+pub fn validate_canonical_field_address(raw: &str) -> Result<&str, String> {
+    if raw.is_empty()
+        || raw
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\\'))
+    {
+        return Err("invalid field canonical address".into());
+    }
+    let Some(rest) = raw.strip_prefix('@') else {
+        return Err("field canonical address must start with '@'".into());
+    };
+    let Some((handle, slug)) = rest.split_once('~') else {
+        return Err("field canonical address must contain '~'".into());
+    };
+    let valid_seg = |s: &str| {
+        (1..=63).contains(&s.len())
+            && !s.starts_with('-')
+            && s.bytes()
+                .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    };
+    if !valid_seg(handle) || !valid_seg(slug) {
+        return Err("invalid handle or slug in field canonical address".into());
+    }
+    Ok(raw)
+}
+
+pub fn open_field_venue_url(
+    opener: &dyn BrowserOpener,
+    public_web_url: &str,
+    canonical_address: &str,
+) -> Result<Url, String> {
+    let addr = validate_canonical_field_address(canonical_address)?;
+    let url = format!("{}/{}", public_web_url.trim_end_matches('/'), addr);
+    open_external_url(opener, &url)
 }
 
 #[derive(Debug, Default)]
@@ -283,6 +319,22 @@ pub enum UiCommand {
     DeleteMessage {
         room_id: String,
         msg_id: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    CreateField {
+        handle: Option<String>,
+        slug: String,
+        title: String,
+        description: Option<String>,
+        visibility: Visibility,
+        room_id: Option<String>,
+    },
+    DeleteField {
+        field: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    OpenFieldWeb {
+        canonical_address: String,
     },
     Console {
         level: String,
@@ -995,6 +1047,15 @@ impl LobbyBridgeHost {
                 let res = open_external_url(&*self.browser, &url).map(|_| ());
                 self.reply(req_id, res);
             }
+            UiCommand::OpenFieldWeb { canonical_address } => {
+                let res = open_field_venue_url(
+                    &*self.browser,
+                    &self.config.public_web_url,
+                    &canonical_address,
+                )
+                .map(|_| ());
+                self.reply(req_id, res);
+            }
             UiCommand::StartLogin => {
                 let res = self.begin_pkce_login().await;
                 self.reply(req_id, res);
@@ -1351,12 +1412,46 @@ async fn execute_engine_command(
             .await
             .map(|_| ())
             .map_err(map_err),
+        UiCommand::CreateField {
+            handle,
+            slug,
+            title,
+            description,
+            visibility,
+            room_id,
+        } => {
+            let clean_handle = handle
+                .map(|h| h.trim().trim_start_matches('@').to_string())
+                .filter(|h| !h.is_empty());
+            let clean_room = room_id
+                .map(|r| r.trim().to_string())
+                .filter(|r| !r.is_empty());
+            engine
+                .create_field(&CreateFieldRequest {
+                    handle: clean_handle,
+                    slug,
+                    title,
+                    description,
+                    visibility: Some(visibility),
+                    room_id: clean_room,
+                    ..Default::default()
+                })
+                .await
+                .map(|_| ())
+                .map_err(map_err)
+        }
+        UiCommand::DeleteField { field } => engine
+            .delete_field(&field)
+            .await
+            .map(|_| ())
+            .map_err(map_err),
         UiCommand::Ready
         | UiCommand::SetTheme { .. }
         | UiCommand::StartLogin
         | UiCommand::CancelLogin
         | UiCommand::Logout
         | UiCommand::OpenSettings
+        | UiCommand::OpenFieldWeb { .. }
         | UiCommand::Console { .. } => Ok(()),
     }
 }
@@ -1419,6 +1514,43 @@ mod tests {
         assert!(!js.contains('\u{2029}'));
         assert!(!js.contains("</script>"));
         assert!(js.starts_with("window.__LOBBY_PUSH__&&window.__LOBBY_PUSH__("));
+    }
+
+    #[test]
+    fn open_field_web_url_validator_accepts_canonical_address_and_rejects_traversal_or_injection() {
+        let opener = RecordingOpener::default();
+        let url = open_field_venue_url(
+            &opener,
+            "https://hub.chronista.club/",
+            "@anycreative~party2027",
+        )
+        .expect("valid @handle~slug must open");
+        assert_eq!(
+            url.as_str(),
+            "https://hub.chronista.club/@anycreative~party2027"
+        );
+
+        for bad in [
+            "",
+            "anycreative~party2027",
+            "@anycreative",
+            "@anycreative~",
+            "@~party2027",
+            "@anycreative~party2027/../../settings",
+            "@anycreative~party2027?redirect=evil",
+            "@anycreative~party2027#frag",
+            "@anycreative~party 2027",
+            "@anycreative~party2027\n--evil",
+        ] {
+            assert!(
+                open_field_venue_url(&opener, "https://hub.chronista.club", bad).is_err(),
+                "must reject invalid canonicalAddress: {bad}"
+            );
+        }
+        assert_eq!(
+            *opener.opened.lock().unwrap(),
+            vec!["https://hub.chronista.club/@anycreative~party2027".to_string()]
+        );
     }
 
     #[tokio::test]

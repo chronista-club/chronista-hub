@@ -5,6 +5,7 @@ import { ThemeMenu } from "../../../lobby-desktop/ui/src/components/ThemeMenu";
 import { appRemoteUrl } from "../config";
 import type { Session } from "../session";
 import { applyDocumentTheme, loadTheme, observeSystemLightMode, saveTheme, systemPrefersLight } from "../theme";
+import { FieldVenuePage } from "./FieldVenuePage";
 import { FrontDoorPage } from "./FrontDoorPage";
 import { PersonaPage } from "./PersonaPage";
 import { SettingsPage } from "./SettingsPage";
@@ -180,6 +181,13 @@ export function App(props: { session: Session }) {
 				>
 					<Match when={route.page === "frontdoor" && route.handle}>
 						<FrontDoorPage session={s} handle={route.handle!} />
+					</Match>
+					<Match when={route.page === "field" && route.handle && route.slug}>
+						<FieldVenuePage
+							session={s}
+							handle={route.handle!}
+							slug={route.slug!}
+						/>
 					</Match>
 					<Match when={route.page === "top"}>
 						<TopPage session={s} />

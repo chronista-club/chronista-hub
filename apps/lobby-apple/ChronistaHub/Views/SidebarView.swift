@@ -12,7 +12,8 @@ struct SidebarView: View {
                 peopleSection
                 machinesSection
                 fieldsSection
-                organizationsAndRoomsSection
+                channelsSection
+                organizationsSection
             }
             .padding(CreoUITokens.spacingM)
         }
@@ -254,46 +255,225 @@ struct SidebarView: View {
     }
 
     private var fieldsSection: some View {
-        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-            Text("Fields (\(store.snapshot.fields.count))")
-                .creoText(.bodyEmphasis)
-                .foregroundStyle(theme.textSecondary)
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+            HStack {
+                Text("Fields (\(store.totalFieldsCount))")
+                    .creoText(.bodyEmphasis)
+                    .foregroundStyle(theme.textSecondary)
+                Spacer()
+                if store.me?.handle != nil {
+                    CreoButton("+ Field", variant: .ghost, size: .s) {
+                        store.showNewField.toggle()
+                    }
+                }
+            }
 
-            if store.snapshot.fields.isEmpty {
-                Text("開いている Field はありません")
+            if store.showNewField {
+                CreoCard(variant: .default, padding: .s) {
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                        CreoTextField("Field 名 (例: Midnight Burst)", text: $store.fieldTitleDraft, size: .s)
+                        CreoTextField("~slug (例: party2027)", text: $store.fieldSlugDraft, size: .s)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        if !store.manageableOrgs.isEmpty, let myHandle = store.me?.handle {
+                            Picker("Field 名義", selection: $store.fieldOwnerDraft) {
+                                Text("@\(myHandle)").tag("")
+                                ForEach(store.manageableOrgs, id: \.handle) { org in
+                                    Text("@\(org.handle)").tag(org.handle)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                        }
+                        Picker("公開範囲", selection: $store.fieldVisibilityDraft) {
+                            Text("非公開").tag(AppleVisibility.private)
+                            Text("限定公開").tag(AppleVisibility.shared)
+                            Text("公開").tag(AppleVisibility.public)
+                        }
+                        .pickerStyle(.menu)
+                        if !store.eligibleFieldRooms.isEmpty {
+                            Picker("関連 Channel", selection: $store.fieldRoomDraft) {
+                                Text("関連 Channel なし").tag("")
+                                ForEach(store.eligibleFieldRooms, id: \.roomId) { room in
+                                    Text("# \(room.name)").tag(room.roomId)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                        }
+                        CreoButton("Field を作成", variant: .primary, size: .s) {
+                            store.submitCreateField()
+                        }
+                    }
+                }
+            }
+
+            if store.totalFieldsCount == 0 {
+                Text("Field はまだありません")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
             } else {
-                ForEach(store.snapshot.fields, id: \.id) { field in
-                    HStack(spacing: CreoUITokens.spacingS) {
-                        PresenceDotView(liveness: field.liveness, visibility: field.visibility)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(field.title ?? field.id)
-                                .creoText(.bodyHelper)
-                                .foregroundStyle(theme.textPrimary)
-                            if let performer = field.performer, !performer.isEmpty {
-                                Text(performer)
-                                    .creoText(.bodyCaption)
-                                    .foregroundStyle(theme.textSecondary)
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                    ForEach(store.snapshot.fieldRecords, id: \.fieldId) { rec in
+                        fieldRecordRow(rec)
+                    }
+                    ForEach(store.unmatchedLiveFields, id: \.id) { field in
+                        HStack(spacing: CreoUITokens.spacingS) {
+                            PresenceDotView(liveness: field.liveness, visibility: field.visibility)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(field.title ?? field.id)
+                                    .creoText(.bodyHelper)
+                                    .foregroundStyle(theme.textPrimary)
+                                if let performer = field.performer, !performer.isEmpty {
+                                    Text(performer)
+                                        .creoText(.bodyCaption)
+                                        .foregroundStyle(theme.textSecondary)
+                                }
+                            }
+                            Spacer()
+                            if let occ = field.occupancy {
+                                CreoBadge("\(occ) 人", variant: .info, size: .s)
                             }
                         }
-                        Spacer()
-                        if let occ = field.occupancy {
-                            CreoBadge("\(occ) 人", variant: .info, size: .s)
-                        }
+                        .padding(.vertical, 4)
                     }
-                    .padding(.vertical, 4)
                 }
             }
         }
     }
 
-    // MARK: - 3. Organizations & Rooms
+    private func fieldRecordRow(_ rec: AppleFieldRecord) -> some View {
+        let dotState: PresenceDotState = switch rec.liveness {
+        case .connected: .connected
+        case .grace: .grace
+        case .offline: .offline
+        }
+        let subtitle: String = if let performer = rec.performer, !performer.isEmpty {
+            "\(rec.canonicalAddress) · \(performer)"
+        } else {
+            rec.canonicalAddress
+        }
+        let statusLabel: String = switch rec.liveness {
+        case .connected: "LIVE"
+        case .grace: "猶予中"
+        case .offline: "待機中"
+        }
 
-    private var organizationsAndRoomsSection: some View {
+        return HStack(spacing: CreoUITokens.spacingS) {
+            PresenceDotView(state: dotState, visibility: rec.visibility)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(rec.title)
+                    .creoText(.bodyHelper)
+                    .foregroundStyle(theme.textPrimary)
+                Text(subtitle)
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+            }
+            Spacer()
+            HStack(spacing: 4) {
+                if let occ = rec.occupancy {
+                    CreoBadge("\(occ) 人", variant: .info, size: .s)
+                } else {
+                    CreoBadge(
+                        statusLabel,
+                        variant: rec.liveness == .connected ? .info : .neutral,
+                        size: .s
+                    )
+                }
+                CreoButton("会場", variant: .ghost, size: .s) {
+                    store.openFieldInBrowser(rec.canonicalAddress)
+                }
+                if store.canManageField(rec) {
+                    CreoButton("削除", variant: .ghost, size: .s) {
+                        store.deleteField(rec.fieldId)
+                    }
+                }
+            }
+        }
+        .padding(.vertical, 4)
+    }
+
+    // MARK: - 4. Channels & 5. Organizations
+
+    private var channelsSection: some View {
         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
             HStack {
-                Text("Organizations & Rooms")
+                Text("Channels (\(store.snapshot.rooms.count))")
+                    .creoText(.bodyEmphasis)
+                    .foregroundStyle(theme.textSecondary)
+                Spacer()
+                CreoButton("+ Channel", variant: .ghost, size: .s) {
+                    store.showNewRoom.toggle()
+                }
+            }
+
+            if !store.snapshot.roomInvites.isEmpty {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                    ForEach(Array(store.snapshot.roomInvites.enumerated()), id: \.offset) { _, inv in
+                        // コマンドの引数は従来どおり roomId。表示だけ Channel 名を優先する。
+                        let roomId = inv.roomId ?? ""
+                        HStack {
+                            VStack(alignment: .leading, spacing: 0) {
+                                Text("Channel 招待: \(HubDisplayNames.roomInvite(inv))")
+                                    .creoText(.bodyHelper)
+                                    .foregroundStyle(theme.textPrimary)
+                                if let inviter = HubDisplayNames.inviter(inv) {
+                                    Text("from \(inviter)")
+                                        .creoText(.bodyCaption)
+                                        .foregroundStyle(theme.textSecondary)
+                                }
+                            }
+                            Spacer()
+                            CreoButton("参加", variant: .primary, size: .s) {
+                                store.acceptRoomInvite(roomId)
+                            }
+                            CreoButton("辞退", variant: .secondary, size: .s) {
+                                store.declineRoomInvite(inv)
+                            }
+                        }
+                        .padding(CreoUITokens.spacingXs)
+                        .background(theme.surfaceSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+                    }
+                }
+            }
+
+            if store.showNewRoom {
+                CreoCard(variant: .default, padding: .s) {
+                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                        CreoTextField("Channel 名", text: $store.roomNameDraft, size: .s)
+                        if !store.snapshot.orgs.isEmpty {
+                            Picker("所属 Organization", selection: $store.roomOrgDraft) {
+                                Text("独立 Channel").tag("")
+                                ForEach(store.snapshot.orgs, id: \.handle) { org in
+                                    Text("@\(org.handle)").tag(org.handle)
+                                }
+                            }
+                            .pickerStyle(.menu)
+                        }
+                        CreoButton("Channel を作成", variant: .primary, size: .s) {
+                            store.submitCreateRoom()
+                        }
+                    }
+                }
+            }
+
+            if store.snapshot.rooms.isEmpty {
+                Text("参加中の Channel はありません")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
+            } else {
+                VStack(spacing: 6) {
+                    ForEach(store.snapshot.rooms, id: \.roomId) { room in
+                        roomRow(room)
+                    }
+                }
+            }
+        }
+    }
+
+    private var organizationsSection: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
+            HStack {
+                Text("Organizations (\(store.snapshot.orgs.count))")
                     .creoText(.bodyEmphasis)
                     .foregroundStyle(theme.textSecondary)
                 Spacer()
@@ -302,13 +482,9 @@ struct SidebarView: View {
                         store.showNewOrg.toggle()
                     }
                 }
-                CreoButton("+ Room", variant: .ghost, size: .s) {
-                    store.showNewRoom.toggle()
-                }
             }
 
-            // Pending Org & Room Invites
-            if !store.snapshot.orgInvites.isEmpty || !store.snapshot.roomInvites.isEmpty {
+            if !store.snapshot.orgInvites.isEmpty {
                 VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
                     ForEach(Array(store.snapshot.orgInvites.enumerated()), id: \.offset) { _, inv in
                         // コマンドの引数は従来どおり ID（orgUser）。表示だけ @orgHandle を優先する。
@@ -336,33 +512,6 @@ struct SidebarView: View {
                         .background(theme.surfaceSurface)
                         .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
                     }
-
-                    ForEach(Array(store.snapshot.roomInvites.enumerated()), id: \.offset) { _, inv in
-                        // コマンドの引数は従来どおり roomId。表示だけ Room 名を優先する。
-                        let roomId = inv.roomId ?? ""
-                        HStack {
-                            VStack(alignment: .leading, spacing: 0) {
-                                Text("Room 招待: \(HubDisplayNames.roomInvite(inv))")
-                                    .creoText(.bodyHelper)
-                                    .foregroundStyle(theme.textPrimary)
-                                if let inviter = HubDisplayNames.inviter(inv) {
-                                    Text("from \(inviter)")
-                                        .creoText(.bodyCaption)
-                                        .foregroundStyle(theme.textSecondary)
-                                }
-                            }
-                            Spacer()
-                            CreoButton("参加", variant: .primary, size: .s) {
-                                store.acceptRoomInvite(roomId)
-                            }
-                            CreoButton("辞退", variant: .secondary, size: .s) {
-                                store.declineRoomInvite(inv)
-                            }
-                        }
-                        .padding(CreoUITokens.spacingXs)
-                        .background(theme.surfaceSurface)
-                        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
-                    }
                 }
             }
 
@@ -380,26 +529,6 @@ struct SidebarView: View {
                 }
             }
 
-            if store.showNewRoom {
-                CreoCard(variant: .default, padding: .s) {
-                    VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                        CreoTextField("Room 名", text: $store.roomNameDraft, size: .s)
-                        if !store.snapshot.orgs.isEmpty {
-                            Picker("所属 Organization", selection: $store.roomOrgDraft) {
-                                Text("独立 Room").tag("")
-                                ForEach(store.snapshot.orgs, id: \.handle) { org in
-                                    Text("@\(org.handle)").tag(org.handle)
-                                }
-                            }
-                            .pickerStyle(.menu)
-                        }
-                        CreoButton("Room を作成", variant: .primary, size: .s) {
-                            store.submitCreateRoom()
-                        }
-                    }
-                }
-            }
-
             if !store.snapshot.orgs.isEmpty {
                 FlowChipsView {
                     ForEach(store.snapshot.orgs, id: \.handle) { org in
@@ -411,22 +540,14 @@ struct SidebarView: View {
                         }
                     }
                 }
+            } else if store.snapshot.orgInvites.isEmpty {
+                Text("所属している Organization はありません")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
             }
 
             if let orgHandle = store.activeOrgManage {
                 orgManageCard(orgHandle)
-            }
-
-            if store.snapshot.rooms.isEmpty {
-                Text("参加中の Room はありません")
-                    .creoText(.bodyCaption)
-                    .foregroundStyle(theme.textTertiary)
-            } else {
-                VStack(spacing: 6) {
-                    ForEach(store.snapshot.rooms, id: \.roomId) { room in
-                        roomRow(room)
-                    }
-                }
             }
         }
     }
