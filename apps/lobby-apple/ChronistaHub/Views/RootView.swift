@@ -10,6 +10,8 @@ struct RootView: View {
         CUEdgeShell(upEdgeSpan: .full, downEdgeSpan: .full) {
             if store.hostState.auth.status != .loggedIn {
                 LoginView(store: store)
+            } else if store.activeMachineView != nil {
+                MachineDetailView(store: store)
             } else if usesWideLayout || store.activeRoom != nil {
                 RoomChatView(store: store)
             } else {
@@ -34,7 +36,7 @@ struct RootView: View {
             if Self.showsDownEdge(
                 isLoggedIn: store.hostState.auth.status == .loggedIn,
                 usesWideLayout: usesWideLayout,
-                hasActiveRoom: store.activeRoom != nil
+                hasActiveRoom: store.activeRoom != nil && store.activeMachineView == nil
             ) {
                 downEdgeBar
             }

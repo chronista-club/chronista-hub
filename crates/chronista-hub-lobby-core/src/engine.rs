@@ -6,14 +6,15 @@
 //! Quint `formal/quint/lobby.qnt` の `run_connection`（再接続ごとの自己気配再送と after_seq 再購読）と
 //! `RoomRevoked` の即時パージに対応する。Related: `mem_1ChrGL9eBVKgCicPsq64Lx`。
 
+use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use chronista_hub_sdk::{
-    Audience, CreateFieldRequest, FieldRecord, HumanSummary, MeProfile, Organization,
-    OrganizationDetail, PresenceDelta, PresenceKind, PresenceUpsertRequest, Room, RoomDetail,
-    RoomMessage, RoomStreamEvent, SdkError, UnisonAccountSession, UnisonFieldsSession,
-    UnisonFrontDoorSession, UnisonPresenceSession, UnisonPresenceSubscription,
+    Audience, CreateFieldRequest, DiscoveredNode, FieldRecord, HumanSummary, MeProfile,
+    Organization, OrganizationDetail, PresenceDelta, PresenceKind, PresenceUpsertRequest, Room,
+    RoomDetail, RoomMessage, RoomStreamEvent, SdkError, UnisonAccountSession, UnisonFieldsSession,
+    UnisonFrontDoorSession, UnisonNodesSession, UnisonPresenceSession, UnisonPresenceSubscription,
     UnisonRoomSubscription, UnisonRoomsSession, Visibility,
 };
 use tokio::sync::{broadcast, mpsc, oneshot, watch};
@@ -189,6 +190,7 @@ struct Link {
     account: UnisonAccountSession,
     rooms: UnisonRoomsSession,
     presence: UnisonPresenceSession,
+    nodes: Option<UnisonNodesSession>,
     fields: Option<UnisonFieldsSession>,
     front_door: Option<UnisonFrontDoorSession>,
 }
@@ -528,6 +530,8 @@ struct State {
     org_invites: Vec<chronista_hub_sdk::Invite>,
     rooms: Vec<Room>,
     room_invites: Vec<chronista_hub_sdk::Invite>,
+    discovered_nodes: Vec<DiscoveredNode>,
+    room_machines: BTreeMap<String, Vec<String>>,
     field_records: Vec<FieldRecord>,
     front_door_show_presence: Option<bool>,
     roster: Roster,
@@ -675,6 +679,8 @@ impl Actor {
             room_invites: s.room_invites.clone(),
             humans: s.roster.humans(),
             machines: s.roster.machines(),
+            discovered_nodes: s.discovered_nodes.clone(),
+            room_machines: s.room_machines.clone(),
             fields: s.roster.fields(),
             field_records: crate::snapshot::merge_field_liveness(
                 &s.field_records,
@@ -805,6 +811,7 @@ impl Actor {
                 return Err(e.into());
             }
         };
+        let nodes = UnisonNodesSession::open(&client).await.ok();
         let fields = UnisonFieldsSession::open(&client).await.ok();
         let front_door = UnisonFrontDoorSession::open(&client).await.ok();
         let link = Arc::new(Link {
@@ -812,6 +819,7 @@ impl Actor {
             account,
             rooms,
             presence,
+            nodes,
             fields,
             front_door,
         });
@@ -841,7 +849,7 @@ impl Actor {
         Ok(())
     }
 
-    async fn sync_lists(&mut self, link: &Link) -> Result<(), LobbyError> {
+    async fn sync_lists(&mut self, link: &Arc<Link>) -> Result<(), LobbyError> {
         let orgs = link.rooms.list_organizations().await?;
         let rooms = link.rooms.list_rooms().await?;
         let next_ids: std::collections::BTreeSet<&str> =
@@ -861,6 +869,36 @@ impl Actor {
         self.state.org_invites = orgs.invites;
         self.state.rooms = rooms.rooms;
         self.state.room_invites = rooms.invites;
+        self.state.discovered_nodes = match &link.nodes {
+            Some(nodes) => nodes.discover().await.unwrap_or_default(),
+            None => Vec::new(),
+        };
+        let mut room_machines = BTreeMap::new();
+        let mut join_set = tokio::task::JoinSet::new();
+        for room in self
+            .state
+            .rooms
+            .iter()
+            .filter(|r| r.kind != "direct")
+            .take(32)
+        {
+            let room_id = room.room_id.clone();
+            let link_clone = Arc::clone(link);
+            join_set.spawn(async move {
+                link_clone
+                    .rooms
+                    .room(&room_id)
+                    .await
+                    .ok()
+                    .map(|d| (room_id, d.machines))
+            });
+        }
+        while let Some(res) = join_set.join_next().await {
+            if let Ok(Some((room_id, machines))) = res {
+                room_machines.insert(room_id, machines);
+            }
+        }
+        self.state.room_machines = room_machines;
         self.state.field_records = match &link.fields {
             Some(fields) => fields.list_fields(None).await.unwrap_or_default(),
             None => Vec::new(),
@@ -1036,6 +1074,7 @@ impl Actor {
     async fn on_presence(&mut self, event: Result<Option<PresenceDelta>, SdkError>) {
         match event {
             Ok(Some(PresenceDelta::Upserted(card))) => {
+                let is_machine = card.kind == PresenceKind::Machine;
                 let unknown_club_field = card.kind == PresenceKind::ClubField
                     && !self
                         .state
@@ -1043,6 +1082,13 @@ impl Actor {
                         .iter()
                         .any(|r| r.canonical_address == card.id);
                 self.state.roster.upsert(*card);
+                if is_machine
+                    && let Some(link) = self.online_link()
+                    && let Some(nodes_ch) = &link.nodes
+                    && let Ok(list) = nodes_ch.discover().await
+                {
+                    self.state.discovered_nodes = list;
+                }
                 if unknown_club_field
                     && let Some(link) = self.online_link()
                     && let Some(fields_ch) = &link.fields
@@ -1054,6 +1100,13 @@ impl Actor {
             }
             Ok(Some(PresenceDelta::Removed { kind, id })) => {
                 self.state.roster.remove(kind, &id);
+                if kind == PresenceKind::Machine
+                    && let Some(link) = self.online_link()
+                    && let Some(nodes_ch) = &link.nodes
+                    && let Ok(list) = nodes_ch.discover().await
+                {
+                    self.state.discovered_nodes = list;
+                }
                 self.publish();
             }
             Ok(None) => self.link_lost("presence stream closed".into()).await,
@@ -1182,7 +1235,7 @@ impl Actor {
         Flow::Continue
     }
 
-    async fn refresh(&mut self, link: &Link) -> Result<(), LobbyError> {
+    async fn refresh(&mut self, link: &Arc<Link>) -> Result<(), LobbyError> {
         let prev_desired = self.state.desired.clone();
         let result = async {
             self.state.me = Some(link.account.get_me().await?);

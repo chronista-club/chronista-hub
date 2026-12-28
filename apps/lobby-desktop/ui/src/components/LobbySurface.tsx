@@ -37,6 +37,7 @@ import {
   inviteLabel,
   memberLabel,
   normalizeFieldSlug,
+  resolveMachineInspector,
   resolveMessageTarget,
   senderLabel,
 } from "../bridge";
@@ -126,6 +127,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const [showRoomDrawer, setShowRoomDrawer] = createSignal(false);
   const [roomInviteDraft, setRoomInviteDraft] = createSignal("");
   const [machineNodeDraft, setMachineNodeDraft] = createSignal("");
+  const [activeMachineId, setActiveMachineId] = createSignal<string | null>(
+    null,
+  );
+  const [machineEnrollRoomDraft, setMachineEnrollRoomDraft] = createSignal("");
+  const [copiedToken, setCopiedToken] = createSignal<string | null>(null);
 
   // Subscribe to bridge pushes
   const unsub = props.bridge.subscribe((push) => {
@@ -233,6 +239,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setShowRoomDrawer(false);
         setRoomInviteDraft("");
         setMachineNodeDraft("");
+        setActiveMachineId(null);
+        setMachineEnrollRoomDraft("");
+        setCopiedToken(null);
         lastMarkedRoom = "";
         lastMarkedSeq = 0;
       }
@@ -700,6 +709,58 @@ export function LobbySurface(props: LobbySurfaceProps) {
     return showCustomTarget() && custom.length > 0 ? custom : null;
   });
 
+  const nodeHandleByNodeId = createMemo(() => {
+    const map = new Map<string, string>();
+    for (const n of snapshot().discoveredNodes ?? []) {
+      if (n.nodeId && n.handle) map.set(n.nodeId, n.handle);
+    }
+    const detail = hostState().activeRoomDetail;
+    if (detail?.machineHandles) {
+      for (const [nid, h] of Object.entries(detail.machineHandles)) {
+        if (nid && h && !map.has(nid)) map.set(nid, h);
+      }
+    }
+    return map;
+  });
+
+  const activeMachineView = createMemo(() =>
+    resolveMachineInspector({
+      machineId: activeMachineId(),
+      machines: snapshot().machines,
+      discoveredNodes: snapshot().discoveredNodes,
+      rooms: snapshot().rooms,
+      roomMachines: snapshot().roomMachines,
+      orgs: snapshot().orgs,
+      me: me(),
+      activeRoomDetail: hostState().activeRoomDetail,
+    }),
+  );
+
+  const copyToClipboard = async (value: string, key: string) => {
+    try {
+      await navigator.clipboard?.writeText(value);
+    } catch {
+      // Ignore permission error in headless / embedded environments
+    }
+    setCopiedToken(key);
+    setTimeout(() => {
+      if (copiedToken() === key) setCopiedToken(null);
+    }, 1500);
+  };
+
+  const openChannelForMachine = (roomId: string, handle: string | null) => {
+    setActiveMachineId(null);
+    setShowCustomTarget(false);
+    if (handle) {
+      setTargetAgentMachine(false);
+      setSelectedMachineHandle(handle);
+    } else {
+      setSelectedMachineHandle(null);
+      setTargetAgentMachine(true);
+    }
+    void props.bridge.send({ cmd: "selectRoom", roomId });
+  };
+
   const sendCurrentMessage = async () => {
     const active = snapshot().activeRoom;
     const body = messageDraft().trim();
@@ -851,7 +912,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
       >
         <div
           class="lobby-workspace"
-          data-room-open={snapshot().activeRoom ? "true" : "false"}
+          data-room-open={
+            activeMachineView() || snapshot().activeRoom ? "true" : "false"
+          }
         >
           {/* Left / Ambient Column: My Door, Presence Roster, Places */}
           <aside class="lobby-ambient-column" aria-label="ステータスとオンライン一覧">
@@ -1186,10 +1249,18 @@ export function LobbySurface(props: LobbySurfaceProps) {
                   {(machine: MachineEntry) => {
                     const laneCount = () =>
                       machine.summary.activeLanes ?? machine.summary.lanes.length;
+                    const handle = () => nodeHandleByNodeId().get(machine.id);
+                    const selected = () => activeMachineId() === machine.id;
                     return (
-                      <div
-                        class="lobby-roster-row"
+                      <button
+                        type="button"
+                        class="lobby-roster-row lobby-roster-row-clickable"
+                        data-selected={selected() ? "true" : "false"}
                         data-testid={`machine-${machine.id}`}
+                        onClick={() => {
+                          setMachineEnrollRoomDraft("");
+                          setActiveMachineId(selected() ? null : machine.id);
+                        }}
                       >
                         <div class="lobby-roster-main">
                           <span
@@ -1205,7 +1276,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             <span class="lobby-roster-primary">
                               {machine.summary.name ?? machine.id}
                             </span>
-                            <span class="lobby-roster-sub">{machine.id}</span>
+                            <span class="lobby-roster-sub">
+                              {handle() ? `@${handle()}` : machine.id}
+                            </span>
                           </div>
                         </div>
                         <div class="lobby-inline-row">
@@ -1220,7 +1293,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             </span>
                           </Show>
                         </div>
-                      </div>
+                      </button>
                     );
                   }}
                 </For>
@@ -1606,6 +1679,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 >
                   {(room: Room) => {
                     const selected = () =>
+                      !activeMachineView() &&
                       snapshot().activeRoom?.roomId === room.roomId;
                     const unread = () => roomUnread(room);
                     const org = () =>
@@ -1617,6 +1691,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         data-selected={selected() ? "true" : "false"}
                         data-testid={`room-item-${room.roomId}`}
                         onClick={() => {
+                          setActiveMachineId(null);
                           void props.bridge.send({
                             cmd: "selectRoom",
                             roomId: room.roomId,
@@ -1904,17 +1979,20 @@ export function LobbySurface(props: LobbySurfaceProps) {
             </section>
           </aside>
 
-          {/* Right / Active Channel Mailbox Pane — keyed ONLY on primitive roomId so state pushes preserve focus & IME */}
-          <main class="lobby-room-column" aria-label="Channel チャット">
+          {/* Right / Active Machine Inspector or Channel Mailbox Pane */}
+          <main class="lobby-room-column" aria-label="詳細・Channel チャット">
             <Show
-              when={activeRoom()?.roomId}
-              keyed
+              when={activeMachineView()}
               fallback={
-                <div class="lobby-room-empty" data-testid="no-active-room">
-                  <span>Channel を選択してください</span>
-                </div>
-              }
-            >
+                <Show
+                  when={activeRoom()?.roomId}
+                  keyed
+                  fallback={
+                    <div class="lobby-room-empty" data-testid="no-active-room">
+                      <span>Channel または Machine を選択してください</span>
+                    </div>
+                  }
+                >
               {(activeRoomId: string) => (
                 <>
                   <div class="lobby-room-header">
@@ -2369,6 +2447,328 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     </Show>
                   </div>
                 </>
+              )}
+                </Show>
+              }
+            >
+              {(m) => (
+                <div
+                  class="lobby-machine-detail"
+                  data-testid="machine-detail-pane"
+                >
+                  <div class="lobby-room-header">
+                    <div class="lobby-inline-row">
+                      <span
+                        class="presence-dot"
+                        data-liveness={m().liveness}
+                      />
+                      <strong>{m().displayName}</strong>
+                      <Show when={m().handle} keyed>
+                        {(h) => <span class="lobby-badge">@{h}</span>}
+                      </Show>
+                      <Show when={m().hasMachineAgent}>
+                        <span class="lobby-badge lobby-badge-agent">
+                          Machine Agent
+                        </span>
+                      </Show>
+                    </div>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      data-testid="machine-detail-close"
+                      onClick={() => setActiveMachineId(null)}
+                    >
+                      閉じる
+                    </button>
+                  </div>
+
+                  <div class="lobby-machine-detail-scroll">
+                    {/* 1. Agent Addresses */}
+                    <section class="lobby-card" data-testid="machine-agent-card">
+                      <h3 class="lobby-section-title">Agent 宛先・呼び出し</h3>
+                      <div class="lobby-kv-list">
+                        <Show
+                          when={m().directAgentAddress}
+                          keyed
+                          fallback={
+                            <span class="lobby-muted">
+                              nodes handle 未登録のため個別宛先はまだありません（全体宛て{" "}
+                              <code>agent@machine</code> で呼び出せます）。
+                            </span>
+                          }
+                        >
+                          {(addr) => (
+                            <div class="lobby-copy-row">
+                              <div class="lobby-roster-text">
+                                <span class="lobby-muted">このマシン単体宛て</span>
+                                <code data-testid="machine-direct-addr">
+                                  {addr}
+                                </code>
+                                <Show when={m().mentionAddress} keyed>
+                                  {(mention) => (
+                                    <span class="lobby-muted">
+                                      チャット先頭 <code>{mention}</code> でも送信可
+                                    </span>
+                                  )}
+                                </Show>
+                              </div>
+                              <button
+                                type="button"
+                                class="lobby-btn"
+                                data-testid="copy-machine-direct-addr"
+                                onClick={() =>
+                                  void copyToClipboard(addr, "direct")
+                                }
+                              >
+                                {copiedToken() === "direct"
+                                  ? "コピー済み"
+                                  : "コピー"}
+                              </button>
+                            </div>
+                          )}
+                        </Show>
+
+                        <div class="lobby-copy-row">
+                          <div class="lobby-roster-text">
+                            <span class="lobby-muted">
+                              Channel 内の全参加マシン宛て
+                            </span>
+                            <code data-testid="machine-broadcast-addr">
+                              {m().broadcastAgentAddress}
+                            </code>
+                          </div>
+                          <button
+                            type="button"
+                            class="lobby-btn"
+                            data-testid="copy-machine-broadcast-addr"
+                            onClick={() =>
+                              void copyToClipboard(
+                                m().broadcastAgentAddress,
+                                "broadcast",
+                              )
+                            }
+                          >
+                            {copiedToken() === "broadcast"
+                              ? "コピー済み"
+                              : "コピー"}
+                          </button>
+                        </div>
+                      </div>
+                    </section>
+
+                    {/* 2. Identification & Connection */}
+                    <section class="lobby-card" data-testid="machine-meta-card">
+                      <h3 class="lobby-section-title">識別・接続ステータス</h3>
+                      <dl class="lobby-dl">
+                        <dt>在席状態</dt>
+                        <dd>
+                          {m().liveness === "connected"
+                            ? "接続中"
+                            : m().liveness === "grace"
+                              ? "切断猶予中 (60s)"
+                              : "未接続"}
+                        </dd>
+                        <dt>QUIC Relay</dt>
+                        <dd>
+                          {m().relayConnected
+                            ? "直結オンライン（即時到達可）"
+                            : "オフライン"}
+                        </dd>
+                        <dt>Node ID</dt>
+                        <dd>
+                          <div class="lobby-inline-row">
+                            <code data-testid="machine-node-id">
+                              {m().nodeId}
+                            </code>
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-quiet"
+                              data-testid="copy-machine-node-id"
+                              onClick={() =>
+                                void copyToClipboard(m().nodeId, "nodeId")
+                              }
+                            >
+                              {copiedToken() === "nodeId"
+                                ? "コピー済み"
+                                : "コピー"}
+                            </button>
+                          </div>
+                        </dd>
+                        <Show when={m().handle} keyed>
+                          {(h) => (
+                            <>
+                              <dt>Handle</dt>
+                              <dd>@{h}</dd>
+                            </>
+                          )}
+                        </Show>
+                        <Show when={m().ownerLabel} keyed>
+                          {(owner) => (
+                            <>
+                              <dt>オーナー</dt>
+                              <dd>{owner}</dd>
+                            </>
+                          )}
+                        </Show>
+                        <dt>公開範囲</dt>
+                        <dd>{m().visibilityLabel}</dd>
+                        <Show when={m().updatedAt} keyed>
+                          {(ts) => (
+                            <>
+                              <dt>最終更新</dt>
+                              <dd>{new Date(ts).toLocaleString("ja-JP")}</dd>
+                            </>
+                          )}
+                        </Show>
+                        <Show when={m().registeredAt} keyed>
+                          {(reg) => (
+                            <>
+                              <dt>初回登録</dt>
+                              <dd>{new Date(reg).toLocaleString("ja-JP")}</dd>
+                            </>
+                          )}
+                        </Show>
+                      </dl>
+                    </section>
+
+                    {/* 3. Active Lanes */}
+                    <section class="lobby-card" data-testid="machine-lanes-card">
+                      <h3 class="lobby-section-title">
+                        稼働中 Lanes ({m().laneCount})
+                      </h3>
+                      <Show
+                        when={m().lanes.length > 0}
+                        fallback={
+                          <span class="lobby-muted">
+                            {m().laneCount > 0
+                              ? `${m().laneCount} lanes 稼働中（詳細リスト未通知）`
+                              : "稼働中の lane はありません"}
+                          </span>
+                        }
+                      >
+                        <ul class="lobby-mono-list">
+                          <For each={m().lanes}>
+                            {(lane) => <li>{lane}</li>}
+                          </For>
+                        </ul>
+                      </Show>
+                    </section>
+
+                    {/* 4. Enrolled Channels + Quick Chat / Enroll */}
+                    <section
+                      class="lobby-card"
+                      data-testid="machine-channels-card"
+                    >
+                      <h3 class="lobby-section-title">
+                        参加中の Channels ({m().enrolledRooms.length})
+                      </h3>
+                      <div class="lobby-room-list">
+                        <For
+                          each={m().enrolledRooms}
+                          fallback={
+                            <span class="lobby-muted">
+                              参加中の Channel はありません
+                            </span>
+                          }
+                        >
+                          {(room) => (
+                            <button
+                              type="button"
+                              class="lobby-room-item"
+                              data-testid={`machine-open-room-${room.roomId}`}
+                              onClick={() =>
+                                openChannelForMachine(room.roomId, m().handle)
+                              }
+                            >
+                              <span># {room.name}</span>
+                              <span class="lobby-badge">
+                                {m().handle
+                                  ? `→ @${m().handle} で開く`
+                                  : "→ Machine Agent で開く"}
+                              </span>
+                            </button>
+                          )}
+                        </For>
+                      </div>
+
+                      <Show when={m().unenrolledStandardRooms.length > 0}>
+                        <form
+                          class="lobby-inline-row"
+                          data-testid="machine-enroll-room-form"
+                          onSubmit={(ev) => {
+                            ev.preventDefault();
+                            const targetRoomId =
+                              machineEnrollRoomDraft() ||
+                              m().unenrolledStandardRooms[0]?.roomId;
+                            if (!targetRoomId) return;
+                            void props.bridge
+                              .send({
+                                cmd: "addMachine",
+                                roomId: targetRoomId,
+                                nodeId: m().nodeId,
+                              })
+                              .then((res) => {
+                                if (res.ok) setMachineEnrollRoomDraft("");
+                              });
+                          }}
+                        >
+                          <select
+                            class="lobby-select"
+                            aria-label="追加先 Channel"
+                            data-testid="machine-enroll-room-select"
+                            value={
+                              machineEnrollRoomDraft() ||
+                              m().unenrolledStandardRooms[0]?.roomId ||
+                              ""
+                            }
+                            onChange={(ev) =>
+                              setMachineEnrollRoomDraft(ev.currentTarget.value)
+                            }
+                          >
+                            <For each={m().unenrolledStandardRooms}>
+                              {(room) => (
+                                <option value={room.roomId}>
+                                  # {room.name}
+                                </option>
+                              )}
+                            </For>
+                          </select>
+                          <button
+                            type="submit"
+                            class="lobby-btn"
+                            data-testid="machine-enroll-room-submit"
+                          >
+                            Channel に追加
+                          </button>
+                        </form>
+                      </Show>
+                    </section>
+
+                    {/* 5. Endpoints */}
+                    <section
+                      class="lobby-card"
+                      data-testid="machine-endpoints-card"
+                    >
+                      <h3 class="lobby-section-title">
+                        Endpoints ({m().endpoints.length})
+                      </h3>
+                      <Show
+                        when={m().endpoints.length > 0}
+                        fallback={
+                          <span class="lobby-muted">
+                            直接公開されている endpoint はありません（Hub Relay 経由）
+                          </span>
+                        }
+                      >
+                        <ul class="lobby-mono-list">
+                          <For each={m().endpoints}>
+                            {(ep) => <li>{ep}</li>}
+                          </For>
+                        </ul>
+                      </Show>
+                    </section>
+                  </div>
+                </div>
               )}
             </Show>
           </main>

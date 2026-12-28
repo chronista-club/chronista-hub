@@ -4,11 +4,13 @@
 mod account;
 mod fields;
 mod front_door;
+mod nodes;
 mod rooms;
 mod sse;
 pub use account::*;
 pub use fields::*;
 pub use front_door::*;
+pub use nodes::*;
 pub use rooms::*;
 
 use reqwest::header::{ACCEPT, AUTHORIZATION, HeaderValue};

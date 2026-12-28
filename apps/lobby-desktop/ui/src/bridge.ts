@@ -175,6 +175,17 @@ export interface FieldRecord {
   updatedAt: string;
 }
 
+export interface DiscoveredNode {
+  nodeId: string | null;
+  handle: string;
+  name: string;
+  endpoints: string[];
+  registeredAt: string;
+  visibility: Visibility;
+  connected: boolean;
+  audience: Audience | null;
+}
+
 export interface LobbySnapshot {
   connection: ConnectionStatus;
   me: MeProfile | null;
@@ -184,6 +195,8 @@ export interface LobbySnapshot {
   roomInvites: Invite[];
   humans: HumanEntry[];
   machines: MachineEntry[];
+  discoveredNodes?: DiscoveredNode[];
+  roomMachines?: Record<string, string[]>;
   fields: FieldEntry[];
   fieldRecords?: FieldRecord[];
   myPresence: DesiredPresence | null;
@@ -539,6 +552,8 @@ export function createEmptySnapshot(): LobbySnapshot {
     roomInvites: [],
     humans: [],
     machines: [],
+    discoveredNodes: [],
+    roomMachines: {},
     fields: [],
     fieldRecords: [],
     myPresence: null,
@@ -660,6 +675,143 @@ export function describePresenceExposure(input: {
     contentLabel,
     publicPageLabel,
     hasPendingDraft,
+  };
+}
+
+export interface MachineInspectorView {
+  nodeId: string;
+  handle: string | null;
+  displayName: string;
+  liveness: "connected" | "grace" | "offline";
+  relayConnected: boolean;
+  visibility: Visibility;
+  visibilityLabel: string;
+  ownerLabel: string | null;
+  isOwned: boolean;
+  hasMachineAgent: boolean;
+  directAgentAddress: string | null;
+  mentionAddress: string | null;
+  broadcastAgentAddress: string;
+  laneCount: number;
+  lanes: string[];
+  endpoints: string[];
+  updatedAt: number | null;
+  registeredAt: string | null;
+  enrolledRooms: Room[];
+  unenrolledStandardRooms: Room[];
+}
+
+export function resolveMachineInspector(input: {
+  machineId: string | null;
+  machines: readonly MachineEntry[];
+  discoveredNodes?: readonly DiscoveredNode[];
+  rooms: readonly Room[];
+  roomMachines?: Readonly<Record<string, readonly string[]>>;
+  orgs: readonly Organization[];
+  me: MeProfile | null;
+  activeRoomDetail?: RoomDetail | null;
+}): MachineInspectorView | null {
+  const id = input.machineId?.trim();
+  if (!id) return null;
+  const live = input.machines.find((m) => m.id === id) ?? null;
+  const node =
+    (input.discoveredNodes ?? []).find((n) => n.nodeId === id) ?? null;
+  if (!live && !node) return null;
+
+  const handle =
+    node?.handle?.trim() ||
+    input.activeRoomDetail?.machineHandles?.[id]?.trim() ||
+    null;
+  const displayName =
+    live?.summary.name?.trim() || node?.name?.trim() || handle || id;
+  const liveness: MachineInspectorView["liveness"] = live
+    ? live.liveness
+    : "offline";
+  const relayConnected = node
+    ? Boolean(node.connected)
+    : live?.liveness === "connected";
+  const visibility: Visibility =
+    live?.visibility ?? node?.visibility ?? "private";
+  const audienceGroups =
+    live?.audience?.groups ?? node?.audience?.groups ?? [];
+  const orgMap = new Map(input.orgs.map((o) => [o.usrId, `@${o.handle}`]));
+  const roomMap = new Map(input.rooms.map((r) => [r.roomId, `#${r.name}`]));
+
+  let visibilityLabel: string;
+  if (visibility === "private") {
+    visibilityLabel = "自分のみ";
+  } else if (visibility === "public") {
+    visibilityLabel = "全体公開";
+  } else {
+    const labels = audienceGroups
+      .map((g) => orgMap.get(g) ?? roomMap.get(g))
+      .filter((v): v is string => Boolean(v));
+    visibilityLabel = labels.length
+      ? `指定公開（${labels.join(", ")}）`
+      : "指定公開";
+  }
+
+  let ownerLabel: string | null = null;
+  if (live) {
+    if (input.me && live.owner === input.me.usrId) {
+      ownerLabel = input.me.handle ? `@${input.me.handle}（自分）` : "自分";
+    } else if (orgMap.has(live.owner)) {
+      ownerLabel = orgMap.get(live.owner)!;
+    } else {
+      ownerLabel = live.owner;
+    }
+  }
+
+  const isOwned = Boolean(
+    live &&
+      input.me &&
+      (live.owner === input.me.usrId ||
+        input.orgs.some((o) => o.usrId === live.owner)),
+  );
+
+  const rmMap = input.roomMachines ?? {};
+  const standardRooms = input.rooms.filter((r) => r.kind !== "direct");
+  const enrolledRooms = standardRooms.filter((r) => {
+    const known = rmMap[r.roomId];
+    if (known) return known.includes(id);
+    if (input.activeRoomDetail?.roomId === r.roomId) {
+      return input.activeRoomDetail.machines.includes(id);
+    }
+    return false;
+  });
+  const enrolledIds = new Set(enrolledRooms.map((r) => r.roomId));
+  const unenrolledStandardRooms = isOwned
+    ? standardRooms.filter((r) => !enrolledIds.has(r.roomId))
+    : [];
+
+  const endpoints =
+    live && live.summary.endpoints.length > 0
+      ? live.summary.endpoints
+      : (node?.endpoints ?? []);
+
+  return {
+    nodeId: id,
+    handle,
+    displayName,
+    liveness,
+    relayConnected,
+    visibility,
+    visibilityLabel,
+    ownerLabel,
+    isOwned,
+    hasMachineAgent: Boolean(live?.summary.hasMachineAgent),
+    directAgentAddress: handle ? `agent@${handle}` : null,
+    mentionAddress: handle ? `@${handle}` : null,
+    broadcastAgentAddress: "agent@machine",
+    laneCount: live
+      ? (live.summary.activeLanes ?? live.summary.lanes.length)
+      : 0,
+    lanes: live?.summary.lanes ?? [],
+    endpoints,
+    updatedAt: live?.updatedAt ?? null,
+    registeredAt: node?.registeredAt || null,
+    enrolledRooms,
+    unenrolledStandardRooms,
   };
 }
 

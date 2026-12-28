@@ -76,7 +76,7 @@ flowchart LR
 `set_my_presence` は `Visibility::Shared` に audience を要求し、それ以外では audience を落とす。
 接続中は即 Upsert し、Hub が拒否したら元の `DesiredPresence` に戻してエラーを返す。transport エラーは
 接続喪失として扱い、望む状態は保ったまま再接続時に反映する。`clear_my_presence` は明示オフ（JSON `null`）を `PresencePrefStore`（`presence-prefs.json`）に保存し、接続中なら Leave、未接続なら `pending_leave` を立てる。`leave_my_presence_for_logout` は保存済み設定を上書きせずにライブカードだけを Leave する。
-`auto_default_presence` が有効なクライアント（Desktop / Apple）では、`PresencePrefStore` が未選択の初回起動時に参加中の全 Organization → standard Channel → direct Channel（上限 32 件）への `Visibility::Shared`（未参加なら `Visibility::Private`）を立てる。`front_door` チャネルを任意で開き、`sync_lists` 時に `show_presence` を `LobbySnapshot.front_door_show_presence` へ反映する。
+`auto_default_presence` が有効なクライアント（Desktop / Apple）では、`PresencePrefStore` が未選択の初回起動時に参加中の全 Organization → standard Channel → direct Channel（上限 32 件）への `Visibility::Shared`（未参加なら `Visibility::Private`）を立てる。`front_door` チャネルを任意で開き、`sync_lists` 時に `show_presence` を `LobbySnapshot.front_door_show_presence` へ反映する。同様に `nodes` チャネル（`UnisonNodesSession`）を任意で開いて `nodes.Discover` を `LobbySnapshot.discovered_nodes` へ同期し（Machine presence の着脱時にも即時更新）、参加中 standard Room（最大 32 件）の `machines` を並列取得して `LobbySnapshot.room_machines` に載せる。
 
 ### Room
 
