@@ -545,10 +545,15 @@ async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
 			__messages: () => [],
 			ListFields: () => ({ fields: createdFields }),
 			CreateField: (p) => {
+				const autoSlug =
+					typeof p.slug === "string" && p.slug.length > 0
+						? p.slug
+						: "f-auto99";
 				const f = {
 					...baseField,
-					slug: String(p.slug),
-					canonicalAddress: `@anycreative~${String(p.slug)}`,
+					fieldId: `fld_${autoSlug}`,
+					slug: autoSlug,
+					canonicalAddress: `@anycreative~${autoSlug}`,
 					title: String(p.title),
 					description: (p.description as string | undefined) ?? null,
 					visibility: String(p.visibility ?? "private"),
@@ -568,6 +573,18 @@ async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
 	);
 	await click('[data-testid="door-editor-toggle"]');
 	await tick(4);
+	assert(
+		$('[data-testid="new-field-slug-box"]')?.textContent?.includes("~"),
+		"DoorEditor shows fixed leading ~ prefix",
+	);
+	// slug 空欄のままでも作成でき、payload.slug は省略される
+	await type('[data-testid="new-field-title"]', "Secret Rehearsal");
+	await submit('[data-testid="new-field"]');
+	assert(
+		h1.hub.last("CreateField")?.payload.slug === undefined &&
+			h1.hub.last("CreateField")?.payload.title === "Secret Rehearsal",
+		"DoorEditor allows blank slug and omits payload.slug for server auto-naming",
+	);
 	await type('[data-testid="new-field-title"]', "Midnight Burst");
 	await type('[data-testid="new-field-slug"]', "〜Party2027");
 	await type('[data-testid="new-field-desc"]', "オープンフロア");
@@ -592,7 +609,7 @@ async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
 		"CreateField normalizes fullwidth tilde and sends canonical payload",
 	);
 	assert(
-		!!$('[data-testid="owned-field-fld_party"]'),
+		!!$('[data-testid="owned-field-fld_party2027"]'),
 		"created field listed in DoorEditor",
 	);
 	assert(

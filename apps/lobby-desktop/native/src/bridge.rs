@@ -323,6 +323,7 @@ pub enum UiCommand {
     #[serde(rename_all = "camelCase")]
     CreateField {
         handle: Option<String>,
+        #[serde(default)]
         slug: String,
         title: String,
         description: Option<String>,

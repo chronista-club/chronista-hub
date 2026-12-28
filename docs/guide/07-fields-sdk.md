@@ -28,11 +28,11 @@ client.connect_with_credential(hub_addr, owner_jwt.as_bytes()).await?;
 
 let fields = UnisonFieldsSession::open(&client).await?;
 
-// 1. Hub 台帳に @mako~studio を作成（既定は private、仲間と共有するなら Shared / Public）
+// 1. Hub 台帳に @mako~studio を作成（既定は private、slug を空にすると private/shared は f-xxxxxx、public はタイトル由来で自動採番）
 let created = fields
     .create_field(&CreateFieldRequest {
         handle: None, // 本人名義（組織なら Some("anycreative".into())）
-        slug: "studio".into(),
+        slug: "studio".into(), // 省略（String::new()）で自動採番も可
         title: "Mako Studio Session".into(),
         visibility: Some(Visibility::Shared),
         room_id: Some("rm_...".into()), // 同じ名義の #room メンバーにも開放

@@ -510,6 +510,41 @@ body,
   gap: 0.35rem;
 }
 
+.lobby-tilde-input {
+  display: flex;
+  align-items: center;
+  width: 100%;
+  border-radius: 0.5rem;
+  border: 1px solid var(--color-surface-border);
+  background: var(--color-surface-bg-base);
+  overflow: hidden;
+}
+
+.lobby-tilde-input:focus-within {
+  border-color: var(--color-brand-primary);
+}
+
+.lobby-tilde-prefix {
+  padding: 0 0.45rem 0 0.65rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+  user-select: none;
+}
+
+.lobby-tilde-input .lobby-input {
+  border: 0;
+  border-radius: 0;
+  padding-left: 0.1rem;
+  background: transparent;
+  flex: 1 1 auto;
+}
+
+.lobby-tilde-input .lobby-input:focus {
+  outline: none;
+}
+
 .lobby-roster-row {
   display: flex;
   align-items: center;

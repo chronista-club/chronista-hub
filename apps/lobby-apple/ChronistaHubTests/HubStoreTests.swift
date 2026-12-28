@@ -613,6 +613,28 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.unmatchedLiveFields.map(\.id), ["cf_legacy_stage"])
         XCTAssertEqual(store.totalFieldsCount, 2)
 
+        // Optional slug auto-naming placeholder (Plan 2) and inner-tilde rejection
+        XCTAssertEqual(HubStore.slugifyFieldTitle("Midnight Burst 2027!"), "midnight-burst-2027")
+        XCTAssertNil(HubStore.slugifyFieldTitle("日曜セッション"))
+        XCTAssertEqual(
+            HubStore.fieldSlugPlaceholder(title: "Midnight Burst", visibility: .public),
+            "midnight-burst（空欄でこの名前）"
+        )
+        XCTAssertEqual(
+            HubStore.fieldSlugPlaceholder(title: "日曜セッション", visibility: .public),
+            "空欄でランダム採番"
+        )
+        XCTAssertEqual(
+            HubStore.fieldSlugPlaceholder(title: "Midnight Burst", visibility: .private),
+            "空欄でランダム採番"
+        )
+        XCTAssertEqual(
+            HubStore.fieldSlugPlaceholder(title: "Midnight Burst", visibility: .shared),
+            "空欄でランダム採番"
+        )
+        XCTAssertEqual(HubStore.normalizeFieldSlug(""), "")
+        XCTAssertFalse(HubStore.isValidFieldSlug(HubStore.normalizeFieldSlug("foo~bar")))
+
         await store.shutdown()
     }
 }
