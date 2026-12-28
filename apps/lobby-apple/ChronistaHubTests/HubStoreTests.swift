@@ -680,6 +680,72 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.presenceExposure.contentLabel, "「作業中」 · hub")
         XCTAssertTrue(store.presenceExposure.publicPageLabel?.contains("公開ページにも表示中") == true)
 
+        // Machine Detail Inspector & quick Channel open with preselected -> @handle target
+        let extraRoom = AppleRoom(
+            roomId: "rm_std_2",
+            name: "Dev",
+            orgUser: "usr_org_any",
+            createdBy: "usr_mako",
+            createdAt: "2026-12-28T00:00:00Z",
+            kind: "standard"
+        )
+        expState.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "auth0|mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        expState.snapshot.rooms = [stdRoom, extraRoom, dmRoom]
+        expState.snapshot.machines = [
+            AppleMachineEntry(
+                id: "nd_mac_1",
+                owner: "usr_mako",
+                visibility: .shared,
+                audience: AppleAudience(users: [], machines: [], groups: ["usr_org_any"]),
+                liveness: .connected,
+                graceUntil: nil,
+                updatedAt: 1_798_452_000_000,
+                name: "mito-mac",
+                activeLanes: 2,
+                lanes: ["chronista-hub/lane/lead", "vantage-point/lane/lead"],
+                hasMachineAgent: true,
+                endpoints: ["100.64.0.10:12879"]
+            )
+        ]
+        expState.snapshot.discoveredNodes = [
+            AppleDiscoveredNode(
+                nodeId: "nd_mac_1",
+                handle: "mito-mac.local",
+                name: "mito-mac",
+                endpoints: ["100.64.0.10:12879"],
+                registeredAt: "2026-12-28T00:00:00Z",
+                visibility: .shared,
+                connected: true,
+                audience: AppleAudience(users: [], machines: [], groups: ["usr_org_any"])
+            )
+        ]
+        expState.snapshot.roomMachines = ["rm_std_1": ["nd_mac_1"]]
+        store.applyHostState(expState)
+
+        store.selectMachine("nd_mac_1")
+        let inspector = try XCTUnwrap(store.activeMachineView)
+        XCTAssertEqual(inspector.handle, "mito-mac.local")
+        XCTAssertEqual(inspector.directAgentAddress, "agent@mito-mac.local")
+        XCTAssertEqual(inspector.broadcastAgentAddress, "agent@machine")
+        XCTAssertTrue(inspector.relayConnected)
+        XCTAssertTrue(inspector.isOwned)
+        XCTAssertEqual(inspector.laneCount, 2)
+        XCTAssertEqual(inspector.enrolledRooms.map(\.roomId), ["rm_std_1"])
+        XCTAssertEqual(inspector.unenrolledStandardRooms.map(\.roomId), ["rm_std_2"])
+
+        store.openChannelForMachine(roomId: "rm_std_1", handle: inspector.handle)
+        XCTAssertNil(store.activeMachineId)
+        XCTAssertEqual(store.selectedMachineHandle, "mito-mac.local")
+        XCTAssertFalse(store.targetAgentMachine)
+
         await store.shutdown()
     }
 }

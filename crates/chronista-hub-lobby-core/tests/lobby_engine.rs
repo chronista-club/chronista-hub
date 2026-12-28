@@ -259,6 +259,18 @@ async fn two_lobby_engines_live_entirely_on_unison() -> Result<()> {
         alice.room_detail(&room.room_id).await?.machines,
         vec!["nd_bob_machine"]
     );
+    let bob_snap = bob.snapshot();
+    let discovered_bob = bob_snap
+        .discovered_nodes
+        .iter()
+        .find(|n| n.node_id.as_deref() == Some("nd_bob_machine"))
+        .expect("bob's registered machine appears in discovered_nodes");
+    assert_eq!(discovered_bob.handle, "bob-machine");
+    assert!(discovered_bob.connected);
+    assert_eq!(
+        bob_snap.room_machines.get(&room.room_id),
+        Some(&vec!["nd_bob_machine".to_string()])
+    );
 
     // 3b. Field ledger (Plan B): create_field -> snapshot().field_records + live overlay -> delete_field.
     let created_field = alice

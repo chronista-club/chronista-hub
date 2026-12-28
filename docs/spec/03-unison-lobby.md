@@ -61,8 +61,8 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
   `Disconnected` / `Connecting` / `Connected` / `Reconnecting { attempt }`。一時停止（`suspend`）と即時再開
   （`resume`）、停止（`shutdown`）を持つ。
 - **自己気配（扉）**: 利用者が望む状態（公開範囲 `private` / `shared` / `public` とサマリ）を端末の `PresencePrefStore`（`presence-prefs.json`）に永続化し、接続中は即 Upsert、再起動・再接続のたびに再送する。未選択の初回起動時は、参加中の全 Organization / Channel（上限 32 件）への `shared`（未参加なら `private`）を既定とする。明示的に閉じた（`clear_my_presence` / `オフ`）あとは永続的に非点灯を保ち、ログアウト時の `Leave`（`leave_my_presence_for_logout`）は保存済み設定を上書きしない。あわせて `frontdoor.GetFrontDoor` の `showPresence` を参照し、各 UI のステータスカード内で現在の公開範囲・表示内容・`/@handle` 掲載有無をプレビューする。
-- **気配ロスター**: Presence 購読の snapshot / upserted / removed を `humans` / `machines` / `fields` の 3 セクションに分け、
-  更新で並びが揺れない順で保持する。再接続時は新しい snapshot で入れ替え、古いカードを残さない。
+- **気配ロスターと Machine 詳細**: Presence 購読の snapshot / upserted / removed を `humans` / `machines` / `fields` の 3 セクションに分け、
+  更新で並びが揺れない順で保持する。再接続時は新しい snapshot で入れ替え、古いカードを残さない。あわせて `nodes.Discover` の台帳メタデータ（`handle`・QUIC Relay 直結 `connected`・`endpoints`・`registered_at`）と standard Room ごとの在籍 Machine 一覧（`room_machines`）を `LobbySnapshot` に保持し、`Machines` の行を選択した際に詳細ビュー（個別宛て `agent@<handle>` / 全体宛て `agent@machine` コピー、稼働中 Lanes、Endpoints、参加中 Channel への `→ @<handle>` 付きジャンプおよび未参加 Channel への追加）を表示できるようにする。
 - **Room 郵便受け**: アクティブ Room は保存済みカーソルを `after_seq` にして購読を開き、snapshot と後続の
   catch-up / `message` / `message_deleted` を seq 昇順・重複なしで統合する。削除は同じ seq の tombstone で置き換える。
   再接続時も同じカーソルで開き直し、切断中の投稿を欠落・重複なく回収する。

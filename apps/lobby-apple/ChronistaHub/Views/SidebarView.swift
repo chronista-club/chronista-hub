@@ -269,27 +269,41 @@ struct SidebarView: View {
             } else {
                 ForEach(store.snapshot.machines, id: \.id) { machine in
                     let laneCount = Int(machine.activeLanes ?? UInt32(machine.lanes.count))
-                    HStack(spacing: CreoUITokens.spacingS) {
-                        PresenceDotView(liveness: machine.liveness, visibility: machine.visibility)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(machine.name ?? machine.id)
-                                .creoText(.bodyHelper)
-                                .foregroundStyle(theme.textPrimary)
-                            Text(machine.id)
-                                .creoText(.bodyCaption)
-                                .foregroundStyle(theme.textTertiary)
-                        }
-                        Spacer()
-                        HStack(spacing: 4) {
-                            if laneCount > 0 {
-                                CreoBadge("\(laneCount) lanes", variant: .neutral, size: .s)
+                    let handle = store.nodeHandleByNodeId[machine.id]
+                    let isSelected = store.activeMachineId == machine.id
+                    Button {
+                        store.selectMachine(machine.id)
+                    } label: {
+                        HStack(spacing: CreoUITokens.spacingS) {
+                            PresenceDotView(liveness: machine.liveness, visibility: machine.visibility)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(machine.name ?? machine.id)
+                                    .creoText(.bodyHelper)
+                                    .foregroundStyle(theme.textPrimary)
+                                Text(handle.map { "@\($0)" } ?? machine.id)
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textTertiary)
                             }
-                            if machine.hasMachineAgent == true {
-                                CreoBadge("Machine Agent", variant: .brand, size: .s)
+                            Spacer()
+                            HStack(spacing: 4) {
+                                if laneCount > 0 {
+                                    CreoBadge("\(laneCount) lanes", variant: .neutral, size: .s)
+                                }
+                                if machine.hasMachineAgent == true {
+                                    CreoBadge("Machine Agent", variant: .brand, size: .s)
+                                }
                             }
                         }
+                        .padding(.horizontal, CreoUITokens.spacingXs)
+                        .padding(.vertical, 6)
+                        .background(isSelected ? theme.brandPrimarySubtle : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                                .stroke(isSelected ? theme.brandPrimary : Color.clear, lineWidth: 1)
+                        )
                     }
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
                 }
             }
         }

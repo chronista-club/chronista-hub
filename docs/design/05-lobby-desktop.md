@@ -46,7 +46,7 @@ flowchart LR
 - 左サイドバーは上から `ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` の順に並べる。ユーザー向けの UI 表記は `Channel` / `Channels` に統一する（IPC コマンド名やプロトコル上の `roomId` は互換維持）。`Fields` セクションは `+ Field` 作成（全角チルダ `〜` / `～` の正規化、個人 / 管理 `@org` 名義、公開範囲、関連 Channel 指定）・削除・会場リンクを備え、永続台帳 `snapshot.fieldRecords`（LIVE 状態オーバーレイ済み）を優先表示し、空のとき（旧 Hub 接続時など）は揮発 `snapshot.fields` にフォールバックする。
 - `Audience.groups` には Hub サーバーの `ViewerContext.groups` と同じ識別子（Organization は `org.usrId`、Channel は `room.roomId`）を入れる。
 - アクティブ Room の表示中は、受信済みメッセージの最大 `seq` が `readSeq` を上回った時点で自動的に `markRead` を送る。
-- チャット入力欄は全体宛て `→ Machine Agent`（`agent@machine`）に加え、`activeRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を導出する。チップ未選択でも本文先頭が在籍 Machine の `@<handle>`（または一意な short host `@<host>`）に一致すれば `resolveMessageTarget` で `target` を補完し、人間メンバーへの `@mention` には反応しない。Machine 発言者は `senderHandle` → `machineHandles` → `senderId` の順で表示する（人間メンバーとは混同しない）。
+- チャット入力欄は全体宛て `→ Machine Agent`（`agent@machine`）に加え、`activeRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を導出する。チップ未選択でも本文先頭が在籍 Machine の `@<handle>`（または一意な short host `@<host>`）に一致すれば `resolveMessageTarget` で `target` を補完し、人間メンバーへの `@mention` には反応しない。Machine 発言者は `senderHandle` → `machineHandles` → `senderId` の順で表示する（人間メンバーとは混同しない）。左ペイン `Machines` の各行をクリックすると右メインペイン（狭幅時は単一カラム遷移）に Machine 詳細ビューを開き、`agent@<handle>` / `agent@machine` / `node_id` コピー、QUIC Relay 直結状態、稼働中 Lanes、Endpoints、参加中 Channel（クリックで `→ @<handle>` 選択済みで開く）および所有 Machine の未参加 Channel 追加を提供する。
 
 ## ウィンドウとトレイ常駐（macOS / Windows）
 

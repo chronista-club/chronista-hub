@@ -167,6 +167,9 @@ public final class HubStore: ObservableObject {
     @Published public var showRoomDetail: Bool = false
     @Published public var roomInviteDraft: String = ""
     @Published public var machineNodeDraft: String = ""
+    @Published public var activeMachineId: String?
+    @Published public var machineEnrollRoomDraft: String = ""
+    @Published public var copiedMachineToken: String?
 
     private let controller: AppleHubController
     private let configuredCustomRedirectURL: URL?
@@ -446,6 +449,173 @@ public final class HubStore: ObservableObject {
         return HubOrgRoles.canManage(org?.role)
     }
 
+    public struct MachineInspectorView: Equatable, Sendable {
+        public let nodeId: String
+        public let handle: String?
+        public let displayName: String
+        public let dotState: PresenceDotState
+        public let livenessLabel: String
+        public let relayConnected: Bool
+        public let visibility: AppleVisibility
+        public let visibilityLabel: String
+        public let ownerLabel: String?
+        public let isOwned: Bool
+        public let hasMachineAgent: Bool
+        public let directAgentAddress: String?
+        public let mentionAddress: String?
+        public let broadcastAgentAddress: String
+        public let laneCount: Int
+        public let lanes: [String]
+        public let endpoints: [String]
+        public let updatedAt: Int64?
+        public let registeredAt: String?
+        public let enrolledRooms: [AppleRoom]
+        public let unenrolledStandardRooms: [AppleRoom]
+    }
+
+    public var nodeHandleByNodeId: [String: String] {
+        var map: [String: String] = [:]
+        for n in snapshot.discoveredNodes {
+            if let nid = n.nodeId, !nid.isEmpty, !n.handle.isEmpty {
+                map[nid] = n.handle
+            }
+        }
+        if let detail = hostState.activeRoomDetail {
+            for (nid, h) in detail.machineHandles where !nid.isEmpty && !h.isEmpty && map[nid] == nil {
+                map[nid] = h
+            }
+        }
+        return map
+    }
+
+    public var activeMachineView: MachineInspectorView? {
+        guard let rawId = activeMachineId?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !rawId.isEmpty else {
+            return nil
+        }
+        let live = snapshot.machines.first { $0.id == rawId }
+        let node = snapshot.discoveredNodes.first { $0.nodeId == rawId }
+        if live == nil && node == nil {
+            return nil
+        }
+
+        let handleRaw = node?.handle.trimmingCharacters(in: .whitespacesAndNewlines)
+            ?? hostState.activeRoomDetail?.machineHandles[rawId]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let handle = (handleRaw?.isEmpty == false) ? handleRaw : nil
+
+        let liveName = live?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let nodeName = node?.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        let displayName: String
+        if let liveName, !liveName.isEmpty {
+            displayName = liveName
+        } else if let nodeName, !nodeName.isEmpty {
+            displayName = nodeName
+        } else if let handle {
+            displayName = handle
+        } else {
+            displayName = rawId
+        }
+
+        let dotState: PresenceDotState
+        let livenessLabel: String
+        if let live {
+            switch live.liveness {
+            case .connected:
+                dotState = .connected
+                livenessLabel = "接続中"
+            case .grace:
+                dotState = .grace
+                livenessLabel = "切断猶予中 (60s)"
+            }
+        } else {
+            dotState = .offline
+            livenessLabel = "未接続"
+        }
+
+        let relayConnected = node?.connected ?? (live?.liveness == .connected)
+        let visibility = live?.visibility ?? node?.visibility ?? .private
+        let audienceGroups = live?.audience?.groups ?? node?.audience?.groups ?? []
+        let orgMap = Dictionary(uniqueKeysWithValues: snapshot.orgs.map { ($0.usrId, "@\($0.handle)") })
+        let roomMap = Dictionary(uniqueKeysWithValues: snapshot.rooms.map { ($0.roomId, "#\($0.name)") })
+
+        let visibilityLabel: String
+        switch visibility {
+        case .private:
+            visibilityLabel = "自分のみ"
+        case .public:
+            visibilityLabel = "全体公開"
+        case .shared:
+            let labels = audienceGroups.compactMap { orgMap[$0] ?? roomMap[$0] }
+            visibilityLabel = labels.isEmpty ? "指定公開" : "指定公開（\(labels.joined(separator: ", "))）"
+        }
+
+        let ownerLabel: String?
+        if let live {
+            if let me, live.owner == me.usrId {
+                ownerLabel = me.handle.map { "@\($0)（自分）" } ?? "自分"
+            } else if let orgHandle = orgMap[live.owner] {
+                ownerLabel = orgHandle
+            } else {
+                ownerLabel = live.owner
+            }
+        } else {
+            ownerLabel = nil
+        }
+
+        let isOwned: Bool
+        if let live, let myId = me?.usrId {
+            let orgIds = Set(snapshot.orgs.map(\.usrId))
+            isOwned = live.owner == myId || orgIds.contains(live.owner)
+        } else {
+            isOwned = false
+        }
+
+        let standardRooms = snapshot.rooms.filter { $0.kind != "direct" }
+        let enrolledRooms = standardRooms.filter { room in
+            if let known = snapshot.roomMachines[room.roomId] {
+                return known.contains(rawId)
+            }
+            if let detail = hostState.activeRoomDetail, detail.room.roomId == room.roomId {
+                return detail.machines.contains(rawId)
+            }
+            return false
+        }
+        let enrolledIds = Set(enrolledRooms.map(\.roomId))
+        let unenrolledStandardRooms = isOwned
+            ? standardRooms.filter { !enrolledIds.contains($0.roomId) }
+            : []
+
+        let endpoints = (live?.endpoints.isEmpty == false)
+            ? (live?.endpoints ?? [])
+            : (node?.endpoints ?? [])
+
+        let laneCount = live.map { Int($0.activeLanes ?? UInt32($0.lanes.count)) } ?? 0
+
+        return MachineInspectorView(
+            nodeId: rawId,
+            handle: handle,
+            displayName: displayName,
+            dotState: dotState,
+            livenessLabel: livenessLabel,
+            relayConnected: relayConnected,
+            visibility: visibility,
+            visibilityLabel: visibilityLabel,
+            ownerLabel: ownerLabel,
+            isOwned: isOwned,
+            hasMachineAgent: live?.hasMachineAgent == true,
+            directAgentAddress: handle.map { "agent@\($0)" },
+            mentionAddress: handle.map { "@\($0)" },
+            broadcastAgentAddress: "agent@machine",
+            laneCount: laneCount,
+            lanes: live?.lanes ?? [],
+            endpoints: endpoints,
+            updatedAt: live?.updatedAt,
+            registeredAt: (node?.registeredAt.isEmpty == false) ? node?.registeredAt : nil,
+            enrolledRooms: enrolledRooms,
+            unenrolledStandardRooms: unenrolledStandardRooms
+        )
+    }
+
     public var ownedMachines: [AppleMachineEntry] {
         guard let myId = me?.usrId else { return [] }
         let orgIds = Set(snapshot.orgs.map(\.usrId))
@@ -668,6 +838,9 @@ public final class HubStore: ObservableObject {
         showRoomDetail = false
         roomInviteDraft = ""
         machineNodeDraft = ""
+        activeMachineId = nil
+        machineEnrollRoomDraft = ""
+        copiedMachineToken = nil
         lastMarkedRoom = ""
         lastMarkedSeq = 0
     }
@@ -1392,7 +1565,57 @@ public final class HubStore: ObservableObject {
         }
     }
 
+    public func selectMachine(_ machineId: String?) {
+        machineEnrollRoomDraft = ""
+        if let machineId, activeMachineId == machineId {
+            activeMachineId = nil
+        } else {
+            activeMachineId = machineId
+        }
+    }
+
+    public func copyMachineValue(_ value: String, key: String) {
+        UIPasteboard.general.string = value
+        copiedMachineToken = key
+        Task {
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            if copiedMachineToken == key {
+                copiedMachineToken = nil
+            }
+        }
+    }
+
+    public func openChannelForMachine(roomId: String, handle: String?) {
+        activeMachineId = nil
+        showCustomTarget = false
+        if let handle, !handle.isEmpty {
+            targetAgentMachine = false
+            selectedMachineHandle = handle
+        } else {
+            selectedMachineHandle = nil
+            targetAgentMachine = true
+        }
+        selectRoom(roomId)
+    }
+
+    public func enrollMachineInRoom(nodeId: String, roomId: String) {
+        let cleanNode = nodeId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanRoom = roomId.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleanNode.isEmpty, !cleanRoom.isEmpty else { return }
+        Task {
+            do {
+                try await controller.addMachine(roomId: cleanRoom, nodeId: cleanNode)
+                machineEnrollRoomDraft = ""
+            } catch {
+                reportError(error)
+            }
+        }
+    }
+
     public func selectRoom(_ roomId: String?) {
+        if roomId != nil {
+            activeMachineId = nil
+        }
         if roomId == nil {
             showRoomDetail = false
         }
