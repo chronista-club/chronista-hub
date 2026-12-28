@@ -694,6 +694,24 @@ code {
   outline: none;
   box-shadow: none;
 }
+.hub-exposure {
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+  padding: 0.5rem 0.65rem;
+  border: 1px solid var(--color-surface-border-subtle);
+  border-radius: var(--radius-s, 8px);
+  background: var(--color-surface-bg-base);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+}
+.hub-exposure-line {
+  color: var(--color-text-primary);
+}
+.hub-exposure-pending {
+  color: var(--color-brand-primary);
+  font-weight: 600;
+}
 .hub-venue-head,
 .hub-venue-status {
   display: flex;

@@ -174,6 +174,47 @@ struct SidebarView: View {
                         store.submitPresenceText()
                     }
                 }
+
+                let exposure = store.presenceExposure
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: CreoUITokens.spacingXs) {
+                        PresenceDotView(
+                            state: store.snapshot.myPresence == nil ? .offline : .connected,
+                            visibility: store.snapshot.myPresence?.visibility
+                        )
+                        .accessibilityHidden(true)
+                        Text(exposure.visibilityLabel)
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textPrimary)
+                    }
+                    if let content = exposure.contentLabel {
+                        Text("表示中: \(content)")
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textSecondary)
+                            .padding(.leading, 26)
+                    }
+                    if let pageNote = exposure.publicPageLabel {
+                        Text(pageNote)
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textSecondary)
+                            .padding(.leading, 26)
+                    }
+                    if exposure.hasPendingDraft {
+                        Text("未保存の変更あり（「更新」で反映）")
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.brandPrimary)
+                            .padding(.leading, 26)
+                    }
+                }
+                .padding(.horizontal, CreoUITokens.spacingS)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(theme.surfaceBgBase)
+                .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                .overlay(
+                    RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                        .stroke(exposure.isPublic ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
+                )
             }
         }
     }
@@ -228,27 +269,41 @@ struct SidebarView: View {
             } else {
                 ForEach(store.snapshot.machines, id: \.id) { machine in
                     let laneCount = Int(machine.activeLanes ?? UInt32(machine.lanes.count))
-                    HStack(spacing: CreoUITokens.spacingS) {
-                        PresenceDotView(liveness: machine.liveness, visibility: machine.visibility)
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(machine.name ?? machine.id)
-                                .creoText(.bodyHelper)
-                                .foregroundStyle(theme.textPrimary)
-                            Text(machine.id)
-                                .creoText(.bodyCaption)
-                                .foregroundStyle(theme.textTertiary)
-                        }
-                        Spacer()
-                        HStack(spacing: 4) {
-                            if laneCount > 0 {
-                                CreoBadge("\(laneCount) lanes", variant: .neutral, size: .s)
+                    let handle = store.nodeHandleByNodeId[machine.id]
+                    let isSelected = store.activeMachineId == machine.id
+                    Button {
+                        store.selectMachine(machine.id)
+                    } label: {
+                        HStack(spacing: CreoUITokens.spacingS) {
+                            PresenceDotView(liveness: machine.liveness, visibility: machine.visibility)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(machine.name ?? machine.id)
+                                    .creoText(.bodyHelper)
+                                    .foregroundStyle(theme.textPrimary)
+                                Text(handle.map { "@\($0)" } ?? machine.id)
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textTertiary)
                             }
-                            if machine.hasMachineAgent == true {
-                                CreoBadge("Machine Agent", variant: .brand, size: .s)
+                            Spacer()
+                            HStack(spacing: 4) {
+                                if laneCount > 0 {
+                                    CreoBadge("\(laneCount) lanes", variant: .neutral, size: .s)
+                                }
+                                if machine.hasMachineAgent == true {
+                                    CreoBadge("Machine Agent", variant: .brand, size: .s)
+                                }
                             }
                         }
+                        .padding(.horizontal, CreoUITokens.spacingXs)
+                        .padding(.vertical, 6)
+                        .background(isSelected ? theme.brandPrimarySubtle : Color.clear)
+                        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                                .stroke(isSelected ? theme.brandPrimary : Color.clear, lineWidth: 1)
+                        )
                     }
-                    .padding(.vertical, 4)
+                    .buttonStyle(.plain)
                 }
             }
         }

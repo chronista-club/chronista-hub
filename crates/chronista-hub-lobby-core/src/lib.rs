@@ -10,6 +10,7 @@ pub mod auth;
 pub mod cursor;
 mod engine;
 mod persist;
+pub mod presence;
 mod snapshot;
 
 pub use engine::{LobbyConfig, LobbyEngine, LobbyError, ReconnectPolicy};
@@ -20,9 +21,9 @@ pub use snapshot::{
 };
 
 pub use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, CreateFieldRequest, FieldEndpoint, FieldJoinRole, FieldJoinTicket,
-    FieldLiveness, FieldRecord, FieldUpdate, HumanSummary, Invite, Liveness, MachineSummary,
-    MeProfile, Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail, RoomMessage,
-    SenderKind, Visibility,
+    Audience, ClubFieldSummary, CreateFieldRequest, DiscoveredNode, FieldEndpoint, FieldJoinRole,
+    FieldJoinTicket, FieldLiveness, FieldRecord, FieldUpdate, HumanSummary, Invite, Liveness,
+    MachineSummary, MeProfile, Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail,
+    RoomMessage, SenderKind, Visibility,
 };
 pub use unison::network::TrustAnchors;

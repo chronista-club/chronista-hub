@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, FieldLiveness, FieldRecord, HumanSummary, Invite, Liveness,
-    MachineSummary, MeProfile, Organization, PresenceCard, PresenceKind, PresenceSummary, Room,
-    RoomMessage, Visibility,
+    Audience, ClubFieldSummary, DiscoveredNode, FieldLiveness, FieldRecord, HumanSummary, Invite,
+    Liveness, MachineSummary, MeProfile, Organization, PresenceCard, PresenceKind, PresenceSummary,
+    Room, RoomMessage, Visibility,
 };
 use serde::{Deserialize, Serialize};
 
@@ -79,10 +79,16 @@ pub struct LobbySnapshot {
     pub room_invites: Vec<Invite>,
     pub humans: Vec<HumanEntry>,
     pub machines: Vec<MachineEntry>,
+    #[serde(default)]
+    pub discovered_nodes: Vec<DiscoveredNode>,
+    #[serde(default)]
+    pub room_machines: BTreeMap<String, Vec<String>>,
     pub fields: Vec<FieldEntry>,
     #[serde(default)]
     pub field_records: Vec<FieldRecord>,
     pub my_presence: Option<DesiredPresence>,
+    #[serde(default)]
+    pub front_door_show_presence: Option<bool>,
     pub active_room: Option<ActiveRoom>,
 }
 

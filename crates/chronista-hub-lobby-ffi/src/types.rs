@@ -3,10 +3,10 @@
 use std::collections::HashMap;
 
 use chronista_hub_lobby_core::{
-    ActiveRoom, Audience, ConnectionStatus, DesiredPresence, FieldEntry, FieldLiveness,
-    FieldRecord, HumanEntry, Invite, Liveness, LobbyEvent, LobbySnapshot, MachineEntry, MeProfile,
-    Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail, RoomMessage, SenderKind,
-    Visibility,
+    ActiveRoom, Audience, ConnectionStatus, DesiredPresence, DiscoveredNode, FieldEntry,
+    FieldLiveness, FieldRecord, HumanEntry, Invite, Liveness, LobbyEvent, LobbySnapshot,
+    MachineEntry, MeProfile, Organization, OrganizationDetail, ReservedHandle, Room, RoomDetail,
+    RoomMessage, SenderKind, Visibility,
 };
 use chronista_hub_sdk::Member;
 
@@ -250,6 +250,33 @@ impl From<MachineEntry> for AppleMachineEntry {
             lanes: v.summary.lanes,
             has_machine_agent: v.summary.has_machine_agent,
             endpoints: v.summary.endpoints,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AppleDiscoveredNode {
+    pub node_id: Option<String>,
+    pub handle: String,
+    pub name: String,
+    pub endpoints: Vec<String>,
+    pub registered_at: String,
+    pub visibility: AppleVisibility,
+    pub connected: bool,
+    pub audience: Option<AppleAudience>,
+}
+
+impl From<DiscoveredNode> for AppleDiscoveredNode {
+    fn from(v: DiscoveredNode) -> Self {
+        Self {
+            node_id: v.node_id,
+            handle: v.handle,
+            name: v.name,
+            endpoints: v.endpoints,
+            registered_at: v.registered_at,
+            visibility: v.visibility.into(),
+            connected: v.connected,
+            audience: v.audience.map(Into::into),
         }
     }
 }
@@ -573,9 +600,12 @@ pub struct AppleSnapshot {
     pub room_invites: Vec<AppleInvite>,
     pub humans: Vec<AppleHumanEntry>,
     pub machines: Vec<AppleMachineEntry>,
+    pub discovered_nodes: Vec<AppleDiscoveredNode>,
+    pub room_machines: HashMap<String, Vec<String>>,
     pub fields: Vec<AppleFieldEntry>,
     pub field_records: Vec<AppleFieldRecord>,
     pub my_presence: Option<AppleDesiredPresence>,
+    pub front_door_show_presence: Option<bool>,
     pub active_room: Option<AppleActiveRoom>,
 }
 
@@ -596,9 +626,12 @@ impl From<LobbySnapshot> for AppleSnapshot {
             room_invites: v.room_invites.into_iter().map(Into::into).collect(),
             humans: v.humans.into_iter().map(Into::into).collect(),
             machines: v.machines.into_iter().map(Into::into).collect(),
+            discovered_nodes: v.discovered_nodes.into_iter().map(Into::into).collect(),
+            room_machines: v.room_machines.into_iter().collect(),
             fields: v.fields.into_iter().map(Into::into).collect(),
             field_records: v.field_records.into_iter().map(Into::into).collect(),
             my_presence: v.my_presence.map(Into::into),
+            front_door_show_presence: v.front_door_show_presence,
             active_room: v.active_room.map(Into::into),
         }
     }

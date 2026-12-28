@@ -388,10 +388,25 @@ export async function runDomTests() {
                   activeLanes: 3,
                   lanes: ["a", "b", "c"],
                   hasMachineAgent: true,
-                  endpoints: [],
+                  endpoints: ["192.168.1.42:12879"],
                 },
               },
             ],
+            discoveredNodes: [
+              {
+                nodeId: "nd_machine_1",
+                handle: "mito-mac.local",
+                name: "Mac Studio Machine",
+                endpoints: ["192.168.1.42:12879"],
+                registeredAt: "2026-12-28T00:00:00Z",
+                visibility: "shared",
+                connected: false,
+                audience: { users: [], machines: [], groups: ["rm_1"] },
+              },
+            ],
+            roomMachines: {
+              rm_1: ["nd_machine_1"],
+            },
             fields: [
               {
                 id: "cf_stage_1",
@@ -429,9 +444,37 @@ export async function runDomTests() {
         assert(bobDot?.getAttribute("data-liveness") === "grace", "Bob grace dot");
         assert(
           machineRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "grace" &&
+            machineRow.textContent?.includes("@mito-mac.local") &&
             machineRow.textContent?.includes("3 lanes") &&
             machineRow.textContent?.includes("Machine Agent"),
-          "Machine row shows grace liveness, lane count, and Machine Agent badge",
+          "Machine row shows grace liveness, @handle, lane count, and Machine Agent badge",
+        );
+
+        // 3a. Clicking a Machine opens Machine Detail Inspector (addresses, lanes, endpoints, enrolled Channels)
+        click('[data-testid="machine-nd_machine_1"]');
+        await tick();
+        const machinePane = document.querySelector('[data-testid="machine-detail-pane"]');
+        assert(!!machinePane, "Clicking machine row opens machine-detail-pane");
+        assert(
+          document.querySelector('[data-testid="machine-direct-addr"]')?.textContent ===
+            "agent@mito-mac.local" &&
+            document.querySelector('[data-testid="machine-broadcast-addr"]')?.textContent ===
+              "agent@machine" &&
+            document.querySelector('[data-testid="machine-node-id"]')?.textContent ===
+              "nd_machine_1",
+          "Machine detail pane renders direct agent@<handle>, broadcast agent@machine, and nodeId",
+        );
+        assert(
+          machinePane.textContent?.includes("192.168.1.42:12879") &&
+            machinePane.textContent?.includes("稼働中 Lanes (3)") &&
+            !!document.querySelector('[data-testid="machine-open-room-rm_1"]'),
+          "Machine detail pane renders lanes, endpoints, and enrolled Channel link",
+        );
+        click('[data-testid="machine-detail-close"]');
+        await tick();
+        assert(
+          !document.querySelector('[data-testid="machine-detail-pane"]'),
+          "Closing machine detail returns to previous stage",
         );
         assert(
           fieldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "connected" &&
@@ -683,8 +726,9 @@ export async function runDomTests() {
           commands.at(-1)?.cmd === "setMyPresence" &&
             commands.at(-1)?.visibility === "shared" &&
             Array.isArray(commands.at(-1)?.audienceGroups) &&
+            commands.at(-1)?.audienceGroups.includes("usr_org1") &&
             commands.at(-1)?.audienceGroups.includes("rm_1"),
-          "door-shared sends setMyPresence(shared) with default group",
+          "door-shared sends setMyPresence(shared) with all joined orgs and channels",
         );
         await pushState({
           snapshot: {
@@ -694,8 +738,17 @@ export async function runDomTests() {
               visibility: "shared",
               audience: { users: [], machines: [], groups: ["rm_1"] },
             },
+            frontDoorShowPresence: false,
           },
         });
+        assert(
+          (document.querySelector('[data-testid="presence-exposure"]')?.textContent ?? "").includes("公開先: #Atelier"),
+          "presence-exposure previews shared audience targets",
+        );
+        assert(
+          (document.querySelector('[data-testid="presence-exposure"]')?.textContent ?? "").includes("/@mito: 非掲載"),
+          "presence-exposure reflects frontDoorShowPresence=false",
+        );
         click('[data-testid="audience-org-chronista"]');
         await tick();
         assert(
@@ -710,6 +763,23 @@ export async function runDomTests() {
         assert(
           commands.at(-1)?.cmd === "setMyPresence" && commands.at(-1)?.visibility === "public",
           "door-public sends setMyPresence(public)",
+        );
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            myPresence: {
+              summary: { statusText: "静かに作業中", app: "hub" },
+              visibility: "public",
+              audience: null,
+            },
+            frontDoorShowPresence: true,
+          },
+        });
+        const pubExposure = document.querySelector('[data-testid="presence-exposure"]')?.textContent ?? "";
+        assert(
+          pubExposure.includes("全員に表示（未ログイン含む）") &&
+            pubExposure.includes("公開ページにも表示中"),
+          "presence-exposure shows public reach and front door toggle ON state",
         );
 
         click('[data-testid="door-off"]');

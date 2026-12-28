@@ -15,6 +15,7 @@ use chronista_hub_lobby_core::auth::{
     TokenSet, TokenStore,
 };
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
+use chronista_hub_lobby_core::presence::{FilePresencePrefStore, PresencePrefStore};
 use chronista_hub_lobby_core::{
     Audience, CreateFieldRequest, HumanSummary, LobbyConfig, LobbyEngine, LobbyEvent,
     LobbySnapshot, OrganizationDetail, RoomDetail, StoreError, Visibility,
@@ -501,8 +502,11 @@ impl ActiveEngine {
         let _ = tokio::time::timeout(Duration::from_millis(250), self.worker).await;
 
         if clear_presence {
-            let _ =
-                tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.clear_my_presence()).await;
+            let _ = tokio::time::timeout(
+                ENGINE_STOP_TIMEOUT,
+                self.engine.leave_my_presence_for_logout(),
+            )
+            .await;
         }
         let _ = tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.shutdown()).await;
     }
@@ -513,6 +517,7 @@ pub struct LobbyBridgeHost {
     browser: Arc<dyn BrowserOpener>,
     token_store: Arc<FileTokenStore>,
     cursors: Arc<FileCursorStore>,
+    presence_prefs: Arc<FilePresencePrefStore>,
     out_tx: mpsc::UnboundedSender<HostPush>,
     self_tx: mpsc::UnboundedSender<ActorMsg>,
     rx: mpsc::UnboundedReceiver<ActorMsg>,
@@ -534,6 +539,7 @@ impl LobbyBridgeHost {
         let prefs = UiPrefs::load(&config.ui_prefs_path());
         let token_store = Arc::new(FileTokenStore::new(config.tokens_path()));
         let cursors = Arc::new(FileCursorStore::open(config.cursors_path())?);
+        let presence_prefs = Arc::new(FilePresencePrefStore::open(config.presence_prefs_path())?);
 
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let (self_tx, rx) = mpsc::unbounded_channel();
@@ -559,6 +565,7 @@ impl LobbyBridgeHost {
             browser,
             token_store,
             cursors,
+            presence_prefs,
             out_tx,
             self_tx: self_tx.clone(),
             rx,
@@ -610,6 +617,8 @@ impl LobbyBridgeHost {
         )
         .with_trust(self.config.trust_anchors.clone())
         .with_cursors(Arc::clone(&self.cursors) as Arc<dyn CursorStore>)
+        .with_presence_prefs(Arc::clone(&self.presence_prefs) as Arc<dyn PresencePrefStore>)
+        .with_auto_default_presence(true)
         .with_connect_timeout(self.config.connect_timeout)
         .with_reconnect(self.config.reconnect);
 

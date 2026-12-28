@@ -30,8 +30,8 @@ flowchart LR
 - **非ブロッキング起動と失効時の降格**: 起動時に `tokens.json` が存在すれば HTTP 検証を待たずに即座に `LobbyEngine` を起動し、オフライン時でもウィンドウ表示を妨げない。接続試行時の refresh で IdP が 4xx を返して `LobbyEvent::AuthenticationFailed` が届いた場合、別タスク（タイムアウト付き）で `AuthError::LoginRequired` を確認し、失効していればトークンを消去してエンジンを止め `loggedOut` に戻す。
 - **FIFO 管理 RPC ワーカー**: `ClaimInitialHandle`・`CreateOrg`・`CreateRoom`・`CreateField`・`DeleteField`・`SelectRoom`・`SendMessage` などの Unison RPC はエンジン世代ごとの単一 FIFO ワーカーチャネルに流す。`SelectRoom` と `MarkRead`（対象 `roomId` 付き）の順序逆転を防ぎつつ、actor ループ自体は塞がないため通信遅延中でも `CancelLogin`・`Logout`・スナップショット反映が即応する。
 - **ログアウトと終了の区別**:
-  - `Logout`: 短時間のタイムアウト付きで `clear_my_presence()` と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
-  - アプリ終了（メニュー Quit / `LoopDestroyed`）: タイムアウト付きで `LobbyEngine::shutdown()` のみを呼び、`tokens.json` と `cursors.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
+  - `Logout`: 短時間のタイムアウト付きで `leave_my_presence_for_logout()`（保存済み `presence-prefs.json` は保持）と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
+  - アプリ終了（メニュー Quit / `LoopDestroyed`）: タイムアウト付きで `LobbyEngine::shutdown()` のみを呼び、`tokens.json`・`cursors.json`・`presence-prefs.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
 
 ## セキュリティ境界
 
@@ -46,7 +46,7 @@ flowchart LR
 - 左サイドバーは上から `ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` の順に並べる。ユーザー向けの UI 表記は `Channel` / `Channels` に統一する（IPC コマンド名やプロトコル上の `roomId` は互換維持）。`Fields` セクションは `+ Field` 作成（全角チルダ `〜` / `～` の正規化、個人 / 管理 `@org` 名義、公開範囲、関連 Channel 指定）・削除・会場リンクを備え、永続台帳 `snapshot.fieldRecords`（LIVE 状態オーバーレイ済み）を優先表示し、空のとき（旧 Hub 接続時など）は揮発 `snapshot.fields` にフォールバックする。
 - `Audience.groups` には Hub サーバーの `ViewerContext.groups` と同じ識別子（Organization は `org.usrId`、Channel は `room.roomId`）を入れる。
 - アクティブ Room の表示中は、受信済みメッセージの最大 `seq` が `readSeq` を上回った時点で自動的に `markRead` を送る。
-- チャット入力欄は全体宛て `→ Machine Agent`（`agent@machine`）に加え、`activeRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を導出する。チップ未選択でも本文先頭が在籍 Machine の `@<handle>`（または一意な short host `@<host>`）に一致すれば `resolveMessageTarget` で `target` を補完し、人間メンバーへの `@mention` には反応しない。Machine 発言者は `senderHandle` → `machineHandles` → `senderId` の順で表示する（人間メンバーとは混同しない）。
+- チャット入力欄は全体宛て `→ Machine Agent`（`agent@machine`）に加え、`activeRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を導出する。チップ未選択でも本文先頭が在籍 Machine の `@<handle>`（または一意な short host `@<host>`）に一致すれば `resolveMessageTarget` で `target` を補完し、人間メンバーへの `@mention` には反応しない。Machine 発言者は `senderHandle` → `machineHandles` → `senderId` の順で表示する（人間メンバーとは混同しない）。左ペイン `Machines` の各行をクリックすると右メインペイン（狭幅時は単一カラム遷移）に Machine 詳細ビューを開き、`agent@<handle>` / `agent@machine` / `node_id` コピー、QUIC Relay 直結状態、稼働中 Lanes、Endpoints、参加中 Channel（クリックで `→ @<handle>` 選択済みで開く）および所有 Machine の未参加 Channel 追加を提供する。
 
 ## ウィンドウとトレイ常駐（macOS / Windows）
 
