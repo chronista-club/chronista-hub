@@ -32,7 +32,7 @@ wait_health() {
 
 NOW="2026-06-11T00:00:00Z"
 EVENT=$(cat <<JSON
-{"event_id":"ev_e2e_1","app_id":"creo-memories","kind":"resource.created","idempotency":"idem_e2e_1","emitted_at":"$NOW","resource":{"id":"atlas_e2e","type":"memories-atlas","path":"/creo-memories/atlas_e2e","handle":"mito","visibility":"public","payload":{"title":"E2E Atlas"},"createdAt":"$NOW","updatedAt":"$NOW"}}
+{"event_id":"ev_e2e_1","app_id":"creo-memories","actor_sub":"events-e2e","kind":"resource.created","idempotency":"idem_e2e_1","emitted_at":"$NOW","resource":{"id":"atlas_e2e","type":"memories-atlas","path":"/creo-memories/atlas_e2e","handle":"events-e2e","visibility":"public","payload":{"title":"E2E Atlas"},"createdAt":"$NOW","updatedAt":"$NOW"}}
 JSON
 )
 
@@ -43,6 +43,10 @@ AUTO_MIGRATE_ENABLED=true STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR"
 PID1=$!
 wait_health
 
+# イベントの handle は actor_sub 本人（または所属団体）の名義に限る。
+EVENTS_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJldmVudHMtZTJlIn0.sig'
+curl -fs -X PUT "http://127.0.0.1:$PORT/v1/me/handle" -H "Authorization: Bearer $EVENTS_JWT" -H 'Content-Type: application/json' -d '{"handle":"events-e2e"}' >/dev/null
+
 echo "==> POST /v1/events"
 curl -fs -X POST "http://127.0.0.1:$PORT/v1/events" \
   -H "Content-Type: application/json" \
@@ -50,8 +54,8 @@ curl -fs -X POST "http://127.0.0.1:$PORT/v1/events" \
   -d "$EVENT"; echo
 sleep 2
 
-echo "==> GET /v1/tree/@mito (before restart)"
-BEFORE=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$BEFORE"
+echo "==> GET /v1/tree/@events-e2e (before restart)"
+BEFORE=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@events-e2e"); echo "$BEFORE"
 echo "$BEFORE" | grep -q "atlas_e2e" || { echo "FAIL: resource not found before restart"; kill $PID1; exit 1; }
 
 # Synthetic unsigned identity is accepted only by the local StubVerifier.
@@ -75,8 +79,8 @@ STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR" CHRONISTA_HUB_PORT="$PORT
 PID2=$!
 wait_health
 
-echo "==> GET /v1/tree/@mito (after restart — must still contain atlas_e2e)"
-AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$AFTER"
+echo "==> GET /v1/tree/@events-e2e (after restart — must still contain atlas_e2e)"
+AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@events-e2e"); echo "$AFTER"
 curl -fs "$MAILBOX?after_seq=0&limit=1" -H "$AUTH" | jq -e '.lastSeq == 2 and .hasMore and .messages[0].seq == 1 and .messages[0].deleted and .messages[0].body == null and .messages[0].target == null'
 curl -fs "$MAILBOX?after_seq=1" -H "$AUTH" | jq -e '.lastSeq == 2 and (.hasMore | not) and .messages[0].body == "offline delivery" and .messages[0].target == "agent@machine"'
 curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"after restart"}' | jq -e '.seq == 3'
