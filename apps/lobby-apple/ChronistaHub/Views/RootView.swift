@@ -44,6 +44,19 @@ struct RootView: View {
         #if os(visionOS)
         .glassBackgroundEffect()
         #endif
+        .sheet(
+            isPresented: Binding(
+                get: { store.activeOtherProfile != nil },
+                set: { if !$0 { store.activeOtherProfile = nil } }
+            )
+        ) {
+            if let other = store.activeOtherProfile {
+                UserProfileSheet(store: store, subject: .other(other))
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .hubTheme(store.currentThemeSelection)
+            }
+        }
     }
 
     /// iPhone (compact) でルームチャットを開いている間は、下端にメッセージ入力欄とキーボードが来るので
@@ -74,25 +87,11 @@ struct RootView: View {
 
     private var appHeader: some View {
         CreoHeader {
-            VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                Text("Chronista Hub")
-                    .creoText(.titleCard)
-                    .foregroundStyle(theme.textPrimary)
-                if store.hostState.auth.status == .loggedIn {
-                    HStack(spacing: CreoUITokens.spacingXs) {
-                        PresenceDotView(
-                            connection: store.snapshot.connection,
-                            visibility: store.snapshot.myPresence?.visibility
-                        )
-                        Text(HubStore.connectionLabel(store.snapshot.connection))
-                            .creoText(.bodyCaption)
-                            .foregroundStyle(theme.textSecondary)
-                    }
-                }
-            }
+            HubBrandIconView()
         } actions: {
-            // テーマ切替は downEdge へ移したので、未ログイン時はメニュー自体を出さない。
+            // テーマ切替は downEdge へ移したので、未ログイン時はメニュー・ステータスピル自体を出さない。
             if store.hostState.auth.status == .loggedIn {
+                HeaderStatusPillButton(store: store)
                 CreoMenu {
                     Image(systemName: "ellipsis.circle")
                         .creoText(.titleCard)
@@ -122,5 +121,106 @@ struct RootView: View {
         .padding(.horizontal, CreoUITokens.spacingM)
         .padding(.vertical, CreoUITokens.spacingXs)
         .background(isError ? theme.semanticErrorSubtle : theme.semanticInfoSubtle)
+    }
+}
+
+struct HeaderStatusPillButton: View {
+    @ObservedObject var store: HubStore
+    var presentsPopover: Bool = true
+    @Environment(\.creoTheme) private var theme
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+
+    private var usesWideLayout: Bool {
+        #if os(visionOS)
+        true
+        #else
+        horizontalSizeClass != .compact
+        #endif
+    }
+
+    var body: some View {
+        let pill = store.headerStatusPill
+        let button = Button {
+            store.activeOtherProfile = nil
+            store.showSelfProfile.toggle()
+        } label: {
+            HStack(spacing: 6) {
+                PresenceDotView(
+                    connection: store.snapshot.connection,
+                    visibility: store.snapshot.myPresence?.visibility
+                )
+                .accessibilityHidden(true)
+
+                HStack(spacing: 5) {
+                    Text(pill.leadText)
+                        .font(.system(size: CreoUITokens.typographySizeS, weight: .semibold))
+                        .foregroundStyle(pill.isWarning ? theme.semanticWarning : theme.textPrimary)
+                        .lineLimit(1)
+                        .layoutPriority(1)
+
+                    if let sub = pill.subText {
+                        Text("·")
+                            .font(.system(size: CreoUITokens.typographySizeXs))
+                            .foregroundStyle(theme.textTertiary)
+                        Text(sub)
+                            .font(.system(size: CreoUITokens.typographySizeXs))
+                            .foregroundStyle(theme.textSecondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                            .layoutPriority(0)
+                    }
+                }
+
+                if pill.hasPendingDraft {
+                    Circle()
+                        .fill(theme.brandPrimary)
+                        .frame(width: 6, height: 6)
+                }
+
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(store.showSelfProfile ? theme.brandPrimary : theme.textSecondary)
+                    .rotationEffect(.degrees(store.showSelfProfile ? 180 : 0))
+            }
+            .padding(.leading, 8)
+            .padding(.trailing, 11)
+            .padding(.vertical, 6)
+            .background(store.showSelfProfile ? theme.surfaceBgSubtle : theme.surfaceSurface)
+            .clipShape(Capsule())
+            .overlay(
+                Capsule()
+                    .stroke(
+                        store.showSelfProfile ? theme.brandPrimary : theme.surfaceBorder,
+                        lineWidth: 1
+                    )
+            )
+            .frame(
+                minWidth: CreoUITokens.layoutTargetTap,
+                minHeight: CreoUITokens.layoutTargetTap
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(pill.accessibilityLabel)
+        .accessibilityValue(pill.accessibilityValue)
+        .accessibilityHint("ステータスと公開範囲を編集します")
+
+        if presentsPopover {
+            button.popover(isPresented: $store.showSelfProfile, arrowEdge: .top) {
+                UserProfileSheet(store: store, subject: .me)
+                    .frame(
+                        minWidth: usesWideLayout ? 360 : nil,
+                        idealWidth: usesWideLayout ? 380 : nil,
+                        idealHeight: usesWideLayout ? 440 : nil
+                    )
+                    .presentationCompactAdaptation(.sheet)
+                    .presentationDetents([.medium, .large])
+                    .presentationDragIndicator(.visible)
+                    .hubTheme(store.currentThemeSelection)
+            }
+        } else {
+            button
+        }
     }
 }
