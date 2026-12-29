@@ -1,7 +1,7 @@
 # 06. Apple ロビー（`apps/lobby-apple` / `crates/chronista-hub-lobby-ffi`）
 
-> **Status**: Active
-> **Related**: [spec 03](../spec/03-unison-lobby.md)、[design 04](./04-unison-lobby-core.md)、[design 05](./05-lobby-desktop.md)、[guide 05](../guide/05-lobby-apple.md)
+> **Status**: Active（Status log 参照）
+> **Related**: [spec 03](../spec/03-unison-lobby.md)、[design 04](./04-unison-lobby-core.md)、[design 05](./05-lobby-desktop.md)、[guide 05](../guide/05-lobby-apple.md)、`mem_1CiW4meQG11hKzDyVMjumu`（ヘッダ統合ステータス・UserProfileSheet）
 > **対象**: `crates/chronista-hub-lobby-ffi`、`apps/lobby-apple`（アプリ名 `Chronista Hub`、Bundle ID `tech.anycreative.hub`）
 
 ## 構成
@@ -37,7 +37,7 @@ flowchart LR
 
 ## セキュリティ境界
 
-- **外部 URL 検証（`validate_external_url` / `check_apple_external_url` / `field_venue_url`）**: `ASWebAuthenticationSession` や外部ブラウザ（`/settings`・`/@handle~slug` 会場案内）に渡す URL は必ず `reqwest::Url` で検証し、制御文字を拒否した上で `https://<host>` または loopback（`http://127.0.0.1` / `http://localhost` / `http://[::1]`）のみを許可する。`AppleHubController::field_venue_url` はさらに `@<handle>~<slug>` の構文（`/`・`?`・`#`・空白・制御文字禁止）を検証してから `public_web_url` に結合する。
+- **外部 URL 検証（`validate_external_url` / `check_apple_external_url` / `field_venue_url` / `HubStore.frontDoorUrl`）**: `ASWebAuthenticationSession` や外部ブラウザ（`/settings`・`/@handle` 玄関ページ・`/@handle~slug` 会場案内）に渡す URL は必ず検証し、制御文字を拒否した上で `https://<host>` または loopback（`http://127.0.0.1` / `http://localhost` / `http://[::1]`）のみを許可する。`AppleHubController::field_venue_url` は `@<handle>~<slug>` の構文を、`HubStore.frontDoorUrl` はサーバーの `canonical_handle`（`^[a-z0-9][a-z0-9-]{0,30}$`：小文字英数字とハイフンのみ・先頭ハイフン禁止・最大 31 文字）と同じ規則で `@<handle>` を検証してから基底 URL に結合し、`check_apple_external_url` を通す。
 - **TLS 検証省略の loopback 限定（fail-closed）**: `insecure_local_tls` が `true` のとき、接続先 `unison_endpoint` が `127.0.0.1` / `localhost` / `[::1]` でなければ初期化自体を `InvalidConfig` エラーで拒否する。
 
 ## UI・テーマ・空間表示
@@ -47,14 +47,25 @@ flowchart LR
 Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge`（一覧）、`center`（ログイン・会話）、`downEdge`（テーマ切替）で構成する。これは Web の `CUEdgeShell`、Rust / GPUI の `CreoEdgeShell` と同じ役割分担とする。端末ごとに独自の領域名や色体系を増やさない。
 
 - iPhone の compact 幅では一覧と会話を `center` で切り替える。iPad / visionOS では一覧を `leftEdge` に置く。
-- アプリ操作は `CreoHeader` と `CreoMenu` にまとめ、更新・ログアウトを横一列に押し込まない。未ログイン時は項目が無いのでメニュー自体を出さない。
+- `upEdge` の `CreoHeader` 左端には文字列タイトルではなく純ベクター描画のブランドアイコン `HubBrandIconView`（案 M3 Metaball Tetrahedron、`32×32pt`、`accessibilityLabel("Chronista Hub")`）を配置して横幅を確保し、右端には統合ステータスピル `HeaderStatusPillButton` と `CreoMenu`（更新・ログアウト）を並べる。未ログイン時はピルとメニューを出さない。
+- `HeaderStatusPillButton` は `[2軸ドット] @handle〔· 一言〕▾`（再接続中・未接続時は接続状態ラベルを先頭に `@handle` を併記、`@handle` 未取得時は `@handle 未設定` を警告色で表示、未保存ドラフト時はドットを付与）を 1 行ピルで表示する。公開範囲の文字ラベル（指定公開・全体公開など）は 2 軸ドットのリング表現に委ねて視覚上は省略し、VoiceOver 用の `accessibilityValue` には公開範囲・接続状態・未保存有無をすべて含める。タップ領域は `CreoUITokens.layoutTargetTap`（44pt 以上）を保つ。
 - テーマ切替は `downEdge` 右端の `HubThemeMenu`（`CreoIcon(.palette)` + `スタイル · モード`、44pt 以上のタップ領域）に一本化する。メニューは `外観モード`（システム / ライト / ダーク）と `テーマ`（6 スタイル）の 2 つの inline `Picker`（チェックと VoiceOver の選択状態を OS 標準で出す）。iPhone（compact）でルームチャットを開いている間は、下端の入力欄・キーボードと競合しないよう `downEdge` を畳む（HIG）。背景はホームインジケータ領域まで `surfaceBgSubtle` で伸ばす。
 - ログインは `CreoCard` と `CreoButton` を使い、短い表示領域や Dynamic Type ではスクロールして操作へ到達できるようにする。
 - 通信・認証・Room 選択の状態は引き続き `HubStore` / Rust コアが所有する。レイアウトのために第二の状態を作らない。
 
-- **`CreoUI` 6 スタイル × 外観モード 3 択**: ローカル Swift Package `CreoUI`（`apps/lobby-apple/scripts/prepare-apple-deps.sh` が `.deps/creo-ui-swift` へリンク）の `CreoThemeFamily` 6 種（Old School / Creo / Sora / Contrast / Tale / Ichimi）× `system` / `light` / `dark` を `HubThemeSelection` として扱い、保存値 `{family}-{mode}`（18 値、既定 `oldschool-dark`）を `ui-prefs.json` に永続化する。適用は `hubTheme(_:)`（App ルートと `.sheet`）に集約し、`system` は `preferredColorScheme(nil)` + `colorScheme` からの light / dark 解決で OS 外観に追従、`light` / `dark` は固定テーマ + 固定の color scheme。mode で View を分岐させず environment だけを差し替える（子の `@State` を保つため）。
-- **アダプティブレイアウト**: Apple Vision Pro および iPad（regular width）では左カラム（`ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` の 5 セクション）と右カラム（Channel チャット）の 2 カラム分割とし、iPhone（compact width）では一覧と Channel チャットを単一カラムで切り替える。ユーザー向け UI 表記は Desktop・Web と揃えて `Channel` / `Channels` に統一する。visionOS ではウインドウに `.glassBackgroundEffect()` を適用し、視線とピンチ操作に適したタップ領域を確保する。
-- **Fields 2 層表示と台帳操作**: `SidebarView` の `Fields` セクションは `+ Field` 作成（`HubStore.normalizeFieldSlug` による全角チルダ `〜` / `～` 正規化、名義・公開範囲・関連 Channel 選択）・会場 Safari 起動・管理者削除を備え、永続台帳 `snapshot.fieldRecords`（`.connected` / `.grace` / `.offline` を `PresenceDotView` で表示）を優先し、空のときは `snapshot.fields` にフォールバックする。
-- **在席ドットの2軸表示**: `PresenceDotView` の中心は接続状態、外周リングは `AppleVisibility` を表す。`nil` は在席オフ（消灯＋薄い輪）、private は細い輪、shared は破線、public は連続線。20pt の領域を保ち、状態遷移で一覧を揺らさない。選択肢のプレビュー・ヘッダー・People / Machines / Fields の一覧はこの部品を共有する。ヘッダーは公開先選択途中の `doorPickerMode` ではなく、確定済み `snapshot.myPresence` を参照する。ステータスカード下部には `HubStore.presenceExposure` による公開見え方サマリ（公開範囲・表示内容・`/@handle` 掲載有無・未保存ヒント）を表示する。
+- **`CreoUI` 6 スタイル × 外観モード 3 択**: ローカル Swift Package `CreoUI`（`apps/lobby-apple/scripts/prepare-apple-deps.sh` が `.deps/creo-ui-swift` へリンク）の `CreoThemeFamily` 6 種（Old School / Creo / Sora / Contrast / Tale / Ichimi）× `system` / `light` / `dark` を `HubThemeSelection` として扱い、保存値 `{family}-{mode}`（18 値、既定 `oldschool-dark`）を `ui-prefs.json` に永続化する。適用は `hubTheme(_:)`（App ルートと `.sheet` / `.popover`）に集約し、`system` は `preferredColorScheme(nil)` + `colorScheme` からの light / dark 解決で OS 外観に追従、`light` / `dark` は固定テーマ + 固定の color scheme。mode で View を分岐させず environment だけを差し替える（子の `@State` を保つため）。
+- **アダプティブレイアウトと 5 セクション見出しアイコン**: `SidebarView` は常設ステータスカードを持たず、`People`（`person.2`）→ `Machines`（`cpu`）→ `Fields`（`cube.transparent`）→ `Channels`（`bubble.left`）→ `Organizations`（`person.2.circle`）の 5 セクション（`SidebarSection`）から始まる。Apple Vision Pro および iPad（regular width）では左カラム（一覧）と右カラム（Channel チャット / Machine 詳細）の 2 カラム分割とし、iPhone（compact width）では一覧と詳細面を単一カラムで切り替える。ユーザー向け UI 表記は Desktop・Web と揃えて `Channel` / `Channels` に統一する。visionOS ではウインドウに `.glassBackgroundEffect()` を適用し、視線とピンチ操作に適したタップ領域を確保する。
+- **共通骨格の `UserProfileSheet`（シート / Popover）**: ヘッダのステータスピルまたは `People` 行をタップすると、自分（`.me`）と別ユーザ（`.other(AppleHumanEntry)`）でヘッダ骨格（`CreoAvatar` イニシャル + 表示名 + `@handle` + アクション）を共有する `UserProfileSheet` を開く。自分モードは `HeaderStatusPillButton` 起点の `.popover` に `.presentationCompactAdaptation(.sheet)` と `.presentationDetents([.medium, .large])` を組み合わせ、iPad / visionOS では吹き出し Popover、iPhone ではハーフシートとして表示する。自分モードのステータス入力は一言欄（`statusDraft`）+「更新」のみとし、手動 `app` 欄は設けない（送信時は `app: nil`）。初回ログインで `@handle` が未設定のときは見落としを防ぐためセッションあたり一度だけ自動で開く。別ユーザモードは在席状態と一言を表示し、Channel / Org 等から `@handle` が解決できる場合は `/@<handle>` 公開プロフィール（玄関）を起動できる。
+- **Fields 2 層表示と台帳操作**: `SidebarView` の `Fields` セクションは `+ Field` 作成（`HubStore.normalizeFieldSlug` による全角チルダ `〜` / `～` 正規化、名義・公開範囲・関連 Channel 選択）・会場 Safari 起動・管理者削除を備え、永続台帳 `snapshot.fieldRecords`（`.connected` / `.grace` / `.offline` を `PresenceDotView` で表示）を優先し、未一致の LIVE `snapshot.fields` を併記する。
+- **在席ドットの2軸表示**: `PresenceDotView` の中心は接続状態、外周リングは `AppleVisibility` を表す。`nil` は在席オフ（消灯＋薄い輪）、private は細い輪、shared は破線、public は連続線。20pt の領域を保ち、状態遷移で一覧を揺らさない。選択肢のプレビュー・ヘッダーピル・People / Machines / Fields の一覧はこの部品を共有する。ヘッダーピルは公開先選択途中の `doorPickerMode` ではなく、確定済み `snapshot.myPresence` を参照する。`UserProfileSheet` 下部には `HubStore.presenceExposure` による公開見え方サマリ（公開範囲・表示内容・`/@handle` 掲載有無・未保存ヒント）を表示する。
 - **Reduce Motion 対応**: `PresenceDotView` は `@Environment(\.accessibilityReduceMotion)` を参照し、`grace`（猶予中）を通常時は緩やかな明滅、視差効果を減らす設定時はアニメーションなしの中空リングで表現する。
 - **Machine Agent 宛先チップ・名前解決・Machine 詳細ビュー**: `RoomChatView` と `HubDisplayNames` は `AppleRoomDetail.machineHandles` から在籍 Machine ごとの `→ @<handle>` チップ（`agent@<handle>`）を `→ Machine Agent`（`agent@machine`）と並べて表示し、チップ未選択時は本文先頭の `@<handle>` / 一意な `@<host>` から `target` を導出する。Machine の発言者名は `senderHandle` → `machineHandles` → `senderId` の順で解決し、人間の `me` / `members` とは分離する。`SidebarView` の `Machines` 行をタップすると `MachineDetailView`（iPad / visionOS は右ペイン、iPhone は単一カラム遷移）を開き、`agent@<handle>` / `agent@machine` / `node_id` コピー、QUIC Relay 直結状態、稼働中 Lanes、Endpoints、参加中 Channel への `→ @<handle>` 付きジャンプ、所有 Machine の未参加 Channel 追加を行える。
+
+## やってはいけない
+
+- **`Assets.xcassets` だけに共通画像を追加しない**: `project.yml` で `ChronistaHubVision` は `Assets.xcassets` を除外して `AssetsVision.xcassets` を使うため、iOS 側カタログだけに画像を置くと visionOS で欠落する。ブランドマークのような共通図案は `HubBrandIconView` のような純ベクター SwiftUI 部品にするか、`make-appicons.swift` で両ターゲット分を生成する。
+- **モーダルシート / Popover で `.hubTheme(...)` と `notice` 表示を省かない**: ハーフシート表示中は背面 `RootView` の通知バナーが隠れるため、シート内の操作（`@handle` 取得や表示名保存など）のエラーが伝わるよう `UserProfileSheet` / `RoomDetailSheet` 内にも `notice` バナーと `.hubTheme(store.currentThemeSelection)` を適用する。
+
+## Status log
+
+- 2026-12-29 (`mem_1CiW4meQG11hKzDyVMjumu`): `upEdge` 左上を `HubBrandIconView`（ブランドアイコン 1 個）へ置換し、右上に接続状態と統合した `HeaderStatusPillButton`（公開範囲文字列省略・一言併記）を配置。常設ステータスカードを `SidebarView` から撤去して自分・別ユーザ共通骨格の `UserProfileSheet`（iPhone ハーフシート / iPad・visionOS Popover、手動 `app` 欄撤去）へ移行し、5 セクション見出し先頭アイコン（`person.2` / `cpu` / `cube.transparent` / `bubble.left` / `person.2.circle`）を追加。

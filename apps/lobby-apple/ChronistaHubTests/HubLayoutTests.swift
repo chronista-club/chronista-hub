@@ -1,3 +1,4 @@
+// Action: mem_1CiW4meQG11hKzDyVMjumu
 import CreoUI
 import SwiftUI
 import XCTest
@@ -66,6 +67,125 @@ final class HubLayoutTests: XCTestCase {
         let size = controller.sizeThatFits(in: CGSize(width: 400, height: 200))
         XCTAssertGreaterThanOrEqual(size.height, CreoUITokens.layoutTargetTap - 0.5)
         XCTAssertGreaterThanOrEqual(size.width, CreoUITokens.layoutTargetTap - 0.5)
+        await store.shutdown()
+    }
+
+    func testSidebarSectionsUseApprovedIconsAndExistInSFSymbols() {
+        XCTAssertEqual(
+            SidebarSection.allCases,
+            [.people, .machines, .fields, .channels, .organizations]
+        )
+        XCTAssertEqual(SidebarSection.people.systemImage, "person.2")
+        XCTAssertEqual(SidebarSection.machines.systemImage, "cpu")
+        XCTAssertEqual(SidebarSection.fields.systemImage, "cube.transparent")
+        XCTAssertEqual(SidebarSection.channels.systemImage, "bubble.left")
+        XCTAssertEqual(SidebarSection.organizations.systemImage, "person.2.circle")
+
+        for section in SidebarSection.allCases {
+            XCTAssertNotNil(
+                UIImage(systemName: section.systemImage),
+                "SF Symbol '\(section.systemImage)' must exist on iOS runtime"
+            )
+        }
+    }
+
+    func testBrandIconAndHeaderStatusPillMeetMinimumTapTargetAndFitNarrowHeader() async throws {
+        let iconController = UIHostingController(rootView:
+            HubBrandIconView().creoTheme(.oldschoolDark)
+        )
+        let iconSize = iconController.sizeThatFits(in: CGSize(width: 100, height: 100))
+        XCTAssertEqual(iconSize.width, 32, accuracy: 0.5)
+        XCTAssertEqual(iconSize.height, 32, accuracy: 0.5)
+
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: directory.path))
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.connection = .connected
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        state.snapshot.myPresence = AppleDesiredPresence(
+            statusText: "とても長い一言ステータスを入力しても320pt幅のヘッダからはみ出さずに省略されることを確認するテスト",
+            app: nil,
+            visibility: .shared,
+            audience: AppleAudience(users: [], machines: [], groups: [])
+        )
+        store.applyHostState(state)
+
+        let pillController = UIHostingController(rootView:
+            HeaderStatusPillButton(store: store, presentsPopover: false)
+                .creoTheme(.oldschoolDark)
+        )
+        let pillSize = pillController.sizeThatFits(in: CGSize(width: 220, height: 80))
+        XCTAssertGreaterThanOrEqual(pillSize.height, CreoUITokens.layoutTargetTap - 0.5)
+        XCTAssertGreaterThanOrEqual(pillSize.width, CreoUITokens.layoutTargetTap - 0.5)
+        XCTAssertLessThanOrEqual(pillSize.width, 221, "Pill must truncate long one-liners within narrow header")
+
+        let rootController = UIHostingController(rootView:
+            RootView(store: store)
+                .environment(\.horizontalSizeClass, .compact)
+                .creoTheme(.oldschoolDark)
+        )
+        let rootSize = rootController.sizeThatFits(in: CGSize(width: 320, height: 568))
+        XCTAssertLessThanOrEqual(rootSize.width, 321, "Full RootView header must fit within 320pt compact width")
+
+        await store.shutdown()
+    }
+
+    func testUserProfileSheetRendersSelfAndOtherModesWithinMediumSheetViewport() async throws {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: directory.path))
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        store.applyHostState(state)
+
+        let selfSheet = UIHostingController(rootView:
+            UserProfileSheet(store: store, subject: .me)
+                .creoTheme(.oldschoolDark)
+        )
+        let selfSize = selfSheet.sizeThatFits(in: CGSize(width: 375, height: 420))
+        XCTAssertLessThanOrEqual(selfSize.width, 376)
+
+        let otherEntry = AppleHumanEntry(
+            id: "usr_mito",
+            owner: "usr_mito",
+            visibility: .public,
+            audience: nil,
+            liveness: .connected,
+            graceUntil: nil,
+            updatedAt: 1,
+            app: nil,
+            statusText: "サウンド調整中"
+        )
+        let otherSheet = UIHostingController(rootView:
+            UserProfileSheet(store: store, subject: .other(otherEntry))
+                .creoTheme(.oldschoolDark)
+        )
+        let otherSize = otherSheet.sizeThatFits(in: CGSize(width: 375, height: 420))
+        XCTAssertLessThanOrEqual(otherSize.width, 376)
+
         await store.shutdown()
     }
 }
