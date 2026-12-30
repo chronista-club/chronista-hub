@@ -44,7 +44,7 @@ open "target/release/bundle/Chronista Hub.app"
 | 環境変数 | 既定値 | 用途 |
 |---|---|---|
 | `CHRONISTA_HUB_UNISON_ENDPOINT` | `hub.chronista.club:12879` | Hub の Unison（QUIC）接続先 `host:port` |
-| `CHRONISTA_HUB_PUBLIC_URL` | `https://hub.chronista.club` | `/settings` を外部ブラウザで開く際の基底 URL |
+| `CHRONISTA_HUB_PUBLIC_URL` | `https://hub.chronista.club` | `/settings`・`/@<handle>` 玄関・`/@<handle>~<slug>` 会場ページを外部ブラウザで開く際の基底 URL |
 | `CREO_ID_ISSUER` | `https://id.creo-memories.in/` | Creo ID の OIDC issuer |
 | `CREO_ID_AUDIENCE` | `https://hub.chronista.club` | OAuth2 `audience` |
 | `CHRONISTA_HUB_CLIENT_ID` | `KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm` | PKCE 用の公開ネイティブ `client_id` |
@@ -80,7 +80,7 @@ CHRONISTA_HUB_DESKTOP_DATA_DIR="./data/lobby-dev" \
 
 ## 他アプリのサイドバーへの埋め込み（`<LobbySurface />`）
 
-`<LobbySurface />` は `window.ipc` に直結せず、`LobbyBridge` アダプタだけを受け取る。`gfp-app` や `vp-app` の WebView 内に埋め込む場合は `embedded={true}` を渡すと、`document.documentElement` のテーマを書き換えずに `.lobby-surface` コンテナ単位でテーマとコンテナクエリ（幅 680px 以下で 1 カラム切替）が効く。下端のテーマ切替（`ThemeMenu`）のスタイルは別ファイルなので、`./styles.css` に加えて `./theme-menu.css` も読み込む。
+`<LobbySurface />` は `window.ipc` に直結せず、`LobbyBridge` アダプタだけを受け取る。`gfp-app` や `vp-app` の WebView 内に埋め込む場合は `embedded={true}` を渡すと、`document.documentElement` のテーマを書き換えずに `.lobby-surface` コンテナ単位でテーマとコンテナクエリ（幅 680px 以下で 1 カラム切替およびプロフィール Popover のボトムハーフシート適応）が効く。下端のテーマ切替（`ThemeMenu`）のスタイルは別ファイルなので、`./styles.css` に加えて `./theme-menu.css` も読み込む。
 
 ```tsx
 import { LobbySurface, type LobbyBridge } from "@chronista-club/lobby-ui";

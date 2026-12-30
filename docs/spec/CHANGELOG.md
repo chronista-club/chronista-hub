@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+デスクトップ（`apps/lobby-desktop`）および iPhone / iPad / visionOS（`apps/lobby-apple`）ロビーのヘッダ統合ステータス・ブランドアイコン・共通骨格プロフィール Popover / シートに対応（[spec 03](./03-unison-lobby.md)、[spec 07](./07-fields.md)、`mem_1CiW4meQG11hKzDyVMjumu`、`mem_1CiWLgmjGDS2FqzRZmqXz2`）。Unison protocol・REST・DB は不変。
+
+### Changed
+
+- ロビーアプリ（Desktop / iOS / visionOS）のトップバー（`upEdge`）左上を文字列タイトルからブランドアイコン 1 個（案 M3 Metaball Tetrahedron、`32×32`）へ置換し、右上に接続状態と自己ステータスを統合したピル（`[2軸リングドット] @handle〔· 一言〕▾`、公開範囲の文字ラベルは視覚上省略し支援技術ラベルに保持）と `⋯` メニュー（`更新`・`ログアウト`）を配置。
+- ロビー左サイドバーから常設 `ステータス` カードと手動 `app` 入力欄を撤去し、自分・別ユーザで骨格を共有するプロフィール Popover / ハーフシート（別ユーザの `/@<handle>` 玄関起動対応）へ集約。左サイドバーは `People` → `Machines` → `Fields` → `Channels` → `Organizations` の 5 セクション（各見出し先頭アイコン付き）から始まる構成に更新。
+
 Phase 0 セキュリティ封鎖 — イベント・relay・Node 登録の主体拘束（`mem_1CiUUGikvo1rt3yH3Ju1v6`、監査 `mem_1CiU6wpZh44aDWwa29vh1c`）。DB migration `021_hub_event_publisher_checked.surql`（additive）。
 
 ### Security
