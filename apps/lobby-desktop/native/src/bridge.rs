@@ -105,6 +105,41 @@ pub fn open_field_venue_url(
     open_external_url(opener, &url)
 }
 
+pub fn validate_canonical_user_handle(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim_ascii();
+    if trimmed.is_empty()
+        || !trimmed.is_ascii()
+        || trimmed
+            .chars()
+            .any(|c| c.is_control() || c.is_whitespace() || matches!(c, '/' | '?' | '#' | '\\'))
+    {
+        return Err("invalid user handle".into());
+    }
+    let clean = trimmed
+        .strip_prefix('@')
+        .unwrap_or(trimmed)
+        .to_ascii_lowercase();
+    let mut bytes = clean.bytes();
+    let first_ok = bytes
+        .next()
+        .is_some_and(|b| b.is_ascii_lowercase() || b.is_ascii_digit());
+    let rest_ok = bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+    if !first_ok || !rest_ok || clean.len() > 31 {
+        return Err("invalid user handle".into());
+    }
+    Ok(clean)
+}
+
+pub fn open_front_door_url(
+    opener: &dyn BrowserOpener,
+    public_web_url: &str,
+    handle: &str,
+) -> Result<Url, String> {
+    let clean = validate_canonical_user_handle(handle)?;
+    let url = format!("{}/@{}", public_web_url.trim_end_matches('/'), clean);
+    open_external_url(opener, &url)
+}
+
 #[derive(Debug, Default)]
 pub struct SystemBrowserOpener;
 
@@ -337,6 +372,10 @@ pub enum UiCommand {
     #[serde(rename_all = "camelCase")]
     OpenFieldWeb {
         canonical_address: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    OpenFrontDoorWeb {
+        handle: String,
     },
     Console {
         level: String,
@@ -1066,6 +1105,11 @@ impl LobbyBridgeHost {
                 .map(|_| ());
                 self.reply(req_id, res);
             }
+            UiCommand::OpenFrontDoorWeb { handle } => {
+                let res = open_front_door_url(&*self.browser, &self.config.public_web_url, &handle)
+                    .map(|_| ());
+                self.reply(req_id, res);
+            }
             UiCommand::StartLogin => {
                 let res = self.begin_pkce_login().await;
                 self.reply(req_id, res);
@@ -1462,6 +1506,7 @@ async fn execute_engine_command(
         | UiCommand::Logout
         | UiCommand::OpenSettings
         | UiCommand::OpenFieldWeb { .. }
+        | UiCommand::OpenFrontDoorWeb { .. }
         | UiCommand::Console { .. } => Ok(()),
     }
 }
@@ -1561,6 +1606,45 @@ mod tests {
             *opener.opened.lock().unwrap(),
             vec!["https://hub.chronista.club/@anycreative~party2027".to_string()]
         );
+    }
+
+    #[test]
+    fn open_front_door_url_validator_matches_server_canonical_handle_and_rejects_injection() {
+        let opener = RecordingOpener::default();
+        let url1 = open_front_door_url(&opener, "https://hub.chronista.club/", "mito")
+            .expect("valid handle must open");
+        assert_eq!(url1.as_str(), "https://hub.chronista.club/@mito");
+
+        let url2 = open_front_door_url(&opener, "https://hub.chronista.club", "@mito-")
+            .expect("trailing hyphen handle must open");
+        assert_eq!(url2.as_str(), "https://hub.chronista.club/@mito-");
+
+        let h31 = "a".repeat(31);
+        let url3 = open_front_door_url(&opener, "https://hub.chronista.club", &h31)
+            .expect("31-char handle must open");
+        assert_eq!(url3.as_str(), format!("https://hub.chronista.club/@{h31}"));
+
+        let h32 = "a".repeat(32);
+        for bad in [
+            "",
+            "@",
+            "@@mito",
+            "-bad",
+            h32.as_str(),
+            "K",
+            "\u{FEFF}mito",
+            "\u{00A0}mito",
+            "mito/../settings",
+            "mito?redirect=evil",
+            "mito#frag",
+            "mito space",
+            "mito\n--evil",
+        ] {
+            assert!(
+                open_front_door_url(&opener, "https://hub.chronista.club", bad).is_err(),
+                "must reject invalid user handle: {bad}"
+            );
+        }
     }
 
     #[tokio::test]

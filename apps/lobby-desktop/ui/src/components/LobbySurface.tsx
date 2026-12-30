@@ -2,6 +2,8 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
+  flush,
   For,
   onCleanup,
   onSettled,
@@ -9,7 +11,6 @@ import {
 } from "solid-js";
 import type {
   ActiveRoom,
-  ConnectionStatus,
   FieldEntry,
   FieldRecord,
   HumanEntry,
@@ -24,9 +25,11 @@ import type {
 } from "../bridge";
 import {
   atHandle,
+  avatarInitials,
   canManageField,
   canManageOrg,
   defaultPresenceGroups,
+  describeHeaderStatusPill,
   describeHubError,
   describePresenceExposure,
   enrolledMachineHandles,
@@ -35,6 +38,8 @@ import {
   fieldSlugPlaceholder,
   inviteeLabel,
   inviteLabel,
+  isValidCanonicalHandle,
+  knownHandleForUser,
   memberLabel,
   normalizeFieldSlug,
   resolveMachineInspector,
@@ -59,17 +64,173 @@ export interface LobbySurfaceProps {
 
 type DoorMode = "off" | Visibility;
 
-function connectionLabel(conn: ConnectionStatus): string {
-  switch (conn.state) {
-    case "connected":
-      return "接続中";
-    case "connecting":
-      return "接続しています…";
-    case "reconnecting":
-      return `再接続中 (${conn.attempt})`;
-    case "disconnected":
-      return "未接続";
-  }
+type TopOverlay =
+  | { kind: "none" }
+  | { kind: "hubMenu" }
+  | { kind: "selfProfile" }
+  | { kind: "otherProfile"; entry: HumanEntry };
+
+/** `assets/brand/source.svg` と完全一致する案 M3 Metaball Tetrahedron のフレームパス（256 viewBox）。 */
+const HUB_METABALL_PATH =
+  "M106.2 9.1C103.5 9.6 99.9 10.6 97.2 12.0C94.5 13.3 92.0 15.1 89.9 17.4C87.8 19.6 85.8 22.5 84.5 25.5C83.2 28.5 82.3 32.0 82.2 35.5C82.1 39.0 82.9 43.2 83.9 46.4C84.9 49.6 87.1 51.5 88.3 54.6C89.5 57.6 91.0 61.4 90.8 64.5C90.7 67.6 88.5 70.3 87.2 73.2C85.9 76.1 84.5 78.9 83.1 81.8C81.7 84.6 80.4 87.4 79.0 90.2C77.7 93.1 76.2 96.2 74.8 99.0C73.5 101.8 72.3 104.4 70.9 107.3C69.5 110.1 68.2 113.6 66.6 116.2C64.9 118.8 63.7 121.6 60.9 123.0C58.2 124.5 53.4 124.1 50.0 125.0C46.7 125.8 43.7 126.6 41.0 128.1C38.2 129.6 35.7 131.7 33.7 133.9C31.7 136.2 30.0 138.5 28.8 141.6C27.7 144.7 26.6 148.9 26.6 152.5C26.6 156.1 27.7 160.3 28.9 163.4C30.0 166.4 31.7 168.7 33.7 171.0C35.7 173.2 38.2 175.3 41.0 176.8C43.7 178.2 46.6 179.5 50.0 179.9C53.5 180.3 58.4 180.0 61.8 179.2C65.3 178.5 67.7 176.4 70.8 175.1C73.8 173.9 76.9 171.9 79.9 172.0C83.0 172.1 86.1 174.3 89.0 175.6C91.9 176.9 94.4 178.4 97.2 179.8C99.9 181.2 103.1 182.5 105.7 184.2C108.2 185.9 111.2 187.2 112.6 190.1C114.0 192.9 113.4 197.9 114.1 201.4C114.8 205.0 115.6 208.5 116.9 211.4C118.1 214.3 119.7 216.5 121.7 218.7C123.7 220.8 126.2 222.9 128.9 224.4C131.6 225.9 134.5 227.3 138.0 227.8C141.5 228.4 146.4 228.4 149.9 227.7C153.4 227.1 156.4 225.7 159.1 224.1C161.8 222.5 164.1 220.6 166.1 218.3C168.1 216.0 169.8 213.5 171.1 210.5C172.3 207.5 173.3 204.0 173.5 200.5C173.7 197.1 173.0 193.0 172.2 189.7C171.3 186.3 168.8 183.8 168.4 180.6C167.9 177.4 168.3 173.5 169.3 170.6C170.3 167.7 172.5 165.8 174.2 163.3C176.0 160.8 177.5 157.8 179.7 155.7C181.8 153.6 183.8 151.6 187.1 150.7C190.4 149.8 196.0 150.9 199.6 150.3C203.3 149.7 206.4 148.5 209.1 147.0C211.8 145.5 214.0 143.6 215.9 141.3C217.9 139.0 219.5 136.7 220.5 133.4C221.6 130.2 222.3 125.3 222.0 121.7C221.8 118.0 220.4 114.5 218.9 111.7C217.5 108.8 215.4 106.5 213.2 104.5C211.0 102.6 208.7 101.0 205.6 99.9C202.6 98.8 198.7 98.1 195.1 98.0C191.5 98.0 187.5 99.9 184.2 99.6C180.9 99.4 177.7 97.9 175.1 96.3C172.5 94.6 170.9 92.0 168.7 89.9C166.6 87.8 164.6 85.7 162.5 83.5C160.3 81.4 158.2 79.2 156.1 77.0C154.0 74.9 151.9 72.7 149.8 70.6C147.6 68.4 145.5 66.3 143.4 64.1C141.3 61.9 138.5 60.2 137.3 57.3C136.1 54.4 136.1 50.4 136.2 46.7C136.2 43.1 137.9 39.1 137.7 35.5C137.6 31.9 136.5 28.2 135.3 25.2C134.0 22.2 132.1 19.6 130.0 17.4C127.9 15.2 125.4 13.3 122.7 11.9C119.9 10.6 116.2 9.6 113.5 9.1C110.8 8.6 109.0 8.6 106.2 9.1Z " +
+  "M124.4 63.3C123.6 63.7 122.3 64.5 121.7 65.4C121.1 66.4 120.9 67.7 120.8 69.1C120.8 70.4 121.1 72.2 121.2 73.6C121.4 75.0 121.6 76.0 121.8 77.2C122.1 78.5 122.3 79.8 122.6 81.1C122.8 82.3 123.0 83.3 123.5 84.5C123.9 85.6 124.5 87.0 125.3 87.9C126.0 88.8 127.1 89.4 128.0 89.9C128.9 90.4 129.7 90.6 130.7 90.9C131.8 91.2 133.1 91.6 134.3 91.9C135.6 92.2 136.8 92.6 138.0 93.0C139.2 93.4 140.5 94.0 141.6 94.4C142.7 94.9 143.4 95.3 144.3 95.8C145.2 96.4 146.1 96.9 147.0 97.6C147.9 98.2 148.9 98.9 149.8 99.6C150.6 100.3 151.3 101.0 152.1 101.7C152.8 102.5 153.6 103.3 154.3 104.1C155.0 104.9 155.5 105.6 156.1 106.5C156.7 107.3 157.3 108.3 157.9 109.3C158.5 110.3 159.2 111.6 159.7 112.6C160.3 113.6 160.7 114.5 161.3 115.3C161.9 116.2 162.4 117.2 163.4 117.7C164.3 118.2 165.9 118.6 167.0 118.4C168.0 118.1 169.0 117.0 169.6 116.2C170.3 115.4 170.6 114.7 170.9 113.5C171.2 112.3 171.6 110.3 171.4 109.0C171.2 107.6 170.5 106.4 169.9 105.3C169.3 104.3 168.5 103.5 167.9 102.7C167.3 102.0 166.8 101.5 166.1 100.7C165.4 100.0 164.3 98.9 163.5 98.1C162.8 97.3 162.3 96.8 161.5 96.0C160.8 95.3 159.9 94.3 159.1 93.5C158.3 92.8 157.8 92.2 157.0 91.4C156.3 90.7 155.4 89.8 154.7 89.0C153.9 88.2 153.2 87.5 152.5 86.8C151.7 86.0 151.0 85.3 150.2 84.5C149.5 83.7 148.7 82.9 147.9 82.1C147.2 81.4 146.6 80.7 145.8 79.9C145.0 79.2 144.2 78.3 143.4 77.5C142.7 76.8 142.1 76.2 141.3 75.4C140.6 74.6 139.6 73.6 138.9 72.9C138.1 72.1 137.7 71.6 136.9 70.9C136.1 70.1 135.1 69.1 134.3 68.3C133.6 67.5 133.0 67.0 132.2 66.3C131.5 65.7 130.8 65.0 129.8 64.5C128.8 63.9 127.1 63.3 126.2 63.1C125.3 62.9 125.1 62.9 124.4 63.3Z " +
+  "M105.3 66.3C104.8 66.5 103.2 66.7 102.3 67.3C101.4 67.8 100.6 68.7 99.9 69.6C99.2 70.5 98.6 71.5 98.1 72.5C97.5 73.5 97.0 74.5 96.6 75.4C96.1 76.4 95.8 77.1 95.3 78.1C94.8 79.2 94.1 80.7 93.5 81.7C93.0 82.8 92.7 83.5 92.2 84.5C91.8 85.4 91.3 86.3 90.8 87.4C90.3 88.5 89.7 89.8 89.2 90.8C88.7 91.9 88.4 92.5 87.9 93.5C87.4 94.6 86.8 95.8 86.3 96.9C85.8 97.9 85.3 98.9 84.8 99.9C84.4 100.9 84.0 101.6 83.5 102.6C83.0 103.7 82.3 105.2 81.8 106.2C81.3 107.3 81.0 108.0 80.5 109.0C80.0 109.9 79.5 110.9 79.0 112.0C78.5 113.0 77.9 114.3 77.5 115.3C77.0 116.3 76.6 117.0 76.2 118.0C75.7 119.1 75.0 120.6 74.5 121.7C74.1 122.7 73.8 123.2 73.6 124.4C73.4 125.6 73.2 127.7 73.4 128.9C73.5 130.1 73.9 130.7 74.5 131.6C75.1 132.5 75.9 133.6 76.8 134.3C77.6 135.1 78.4 135.8 79.5 136.2C80.6 136.5 82.4 136.5 83.6 136.2C84.7 136.0 85.5 135.5 86.3 134.7C87.0 134.0 87.7 132.8 88.1 131.7C88.5 130.6 88.6 129.2 88.8 128.0C88.9 126.8 89.0 125.7 89.2 124.4C89.3 123.0 89.6 121.1 89.9 119.8C90.2 118.5 90.5 117.6 90.8 116.5C91.2 115.5 91.5 114.5 92.0 113.5C92.4 112.4 93.0 111.3 93.5 110.2C94.1 109.2 94.8 108.2 95.4 107.3C96.0 106.4 96.6 105.6 97.2 104.8C97.8 104.0 98.3 103.4 99.1 102.6C99.8 101.8 100.9 100.8 101.7 100.1C102.6 99.3 103.4 98.7 104.2 98.1C105.1 97.4 105.9 96.9 106.8 96.3C107.6 95.7 108.5 95.1 109.3 94.5C110.1 93.8 111.0 93.2 111.7 92.3C112.3 91.3 113.0 90.2 113.3 89.0C113.6 87.9 113.5 86.6 113.5 85.4C113.5 84.2 113.2 83.0 113.1 81.8C112.9 80.6 112.7 79.4 112.5 78.1C112.2 76.8 112.0 75.3 111.7 74.1C111.4 72.8 111.2 71.9 110.8 70.9C110.3 69.8 109.9 68.6 109.0 67.9C108.1 67.1 106.0 66.6 105.4 66.3C104.8 66.1 105.8 66.2 105.3 66.3Z " +
+  "M166.1 133.3C165.0 133.4 164.1 134.5 163.4 135.3C162.7 136.0 162.4 137.0 161.9 138.0C161.5 138.9 161.1 140.0 160.6 141.1C160.2 142.2 159.7 143.3 159.2 144.3C158.7 145.3 158.3 146.1 157.7 147.0C157.2 147.9 156.6 148.9 155.9 149.8C155.3 150.7 154.5 151.7 153.7 152.5C153.0 153.3 152.4 154.0 151.6 154.7C150.8 155.5 149.8 156.3 149.0 157.0C148.2 157.7 147.6 158.1 146.8 158.8C146.0 159.5 144.9 160.4 144.3 161.3C143.7 162.2 143.1 163.3 143.2 164.3C143.2 165.2 143.8 166.3 144.6 167.0C145.4 167.7 146.8 168.2 147.9 168.6C149.1 168.9 150.2 169.1 151.6 169.2C152.9 169.3 154.9 169.2 156.1 169.0C157.3 168.7 158.0 168.1 158.8 167.5C159.7 166.9 160.4 166.0 161.2 165.2C161.9 164.3 162.7 163.3 163.3 162.5C164.0 161.6 164.6 160.7 165.2 159.9C165.8 159.0 166.4 158.2 167.0 157.3C167.6 156.4 168.2 155.6 168.8 154.7C169.4 153.8 170.0 153.0 170.6 152.1C171.2 151.1 171.9 150.1 172.4 149.2C173.0 148.2 173.5 147.2 173.8 146.1C174.1 145.1 174.3 143.9 174.2 142.8C174.2 141.7 173.8 140.5 173.3 139.4C172.9 138.3 172.2 137.0 171.6 136.2C171.0 135.3 170.6 134.6 169.7 134.1C168.8 133.6 167.1 133.1 166.1 133.3Z " +
+  "M89.0 147.0C88.0 147.1 87.2 147.4 86.3 148.0C85.4 148.6 84.4 149.6 83.8 150.7C83.3 151.7 83.1 152.9 83.0 154.3C82.9 155.7 83.0 157.6 83.3 158.8C83.6 160.0 84.2 160.7 84.8 161.5C85.4 162.4 86.3 163.1 87.2 163.7C88.1 164.3 89.0 164.9 89.9 165.4C90.9 166.0 91.8 166.4 92.8 167.0C93.9 167.5 95.2 168.2 96.3 168.8C97.3 169.3 98.1 169.7 99.0 170.2C99.9 170.6 100.7 171.0 101.7 171.6C102.7 172.1 104.1 172.8 105.1 173.3C106.2 173.9 107.1 174.4 108.1 174.8C109.0 175.3 109.7 175.7 110.8 176.2C111.8 176.6 113.2 177.3 114.4 177.6C115.6 178.0 116.8 178.3 118.0 178.2C119.2 178.1 120.6 177.6 121.7 177.1C122.7 176.6 123.5 176.0 124.4 175.3C125.2 174.7 125.9 174.1 126.6 173.3C127.2 172.5 128.2 171.7 128.3 170.6C128.4 169.6 127.8 167.8 127.2 167.0C126.5 166.1 125.4 165.9 124.4 165.6C123.3 165.2 122.0 165.0 120.7 164.7C119.5 164.4 118.3 164.2 117.1 163.9C115.9 163.6 114.6 163.2 113.5 162.8C112.4 162.4 111.5 162.0 110.4 161.5C109.3 161.0 108.1 160.4 107.1 159.8C106.2 159.3 105.3 158.7 104.4 158.1C103.6 157.4 102.7 156.7 101.9 156.1C101.2 155.5 100.7 155.0 99.9 154.2C99.1 153.5 98.1 152.3 97.3 151.6C96.5 150.8 96.1 150.3 95.4 149.6C94.6 148.9 93.7 148.0 92.6 147.6C91.6 147.1 90.1 146.9 89.0 147.0Z";
+
+function HubBrandIcon() {
+  const gradId = `hub-core-${createUniqueId()}`;
+  return (
+    <span
+      class="lobby-brand-icon"
+      role="img"
+      aria-label="Chronista Hub"
+      data-testid="hub-brand-icon"
+    >
+      <svg
+        class="lobby-brand-svg"
+        viewBox="0 0 256 256"
+        aria-hidden="true"
+      >
+        <defs>
+          <linearGradient id={gradId} x1="20%" y1="15%" x2="80%" y2="85%">
+            <stop offset="0%" stop-color="#f5da7b" />
+            <stop offset="100%" stop-color="#dfa937" />
+          </linearGradient>
+        </defs>
+        <line
+          x1="54.4"
+          y1="152.4"
+          x2="195.9"
+          y2="124.3"
+          stroke="#8fd4b8"
+          stroke-width="6"
+          stroke-opacity="0.34"
+          stroke-linecap="round"
+        />
+        <line
+          x1="109.9"
+          y1="36.7"
+          x2="143.8"
+          y2="198.6"
+          stroke="#8fd4b8"
+          stroke-width="6"
+          stroke-opacity="0.5"
+          stroke-linecap="round"
+        />
+        <path d={HUB_METABALL_PATH} fill="#fffbf5" fill-rule="evenodd" />
+        <circle cx="126" cy="128" r="27" fill={`url(#${gradId})`} />
+        <circle cx="109.9" cy="36.7" r="19" fill="#f98f3a" />
+        <circle cx="54.4" cy="152.4" r="19" fill="#54aad1" />
+        <circle cx="195.9" cy="124.3" r="17.5" fill="#509a8f" />
+        <circle cx="143.8" cy="198.6" r="21" fill="#66ac69" />
+      </svg>
+    </span>
+  );
+}
+
+type SectionIconKind =
+  | "people"
+  | "machines"
+  | "fields"
+  | "channels"
+  | "organizations";
+
+function SectionIcon(props: { kind: SectionIconKind }) {
+  return (
+    <svg
+      class="lobby-section-icon"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      stroke-linecap="round"
+      stroke-linejoin="round"
+      aria-hidden="true"
+      data-section-icon={props.kind}
+    >
+      <Show when={props.kind === "people"}>
+        <path d="M15.5 20v-1.5a3.8 3.8 0 0 0-3.8-3.8H6.3a3.8 3.8 0 0 0-3.8 3.8V20" />
+        <circle cx="9" cy="7.5" r="3.2" />
+        <path d="M21.5 20v-1.4a3.5 3.5 0 0 0-2.7-3.4" />
+        <path d="M15.5 4.4a3.2 3.2 0 0 1 0 6.2" />
+      </Show>
+      <Show when={props.kind === "machines"}>
+        <rect x="5.5" y="5.5" width="13" height="13" rx="2" />
+        <rect x="9.5" y="9.5" width="5" height="5" rx="0.8" />
+        <path d="M9.5 3v2.5M14.5 3v2.5M9.5 18.5V21M14.5 18.5V21M3 9.5h2.5M3 14.5h2.5M18.5 9.5H21M18.5 14.5H21" />
+      </Show>
+      <Show when={props.kind === "fields"}>
+        <path d="M12 3.2 19.8 7.6v8.8L12 20.8 4.2 16.4V7.6L12 3.2z" />
+        <path d="M4.2 7.6 12 12l7.8-4.4" />
+        <path d="M12 12v8.8" />
+      </Show>
+      <Show when={props.kind === "channels"}>
+        <path d="M20 14.5a2 2 0 0 1-2 2H8.2L4 20V5.5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2z" />
+      </Show>
+      <Show when={props.kind === "organizations"}>
+        <circle cx="12" cy="12" r="9" />
+        <circle cx="9.6" cy="10" r="2.1" />
+        <circle cx="14.8" cy="10.4" r="1.8" />
+        <path d="M6.4 16.5a3.5 3.5 0 0 1 6.4 0" />
+        <path d="M13 16.5a2.8 2.8 0 0 1 4.6-.2" />
+      </Show>
+    </svg>
+  );
+}
+
+function describeRingDotA11y(
+  liveness: "connected" | "grace" | "offline" | "off",
+  visibility: Visibility | null,
+): string {
+  const liveLabel =
+    liveness === "connected"
+      ? "接続中"
+      : liveness === "grace"
+        ? "猶予中"
+        : liveness === "off"
+          ? "在席オフ"
+          : "待機中";
+  const visLabel =
+    visibility === "public"
+      ? "全体公開"
+      : visibility === "shared"
+        ? "指定公開"
+        : visibility === "private"
+          ? "自分のみ"
+          : "オフ";
+  return `${liveLabel}・${visLabel}`;
+}
+
+/** 2 軸在席ドット（中心＝接続状態、外周リング＝公開範囲 off / private / shared / public）。 */
+function PresenceRingDot(props: {
+  liveness: "connected" | "grace" | "offline" | "off" | undefined;
+  visibility?: Visibility | null;
+  title?: string;
+  exposeA11y?: boolean;
+}) {
+  const vis = () => props.visibility ?? null;
+  const live = () => (vis() === null ? "off" : (props.liveness ?? "offline"));
+  return (
+    <span
+      class="presence-dot presence-ring-dot"
+      data-liveness={live()}
+      data-visibility={vis() ?? "off"}
+      title={props.title}
+      role={props.exposeA11y ? "img" : undefined}
+      aria-label={
+        props.exposeA11y ? describeRingDotA11y(live(), vis()) : undefined
+      }
+      aria-hidden={props.exposeA11y ? undefined : "true"}
+    >
+      <svg class="presence-ring-svg" viewBox="0 0 20 20" aria-hidden="true">
+        <circle class="presence-ring-outer" cx="10" cy="10" r="8" fill="none" />
+        <Show when={vis() !== null}>
+          <circle class="presence-ring-center" cx="10" cy="10" r="4.3" />
+        </Show>
+      </svg>
+    </span>
+  );
 }
 
 export function LobbySurface(props: LobbySurfaceProps) {
@@ -86,14 +247,81 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const [editingDisplayName, setEditingDisplayName] = createSignal(false);
   const [displayNameDraft, setDisplayNameDraft] = createSignal("");
 
-  // Door / presence drafts
+  // Door / presence & unified profile popover drafts
   const [statusDraft, setStatusDraft] = createSignal("");
-  const [appDraft, setAppDraft] = createSignal("");
   const [statusEdited, setStatusEdited] = createSignal(false);
   const [sharedGroups, setSharedGroups] = createSignal<string[]>([]);
   const [doorPickerMode, setDoorPickerMode] = createSignal<DoorMode | null>(
     null,
   );
+  const [topOverlay, setTopOverlay] = createSignal<TopOverlay>({
+    kind: "none",
+  });
+  const showHubMenu = createMemo(() => topOverlay().kind === "hubMenu");
+  const showSelfProfile = createMemo(() => topOverlay().kind === "selfProfile");
+  const activeOtherProfile = createMemo<HumanEntry | null>(() => {
+    const cur = topOverlay();
+    return cur.kind === "otherProfile" ? cur.entry : null;
+  });
+  let hasAutoPresentedHandleClaim = false;
+  let surfaceRef: HTMLDivElement | undefined;
+  let statusPillTriggerRef: HTMLButtonElement | undefined;
+  let profilePopoverRef: HTMLDivElement | undefined;
+  let lastProfileTriggerEl: HTMLElement | null = null;
+  let lastProfileTriggerTestId: string | null = null;
+  let hubMenuWrapRef: HTMLDivElement | undefined;
+  let hubMenuTriggerRef: HTMLButtonElement | undefined;
+
+  const measureCompactSurface = (): boolean => {
+    const w =
+      surfaceRef && surfaceRef.clientWidth > 0
+        ? surfaceRef.clientWidth
+        : typeof window !== "undefined" && window.innerWidth > 0
+          ? window.innerWidth
+          : 1024;
+    return w <= 680;
+  };
+  const [isCompactSurface, setIsCompactSurface] = createSignal(
+    measureCompactSurface(),
+  );
+
+  const closeProfilePopover = (restoreFocus = false) => {
+    const wasSelf = showSelfProfile();
+    const otherId = activeOtherProfile()?.id ?? null;
+    const wasOpen = wasSelf || otherId !== null;
+    if (!wasOpen) return;
+    const savedTriggerEl = lastProfileTriggerEl;
+    const savedTriggerTestId = lastProfileTriggerTestId;
+    lastProfileTriggerEl = null;
+    lastProfileTriggerTestId = null;
+    if (topOverlay().kind === "selfProfile" || topOverlay().kind === "otherProfile") {
+      setTopOverlay({ kind: "none" });
+    }
+    setEditingDisplayName(false);
+    if (restoreFocus) {
+      // Flush reactive updates so compact-sheet background `inert` is removed before focusing trigger
+      flush();
+      const resolveAndFocus = () => {
+        const target =
+          savedTriggerEl && savedTriggerEl.isConnected
+            ? savedTriggerEl
+            : (savedTriggerTestId
+                ? document.querySelector<HTMLElement>(
+                    `[data-testid="${savedTriggerTestId}"]`,
+                  )
+                : null) ??
+              (otherId
+                ? document.querySelector<HTMLElement>(
+                    `[data-testid="human-${otherId}"]`,
+                  )
+                : null) ??
+              statusPillTriggerRef;
+        target?.focus();
+      };
+      resolveAndFocus();
+      queueMicrotask(resolveAndFocus);
+    }
+  };
 
   // Places creation drafts
   const [showNewOrg, setShowNewOrg] = createSignal(false);
@@ -204,6 +432,98 @@ export function LobbySurface(props: LobbySurfaceProps) {
   let lastMarkedRoom = "";
   let lastMarkedSeq = 0;
 
+  const isProfileOpen = createMemo(
+    () => showSelfProfile() || activeOtherProfile() !== null,
+  );
+  const isModalProfileSheet = createMemo(
+    () => isProfileOpen() && isCompactSurface(),
+  );
+
+  onSettled(() => {
+    const syncCompact = () => setIsCompactSurface(measureCompactSurface());
+    syncCompact();
+    let resizeObs: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== "undefined" && surfaceRef) {
+      resizeObs = new ResizeObserver(syncCompact);
+      resizeObs.observe(surfaceRef);
+    }
+    window.addEventListener("resize", syncCompact);
+
+    const onPointer = (ev: Event) => {
+      const target = ev.target as Node | null;
+      if (
+        showHubMenu() &&
+        hubMenuWrapRef &&
+        !hubMenuWrapRef.contains(target)
+      ) {
+        setTopOverlay({ kind: "none" });
+      }
+      if (
+        (showSelfProfile() || activeOtherProfile() !== null) &&
+        profilePopoverRef &&
+        !profilePopoverRef.contains(target) &&
+        (!statusPillTriggerRef || !statusPillTriggerRef.contains(target))
+      ) {
+        closeProfilePopover(false);
+      }
+    };
+    const onKey = (ev: KeyboardEvent) => {
+      if (ev.isComposing || ev.keyCode === 229) return;
+      if (
+        ev.key === "Tab" &&
+        isModalProfileSheet() &&
+        profilePopoverRef
+      ) {
+        const active = document.activeElement as HTMLElement | null;
+        if (
+          surfaceRef &&
+          active &&
+          active !== document.body &&
+          !surfaceRef.contains(active)
+        ) {
+          return;
+        }
+        const focusables = [
+          ...profilePopoverRef.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ];
+        if (focusables.length === 0) {
+          ev.preventDefault();
+          profilePopoverRef.focus();
+          return;
+        }
+        const first = focusables[0]!;
+        const last = focusables[focusables.length - 1]!;
+        if (ev.shiftKey) {
+          if (!active || !profilePopoverRef.contains(active) || active === first) {
+            ev.preventDefault();
+            last.focus();
+          }
+        } else if (!active || !profilePopoverRef.contains(active) || active === last) {
+          ev.preventDefault();
+          first.focus();
+        }
+        return;
+      }
+      if (ev.key !== "Escape") return;
+      if (showHubMenu()) {
+        setTopOverlay({ kind: "none" });
+        hubMenuTriggerRef?.focus();
+      } else if (showSelfProfile() || activeOtherProfile() !== null) {
+        closeProfilePopover(true);
+      }
+    };
+    document.addEventListener("pointerdown", onPointer);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      resizeObs?.disconnect();
+      window.removeEventListener("resize", syncCompact);
+      document.removeEventListener("pointerdown", onPointer);
+      document.removeEventListener("keydown", onKey);
+    };
+  });
+
   // Reset all session drafts whenever leaving the loggedIn state
   createEffect(
     () => hostState().auth.status,
@@ -213,10 +533,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setEditingDisplayName(false);
         setDisplayNameDraft("");
         setStatusDraft("");
-        setAppDraft("");
         setStatusEdited(false);
         setSharedGroups([]);
         setDoorPickerMode(null);
+        setTopOverlay({ kind: "none" });
+        hasAutoPresentedHandleClaim = false;
+        lastProfileTriggerEl = null;
+        lastProfileTriggerTestId = null;
         setShowNewOrg(false);
         setOrgHandleDraft("");
         setOrgNameDraft("");
@@ -248,6 +571,70 @@ export function LobbySurface(props: LobbySurfaceProps) {
     },
   );
 
+  // Auto-open self profile popover once when logged in without @handle, and refresh/clear other-user sheet on roster push
+  createEffect(
+    () => ({
+      loggedIn: hostState().auth.status === "loggedIn",
+      profile: me(),
+      humans: snapshot().humans,
+    }),
+    ({ loggedIn, profile, humans }) => {
+      if (!loggedIn) return;
+      if (profile) {
+        if (!profile.handle) {
+          if (!hasAutoPresentedHandleClaim) {
+            hasAutoPresentedHandleClaim = true;
+            lastProfileTriggerEl = statusPillTriggerRef ?? null;
+            lastProfileTriggerTestId = "status-pill-trigger";
+            setTopOverlay({ kind: "selfProfile" });
+          }
+        } else {
+          hasAutoPresentedHandleClaim = true;
+        }
+      }
+      const other = activeOtherProfile();
+      if (other) {
+        const updated = humans.find((h) => h.id === other.id) ?? null;
+        if (!updated) {
+          lastProfileTriggerEl = null;
+          lastProfileTriggerTestId = null;
+          setTopOverlay({ kind: "none" });
+        } else {
+          setTopOverlay({ kind: "otherProfile", entry: updated });
+        }
+      }
+    },
+  );
+
+  // Move keyboard focus into UserProfilePopover whenever it opens or switches target
+  const profileDialogTargetKey = createMemo<string | null>(() => {
+    if (showSelfProfile()) return "self";
+    const other = activeOtherProfile();
+    return other ? `other:${other.id}` : null;
+  });
+
+  createEffect(
+    () => profileDialogTargetKey(),
+    (key) => {
+      if (!key) return;
+      const focusInside = () => {
+        const dialog = profilePopoverRef;
+        if (!dialog) return;
+        const active = document.activeElement;
+        if (active && dialog.contains(active)) return;
+        const preferred =
+          dialog.querySelector<HTMLElement>('[data-testid="claim-handle-input"]') ??
+          dialog.querySelector<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ) ??
+          dialog;
+        preferred.focus();
+      };
+      focusInside();
+      queueMicrotask(focusInside);
+    },
+  );
+
   // Prune stale group IDs whenever org/room membership changes
   createEffect(
     () => validGroupIds(),
@@ -265,7 +652,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
     ({ p, valid }) => {
       if (!statusEdited()) {
         setStatusDraft(p?.summary.statusText ?? "");
-        setAppDraft(p?.summary.app ?? "");
       }
       if (p?.visibility === "shared" && p.audience?.groups) {
         setSharedGroups(p.audience.groups.filter((g) => valid.has(g)));
@@ -394,6 +780,14 @@ export function LobbySurface(props: LobbySurfaceProps) {
     return false;
   };
 
+  const knownHandle = (usrId: string): string | null =>
+    knownHandleForUser(usrId, {
+      me: me(),
+      activeRoomDetail: hostState().activeRoomDetail,
+      orgDetails: hostState().orgDetails,
+      activeRoom: snapshot().activeRoom,
+    });
+
   const humanLabel = (entry: HumanEntry): string => {
     const profile = me();
     if (profile && entry.id === profile.usrId) {
@@ -404,13 +798,30 @@ export function LobbySurface(props: LobbySurfaceProps) {
       if (profile.displayName) return profile.displayName;
       return "自分";
     }
-    return entry.id;
+    const handle = knownHandle(entry.id);
+    return handle ? `@${handle}` : entry.id;
   };
 
-  const effectiveSummary = () => ({
-    statusText: statusDraft().trim() || null,
-    app: appDraft().trim() || null,
-  });
+  const openHumanProfile = (
+    entry: HumanEntry,
+    triggerEl?: HTMLElement | null,
+  ) => {
+    lastProfileTriggerEl =
+      triggerEl ??
+      (document.activeElement instanceof HTMLElement
+        ? document.activeElement
+        : null);
+    lastProfileTriggerTestId = `human-${entry.id}`;
+    const profile = me();
+    if (profile && entry.id === profile.usrId) {
+      setTopOverlay({ kind: "selfProfile" });
+    } else {
+      setTopOverlay({ kind: "otherProfile", entry });
+    }
+  };
+
+  const effectiveStatusText = (): string | null =>
+    statusDraft().trim() || null;
 
   const presenceExposure = createMemo(() =>
     describePresenceExposure({
@@ -420,9 +831,26 @@ export function LobbySurface(props: LobbySurfaceProps) {
       meHandle: me()?.handle ?? null,
       frontDoorShowPresence: snapshot().frontDoorShowPresence ?? null,
       draftStatusText: statusDraft(),
-      draftApp: appDraft(),
       statusEdited: statusEdited(),
     }),
+  );
+
+  const headerStatusPill = createMemo(() =>
+    describeHeaderStatusPill({
+      connection: snapshot().connection,
+      me: me(),
+      myPresence: myPresence(),
+      hasPendingDraft: presenceExposure().hasPendingDraft,
+    }),
+  );
+
+  const selfConnectionLiveness = createMemo<"connected" | "grace" | "offline">(
+    () =>
+      snapshot().connection.state === "connected"
+        ? "connected"
+        : snapshot().connection.state === "reconnecting"
+          ? "grace"
+          : "offline",
   );
 
   const selectDoor = async (mode: DoorMode) => {
@@ -455,38 +883,35 @@ export function LobbySurface(props: LobbySurfaceProps) {
         }
         setSharedGroups(defaults);
         setDoorPickerMode(null);
-        const s = effectiveSummary();
-        await props.bridge.send({
+        const res = await props.bridge.send({
           cmd: "setMyPresence",
           visibility: "shared",
-          statusText: s.statusText,
-          app: s.app,
+          statusText: effectiveStatusText(),
+          app: null,
           audienceGroups: defaults,
         });
-        setStatusEdited(false);
+        if (res.ok) setStatusEdited(false);
         return;
       }
       setDoorPickerMode(null);
-      const s = effectiveSummary();
-      await props.bridge.send({
+      const res = await props.bridge.send({
         cmd: "setMyPresence",
         visibility: "shared",
-        statusText: s.statusText,
-        app: s.app,
+        statusText: effectiveStatusText(),
+        app: null,
         audienceGroups: existing,
       });
-      setStatusEdited(false);
+      if (res.ok) setStatusEdited(false);
       return;
     }
     setDoorPickerMode(null);
-    const s = effectiveSummary();
-    await props.bridge.send({
+    const res = await props.bridge.send({
       cmd: "setMyPresence",
       visibility: mode,
-      statusText: s.statusText,
-      app: s.app,
+      statusText: effectiveStatusText(),
+      app: null,
     });
-    setStatusEdited(false);
+    if (res.ok) setStatusEdited(false);
   };
 
   const toggleSharedGroup = async (groupId: string) => {
@@ -500,15 +925,14 @@ export function LobbySurface(props: LobbySurfaceProps) {
     const next = Array.from(current);
     setSharedGroups(next);
     if (next.length > 0 && currentDoor() === "shared") {
-      const s = effectiveSummary();
-      await props.bridge.send({
+      const res = await props.bridge.send({
         cmd: "setMyPresence",
         visibility: "shared",
-        statusText: s.statusText,
-        app: s.app,
+        statusText: effectiveStatusText(),
+        app: null,
         audienceGroups: next,
       });
-      setStatusEdited(false);
+      if (res.ok) setStatusEdited(false);
     } else if (next.length === 0) {
       setDoorPickerMode("shared");
     }
@@ -518,7 +942,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
     ev.preventDefault();
     const door = currentDoor();
     const targetVisibility: Visibility = door === "off" ? "private" : door;
-    const s = effectiveSummary();
     const valid = validGroupIds();
     const validShared = sharedGroups().filter((g) => valid.has(g));
     if (validShared.length !== sharedGroups().length) {
@@ -534,8 +957,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
     const res = await props.bridge.send({
       cmd: "setMyPresence",
       visibility: targetVisibility,
-      statusText: s.statusText,
-      app: s.app,
+      statusText: effectiveStatusText(),
+      app: null,
       audienceGroups:
         targetVisibility === "shared" ? validShared : undefined,
     });
@@ -784,47 +1207,135 @@ export function LobbySurface(props: LobbySurfaceProps) {
   return (
     <div
       class={`lobby-surface${props.class ? ` ${props.class}` : ""}`}
+      ref={(el) => (surfaceRef = el)}
       data-theme={resolvedTheme()}
       data-testid="lobby-surface"
     >
-      <header class="lobby-topbar">
+      <header
+        class="lobby-topbar"
+        inert={isModalProfileSheet() ? true : undefined}
+      >
         <div class="lobby-brand">
-          <span class="lobby-brand-title">Chronista Hub</span>
-          <Show when={hostState().auth.status === "loggedIn"}>
-            <span class="lobby-conn-pill" data-testid="connection-status">
-              <span
-                class="presence-dot"
-                data-liveness={
-                  snapshot().connection.state === "connected"
-                    ? "connected"
-                    : snapshot().connection.state === "reconnecting"
-                      ? "grace"
-                      : undefined
-                }
-              />
-              <span>{connectionLabel(snapshot().connection)}</span>
-            </span>
-          </Show>
+          <HubBrandIcon />
         </div>
 
         <div class="lobby-topbar-actions">
           <Show when={hostState().auth.status === "loggedIn"}>
             <button
               type="button"
-              class="lobby-btn lobby-btn-quiet"
-              data-testid="refresh-btn"
-              onClick={() => void props.bridge.send({ cmd: "refresh" })}
+              class="lobby-status-pill"
+              ref={(el) => (statusPillTriggerRef = el)}
+              data-open={showSelfProfile() ? "true" : "false"}
+              data-testid="status-pill-trigger"
+              aria-haspopup="dialog"
+              aria-expanded={showSelfProfile() ? "true" : "false"}
+              aria-label={headerStatusPill().ariaLabel}
+              onClick={() => {
+                if (showSelfProfile()) {
+                  closeProfilePopover(true);
+                } else {
+                  lastProfileTriggerEl = statusPillTriggerRef ?? null;
+                  lastProfileTriggerTestId = "status-pill-trigger";
+                  setTopOverlay({ kind: "selfProfile" });
+                }
+              }}
             >
-              更新
+              <PresenceRingDot
+                liveness={selfConnectionLiveness()}
+                visibility={myPresence()?.visibility ?? null}
+              />
+              <span class="lobby-status-pill-main">
+                <span
+                  class="lobby-status-pill-lead"
+                  data-warn={headerStatusPill().isWarning ? "true" : "false"}
+                >
+                  {headerStatusPill().leadText}
+                </span>
+                <Show when={headerStatusPill().subText} keyed>
+                  {(sub) => (
+                    <>
+                      <span class="lobby-status-pill-sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <span class="lobby-status-pill-sub">{sub}</span>
+                    </>
+                  )}
+                </Show>
+              </span>
+              <Show when={headerStatusPill().hasPendingDraft}>
+                <span
+                  class="lobby-status-pill-dirty"
+                  title="未保存の変更あり"
+                  aria-hidden="true"
+                />
+              </Show>
+              <span class="lobby-status-pill-chevron" aria-hidden="true">
+                ▾
+              </span>
             </button>
-            <button
-              type="button"
-              class="lobby-btn lobby-btn-quiet"
-              data-testid="logout-btn"
-              onClick={() => void props.bridge.send({ cmd: "logout" })}
+
+            <div
+              class="lobby-hub-menu-wrap"
+              ref={(el) => (hubMenuWrapRef = el)}
             >
-              ログアウト
-            </button>
+              <button
+                type="button"
+                class="lobby-hub-menu-trigger"
+                ref={(el) => (hubMenuTriggerRef = el)}
+                data-testid="hub-menu-trigger"
+                aria-label="Hub メニュー"
+                title="Hub メニュー"
+                aria-expanded={showHubMenu() ? "true" : "false"}
+                onClick={() => {
+                  const next = !showHubMenu();
+                  if (next) {
+                    closeProfilePopover(false);
+                    setTopOverlay({ kind: "hubMenu" });
+                    queueMicrotask(() => {
+                      hubMenuWrapRef
+                        ?.querySelector<HTMLElement>('[data-testid="refresh-btn"]')
+                        ?.focus();
+                    });
+                  } else {
+                    setTopOverlay({ kind: "none" });
+                  }
+                }}
+              >
+                ⋯
+              </button>
+              <Show when={showHubMenu()}>
+                <div
+                  class="lobby-hub-menu-popover"
+                  role="group"
+                  aria-label="Hub メニュー"
+                  data-testid="hub-menu-popover"
+                >
+                  <button
+                    type="button"
+                    class="lobby-hub-menu-item"
+                    data-testid="refresh-btn"
+                    onClick={() => {
+                      setTopOverlay({ kind: "none" });
+                      hubMenuTriggerRef?.focus();
+                      void props.bridge.send({ cmd: "refresh" });
+                    }}
+                  >
+                    更新
+                  </button>
+                  <button
+                    type="button"
+                    class="lobby-hub-menu-item lobby-hub-menu-item-danger"
+                    data-testid="logout-btn"
+                    onClick={() => {
+                      setTopOverlay({ kind: "none" });
+                      void props.bridge.send({ cmd: "logout" });
+                    }}
+                  >
+                    ログアウト
+                  </button>
+                </div>
+              </Show>
+            </div>
           </Show>
         </div>
       </header>
@@ -835,7 +1346,14 @@ export function LobbySurface(props: LobbySurfaceProps) {
             class="lobby-notice"
             data-tone={item.tone}
             data-testid="lobby-notice"
-            role={item.tone === "error" ? "alert" : "status"}
+            inert={isModalProfileSheet() ? true : undefined}
+            role={
+              isProfileOpen()
+                ? undefined
+                : item.tone === "error"
+                  ? "alert"
+                  : "status"
+            }
           >
             <span>{item.text}</span>
             <button
@@ -912,283 +1430,19 @@ export function LobbySurface(props: LobbySurfaceProps) {
       >
         <div
           class="lobby-workspace"
+          inert={isModalProfileSheet() ? true : undefined}
           data-room-open={
             activeMachineView() || snapshot().activeRoom ? "true" : "false"
           }
         >
-          {/* Left / Ambient Column: My Door, Presence Roster, Places */}
-          <aside class="lobby-ambient-column" aria-label="ステータスとオンライン一覧">
-            {/* My Status Card */}
-            <section class="lobby-card" data-testid="my-door-card">
-              <div class="lobby-section-header">
-                <h2 class="lobby-section-title">ステータス</h2>
-                <Show when={me()}>
-                  {(profile) => (
-                    <div class="lobby-inline-row">
-                      <button
-                        type="button"
-                        class="lobby-btn lobby-btn-quiet"
-                        data-testid="edit-display-name-btn"
-                        onClick={() => {
-                          setDisplayNameDraft(profile().displayName ?? "");
-                          setEditingDisplayName(!editingDisplayName());
-                        }}
-                      >
-                        表示名
-                      </button>
-                      <Show when={profile().handle !== null}>
-                        <button
-                          type="button"
-                          class="lobby-btn lobby-btn-quiet"
-                          data-testid="open-settings"
-                          onClick={() =>
-                            void props.bridge.send({ cmd: "openSettings" })
-                          }
-                        >
-                          設定
-                        </button>
-                      </Show>
-                    </div>
-                  )}
-                </Show>
-              </div>
-
-              <Show
-                when={me()}
-                fallback={
-                  <span class="lobby-muted">プロフィールを同期しています…</span>
-                }
-              >
-                {(profile) => (
-                  <>
-                    <Show
-                      when={profile().handle}
-                      keyed
-                      fallback={
-                        <form
-                          class="lobby-section"
-                          data-testid="claim-handle-form"
-                          onSubmit={(ev) => void submitClaimHandle(ev)}
-                        >
-                          <span class="lobby-muted">
-                            最初の @handle を決めると、Organization
-                            作成や招待が使えるようになります。
-                          </span>
-                          <div class="lobby-inline-row">
-                            <input
-                              type="text"
-                              class="lobby-input"
-                              placeholder="handle (例: mito)"
-                              aria-label="初回 handle"
-                              data-testid="claim-handle-input"
-                              value={handleDraft()}
-                              onInput={(ev) =>
-                                setHandleDraft(ev.currentTarget.value)
-                              }
-                            />
-                            <button
-                              type="submit"
-                              class="lobby-btn lobby-btn-primary"
-                              data-testid="claim-handle-submit"
-                            >
-                              取得
-                            </button>
-                          </div>
-                        </form>
-                      }
-                    >
-                      {(h) => (
-                        <div
-                          class="lobby-inline-row"
-                          data-testid="my-handle-display"
-                        >
-                          <strong>
-                            {profile().displayName
-                              ? `${profile().displayName} `
-                              : ""}
-                          </strong>
-                          <span class="lobby-muted">@{h}</span>
-                        </div>
-                      )}
-                    </Show>
-
-                    <Show when={editingDisplayName()}>
-                      <form
-                        class="lobby-inline-row"
-                        data-testid="display-name-form"
-                        onSubmit={(ev) => void submitDisplayName(ev)}
-                      >
-                        <input
-                          type="text"
-                          class="lobby-input"
-                          placeholder="表示名 (空欄で解除)"
-                          aria-label="表示名"
-                          data-testid="display-name-input"
-                          value={displayNameDraft()}
-                          onInput={(ev) =>
-                            setDisplayNameDraft(ev.currentTarget.value)
-                          }
-                        />
-                        <button
-                          type="submit"
-                          class="lobby-btn lobby-btn-primary"
-                        >
-                          保存
-                        </button>
-                      </form>
-                    </Show>
-                  </>
-                )}
-              </Show>
-
-              {/* One-touch Visibility Selector */}
-              <div
-                class="lobby-door-grid"
-                role="radiogroup"
-                aria-label="公開範囲"
-              >
-                {(
-                  [
-                    { id: "off", label: "オフ" },
-                    { id: "private", label: "自分のみ" },
-                    { id: "shared", label: "指定公開" },
-                    { id: "public", label: "全体公開" },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    type="button"
-                    role="radio"
-                    class="lobby-door-btn"
-                    aria-checked={currentDoor() === opt.id ? "true" : "false"}
-                    data-door={opt.id}
-                    data-testid={`door-${opt.id}`}
-                    onClick={() => void selectDoor(opt.id)}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              {/* Shared Audience Group Chips */}
-              <Show when={currentDoor() === "shared"}>
-                <div class="lobby-section" data-testid="shared-audience-picker">
-                  <span class="lobby-muted">公開先</span>
-                  <div class="lobby-chip-wrap">
-                    <For each={snapshot().orgs}>
-                      {(org) => (
-                        <button
-                          type="button"
-                          class="lobby-chip"
-                          data-active={
-                            sharedGroups().includes(org.usrId)
-                              ? "true"
-                              : "false"
-                          }
-                          data-testid={`audience-org-${org.handle}`}
-                          onClick={() => void toggleSharedGroup(org.usrId)}
-                        >
-                          @{org.handle}
-                        </button>
-                      )}
-                    </For>
-                    <For each={snapshot().rooms}>
-                      {(room) => (
-                        <button
-                          type="button"
-                          class="lobby-chip"
-                          data-active={
-                            sharedGroups().includes(room.roomId)
-                              ? "true"
-                              : "false"
-                          }
-                          data-testid={`audience-room-${room.roomId}`}
-                          onClick={() => void toggleSharedGroup(room.roomId)}
-                        >
-                          # {room.name}
-                        </button>
-                      )}
-                    </For>
-                  </div>
-                </div>
-              </Show>
-
-              {/* Status text / app quick input */}
-              <form
-                class="lobby-inline-row"
-                data-testid="presence-status-form"
-                onSubmit={(ev) => void submitPresenceText(ev)}
-              >
-                <input
-                  type="text"
-                  class="lobby-input"
-                  placeholder="いま何してる？"
-                  aria-label="ステータスメッセージ"
-                  data-testid="presence-status-input"
-                  value={statusDraft()}
-                  onInput={(ev) => {
-                    setStatusEdited(true);
-                    setStatusDraft(ev.currentTarget.value);
-                  }}
-                />
-                <input
-                  type="text"
-                  class="lobby-input lobby-input-app"
-                  placeholder="app"
-                  aria-label="作業中アプリ"
-                  data-testid="presence-app-input"
-                  value={appDraft()}
-                  onInput={(ev) => {
-                    setStatusEdited(true);
-                    setAppDraft(ev.currentTarget.value);
-                  }}
-                />
-                <button
-                  type="submit"
-                  class="lobby-btn"
-                  data-testid="presence-status-save"
-                >
-                  更新
-                </button>
-              </form>
-
-              <div
-                class="lobby-exposure"
-                data-scope={presenceExposure().scope}
-                data-testid="presence-exposure"
-              >
-                <div class="lobby-exposure-row">
-                  <span
-                    class="presence-dot"
-                    data-liveness={myPresence() ? "connected" : "off"}
-                    aria-hidden="true"
-                  />
-                  <span class="lobby-exposure-text">
-                    {presenceExposure().visibilityLabel}
-                  </span>
-                </div>
-                <Show when={presenceExposure().contentLabel} keyed>
-                  {(content) => (
-                    <div class="lobby-exposure-meta">表示中: {content}</div>
-                  )}
-                </Show>
-                <Show when={presenceExposure().publicPageLabel} keyed>
-                  {(pageNote) => (
-                    <div class="lobby-exposure-meta">{pageNote}</div>
-                  )}
-                </Show>
-                <Show when={presenceExposure().hasPendingDraft}>
-                  <div class="lobby-exposure-pending">
-                    未保存の変更あり（「更新」で反映）
-                  </div>
-                </Show>
-              </div>
-            </section>
-
-            {/* Ambient Presence Roster (3 quiet sections) */}
+          {/* Left / Ambient Column: People, Machines, Fields, Channels, Organizations */}
+          <aside class="lobby-ambient-column" aria-label="オンライン一覧と場所">
+            {/* 1. People */}
             <section class="lobby-section" data-testid="roster-people">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
-                  People ({snapshot().humans.length})
+                  <SectionIcon kind="people" />
+                  <span>People ({snapshot().humans.length})</span>
                 </h2>
               </div>
               <div class="lobby-roster-list">
@@ -1201,14 +1455,19 @@ export function LobbySurface(props: LobbySurfaceProps) {
                   }
                 >
                   {(entry: HumanEntry) => (
-                    <div
-                      class="lobby-roster-row"
+                    <button
+                      type="button"
+                      class="lobby-roster-row lobby-roster-row-clickable"
                       data-testid={`human-${entry.id}`}
+                      onClick={(ev) =>
+                        openHumanProfile(entry, ev.currentTarget)
+                      }
                     >
                       <div class="lobby-roster-main">
-                        <span
-                          class="presence-dot"
-                          data-liveness={entry.liveness}
+                        <PresenceRingDot
+                          liveness={entry.liveness}
+                          visibility={entry.visibility}
+                          exposeA11y={true}
                           title={
                             entry.liveness === "connected" ? "接続中" : "猶予中"
                           }
@@ -1227,7 +1486,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           {(app) => <span class="lobby-badge">{app}</span>}
                         </Show>
                       </div>
-                    </div>
+                    </button>
                   )}
                 </For>
               </div>
@@ -1236,7 +1495,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
             <section class="lobby-section" data-testid="roster-machines">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
-                  Machines ({snapshot().machines.length})
+                  <SectionIcon kind="machines" />
+                  <span>Machines ({snapshot().machines.length})</span>
                 </h2>
               </div>
               <div class="lobby-roster-list">
@@ -1263,9 +1523,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         }}
                       >
                         <div class="lobby-roster-main">
-                          <span
-                            class="presence-dot"
-                            data-liveness={machine.liveness}
+                          <PresenceRingDot
+                            liveness={machine.liveness}
+                            visibility={machine.visibility}
+                            exposeA11y={true}
                             title={
                               machine.liveness === "connected"
                                 ? "接続中"
@@ -1303,7 +1564,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
             <section class="lobby-section" data-testid="roster-fields">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
-                  Fields ({totalFieldsCount()})
+                  <SectionIcon kind="fields" />
+                  <span>Fields ({totalFieldsCount()})</span>
                 </h2>
                 <Show when={me()?.handle}>
                   <button
@@ -1430,13 +1692,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         data-testid={`field-${rec.canonicalAddress}`}
                       >
                         <div class="lobby-roster-main">
-                          <span
-                            class="presence-dot"
-                            data-liveness={
-                              rec.liveness === "offline"
-                                ? undefined
-                                : rec.liveness
-                            }
+                          <PresenceRingDot
+                            liveness={rec.liveness}
+                            visibility={rec.visibility}
+                            exposeA11y={true}
                             title={
                               rec.liveness === "connected"
                                 ? "LIVE"
@@ -1516,9 +1775,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         data-testid={`field-${field.id}`}
                       >
                         <div class="lobby-roster-main">
-                          <span
-                            class="presence-dot"
-                            data-liveness={field.liveness}
+                          <PresenceRingDot
+                            liveness={field.liveness}
+                            visibility={field.visibility}
+                            exposeA11y={true}
                             title={
                               field.liveness === "connected"
                                 ? "接続中"
@@ -1557,7 +1817,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
             <section class="lobby-section" data-testid="channels-section">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
-                  Channels ({snapshot().rooms.length})
+                  <SectionIcon kind="channels" />
+                  <span>Channels ({snapshot().rooms.length})</span>
                 </h2>
                 <button
                   type="button"
@@ -1725,7 +1986,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
             <section class="lobby-section" data-testid="organizations-section">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
-                  Organizations ({snapshot().orgs.length})
+                  <SectionIcon kind="organizations" />
+                  <span>Organizations ({snapshot().orgs.length})</span>
                 </h2>
                 <Show when={me()?.handle}>
                   <button
@@ -2199,8 +2461,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           <Show when={showCustomTarget()}>
                             <input
                               type="text"
-                              class="lobby-input"
-                              style="max-width: 12rem;"
+                              class="lobby-input lobby-target-custom-input"
                               placeholder="agent@..."
                               aria-label="メッセージの target"
                               data-testid="target-custom-input"
@@ -2773,9 +3034,459 @@ export function LobbySurface(props: LobbySurfaceProps) {
             </Show>
           </main>
         </div>
+
+        {/* Unified UserProfilePopover / Compact Half-Sheet (Self & Other User) */}
+        <Show when={showSelfProfile() || activeOtherProfile() !== null}>
+          <div
+            class="lobby-profile-layer"
+            data-mode={showSelfProfile() ? "self" : "other"}
+          >
+            <div
+              class="lobby-profile-popover"
+              ref={(el) => (profilePopoverRef = el)}
+              role="dialog"
+              aria-modal={isCompactSurface() ? "true" : "false"}
+              tabindex="-1"
+              aria-label={
+                showSelfProfile()
+                  ? "自分のステータスとプロフィール"
+                  : activeOtherProfile()
+                    ? `${humanLabel(activeOtherProfile()!)} のプロフィール`
+                    : "ステータスとプロフィール"
+              }
+              data-testid="user-profile-popover"
+            >
+              <div class="lobby-sheet-grabber" aria-hidden="true" />
+
+              <Show when={notice()} keyed>
+                {(item) => (
+                  <div
+                    class="lobby-notice"
+                    data-tone={item.tone}
+                    data-testid="profile-popover-notice"
+                    role={item.tone === "error" ? "alert" : "status"}
+                  >
+                    <span>{item.text}</span>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      aria-label="通知を閉じる"
+                      onClick={() => setNotice(null)}
+                    >
+                      閉じる
+                    </button>
+                  </div>
+                )}
+              </Show>
+
+              <Show
+                when={showSelfProfile()}
+                fallback={
+                  <Show when={activeOtherProfile()}>
+                    {(entry) => {
+                      const handle = () => knownHandle(entry().id);
+                      const validHandle = () => {
+                        const h = handle();
+                        return h && isValidCanonicalHandle(h) ? h : null;
+                      };
+                      const statusSummary = () =>
+                        entry().summary.statusText?.trim() ||
+                        (entry().liveness === "connected"
+                          ? "在席中"
+                          : "切断猶予中");
+                      return (
+                        <>
+                          <div class="lobby-profile-head">
+                            <div class="lobby-profile-who-wrap">
+                              <span
+                                class="lobby-avatar"
+                                data-testid="profile-avatar"
+                              >
+                                {avatarInitials(null, handle(), entry().id)}
+                              </span>
+                              <div class="lobby-profile-who">
+                                <span class="lobby-profile-name">
+                                  {handle() ? `@${handle()}` : entry().id}
+                                </span>
+                                <span class="lobby-profile-handle">
+                                  {entry().liveness === "connected"
+                                    ? "オンライン"
+                                    : "切断猶予中"}
+                                </span>
+                              </div>
+                            </div>
+                            <div class="lobby-inline-row">
+                              <Show when={validHandle()}>
+                                {(h) => (
+                                  <button
+                                    type="button"
+                                    class="lobby-btn lobby-btn-quiet"
+                                    data-testid="open-front-door-btn"
+                                    onClick={() =>
+                                      void props.bridge.send({
+                                        cmd: "openFrontDoorWeb",
+                                        handle: h(),
+                                      })
+                                    }
+                                  >
+                                    玄関
+                                  </button>
+                                )}
+                              </Show>
+                              <button
+                                type="button"
+                                class="lobby-btn lobby-btn-quiet"
+                                data-testid="close-profile-popover"
+                                onClick={() => closeProfilePopover(true)}
+                              >
+                                閉じる
+                              </button>
+                            </div>
+                          </div>
+
+                          <div class="lobby-exposure">
+                            <div class="lobby-exposure-row">
+                              <PresenceRingDot
+                                liveness={entry().liveness}
+                                visibility={entry().visibility}
+                                exposeA11y={true}
+                              />
+                              <span class="lobby-exposure-text">
+                                {statusSummary()}
+                              </span>
+                              <Show when={entry().summary.app} keyed>
+                                {(app) => (
+                                  <span class="lobby-badge">{app}</span>
+                                )}
+                              </Show>
+                            </div>
+                          </div>
+
+                          <Show when={validHandle()}>
+                            {(h) => (
+                              <button
+                                type="button"
+                                class="lobby-btn lobby-btn-full"
+                                data-testid="open-front-door-full-btn"
+                                onClick={() =>
+                                  void props.bridge.send({
+                                    cmd: "openFrontDoorWeb",
+                                    handle: h(),
+                                  })
+                                }
+                              >
+                                公開プロフィール（/@{h()}）を開く
+                              </button>
+                            )}
+                          </Show>
+                        </>
+                      );
+                    }}
+                  </Show>
+                }
+              >
+                <div class="lobby-profile-head">
+                  <div class="lobby-profile-who-wrap">
+                    <span class="lobby-avatar" data-testid="profile-avatar">
+                      {avatarInitials(
+                        me()?.displayName,
+                        me()?.handle,
+                        me()?.usrId ?? "me",
+                        Boolean(me() && !me()!.handle),
+                      )}
+                    </span>
+                    <div
+                      class="lobby-profile-who"
+                      data-testid="my-handle-display"
+                    >
+                      <Show
+                        when={me()}
+                        fallback={
+                          <span class="lobby-muted">
+                            プロフィールを同期しています…
+                          </span>
+                        }
+                      >
+                        {(profile) => (
+                          <Show
+                            when={profile().handle}
+                            fallback={
+                              <>
+                                <span
+                                  class="lobby-profile-name"
+                                  data-warn="true"
+                                >
+                                  最初の @handle を取得
+                                </span>
+                                <Show when={profile().displayName} keyed>
+                                  {(dn) => (
+                                    <span class="lobby-profile-handle">
+                                      {dn}
+                                    </span>
+                                  )}
+                                </Show>
+                              </>
+                            }
+                          >
+                            {(h) => (
+                              <>
+                                <span class="lobby-profile-name">
+                                  {profile().displayName || `@${h()}`}
+                                </span>
+                                <Show when={Boolean(profile().displayName)}>
+                                  <span class="lobby-profile-handle">
+                                    @{h()}
+                                  </span>
+                                </Show>
+                              </>
+                            )}
+                          </Show>
+                        )}
+                      </Show>
+                    </div>
+                  </div>
+
+                  <div class="lobby-inline-row">
+                    <Show when={me()}>
+                      {(profile) => (
+                        <>
+                          <button
+                            type="button"
+                            class="lobby-btn lobby-btn-quiet"
+                            data-testid="edit-display-name-btn"
+                            onClick={() => {
+                              setDisplayNameDraft(profile().displayName ?? "");
+                              setEditingDisplayName(!editingDisplayName());
+                            }}
+                          >
+                            表示名
+                          </button>
+                          <Show when={profile().handle !== null}>
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-quiet"
+                              data-testid="open-settings"
+                              onClick={() =>
+                                void props.bridge.send({ cmd: "openSettings" })
+                              }
+                            >
+                              設定
+                            </button>
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      data-testid="close-profile-popover"
+                      onClick={() => closeProfilePopover(true)}
+                    >
+                      閉じる
+                    </button>
+                  </div>
+                </div>
+
+                <Show when={Boolean(me() && !me()!.handle)}>
+                  <form
+                    class="lobby-section"
+                    data-testid="claim-handle-form"
+                    onSubmit={(ev) => void submitClaimHandle(ev)}
+                  >
+                    <span class="lobby-muted">
+                      最初の @handle を決めると、Organization
+                      作成や招待が使えるようになります。
+                    </span>
+                    <div class="lobby-inline-row">
+                      <input
+                        type="text"
+                        class="lobby-input"
+                        placeholder="handle (例: mito)"
+                        aria-label="初回 handle"
+                        data-testid="claim-handle-input"
+                        value={handleDraft()}
+                        onInput={(ev) =>
+                          setHandleDraft(ev.currentTarget.value)
+                        }
+                      />
+                      <button
+                        type="submit"
+                        class="lobby-btn lobby-btn-primary"
+                        data-testid="claim-handle-submit"
+                      >
+                        取得
+                      </button>
+                    </div>
+                  </form>
+                </Show>
+
+                <Show when={Boolean(me()) && editingDisplayName()}>
+                  <form
+                    class="lobby-inline-row"
+                    data-testid="display-name-form"
+                    onSubmit={(ev) => void submitDisplayName(ev)}
+                  >
+                    <input
+                      type="text"
+                      class="lobby-input"
+                      placeholder="表示名 (空欄で解除)"
+                      aria-label="表示名"
+                      data-testid="display-name-input"
+                      value={displayNameDraft()}
+                      onInput={(ev) =>
+                        setDisplayNameDraft(ev.currentTarget.value)
+                      }
+                    />
+                    <button type="submit" class="lobby-btn lobby-btn-primary">
+                      保存
+                    </button>
+                  </form>
+                </Show>
+
+                <div
+                  class="lobby-door-grid"
+                  role="radiogroup"
+                  aria-label="公開範囲"
+                >
+                  {(
+                    [
+                      { id: "off", label: "オフ", vis: null },
+                      { id: "private", label: "自分のみ", vis: "private" },
+                      { id: "shared", label: "指定公開", vis: "shared" },
+                      { id: "public", label: "全体公開", vis: "public" },
+                    ] as const
+                  ).map((opt) => (
+                    <button
+                      type="button"
+                      role="radio"
+                      class="lobby-door-btn"
+                      aria-checked={currentDoor() === opt.id ? "true" : "false"}
+                      data-door={opt.id}
+                      data-testid={`door-${opt.id}`}
+                      onClick={() => void selectDoor(opt.id)}
+                    >
+                      <PresenceRingDot
+                        liveness="connected"
+                        visibility={opt.vis}
+                      />
+                      <span>{opt.label}</span>
+                    </button>
+                  ))}
+                </div>
+
+                <Show when={currentDoor() === "shared"}>
+                  <div
+                    class="lobby-section"
+                    data-testid="shared-audience-picker"
+                  >
+                    <span class="lobby-muted">公開先</span>
+                    <div class="lobby-chip-wrap">
+                      <For each={snapshot().orgs}>
+                        {(org) => (
+                          <button
+                            type="button"
+                            class="lobby-chip"
+                            data-active={
+                              sharedGroups().includes(org.usrId)
+                                ? "true"
+                                : "false"
+                            }
+                            data-testid={`audience-org-${org.handle}`}
+                            onClick={() => void toggleSharedGroup(org.usrId)}
+                          >
+                            @{org.handle}
+                          </button>
+                        )}
+                      </For>
+                      <For each={snapshot().rooms}>
+                        {(room) => (
+                          <button
+                            type="button"
+                            class="lobby-chip"
+                            data-active={
+                              sharedGroups().includes(room.roomId)
+                                ? "true"
+                                : "false"
+                            }
+                            data-testid={`audience-room-${room.roomId}`}
+                            onClick={() => void toggleSharedGroup(room.roomId)}
+                          >
+                            # {room.name}
+                          </button>
+                        )}
+                      </For>
+                    </div>
+                  </div>
+                </Show>
+
+                <form
+                  class="lobby-inline-row"
+                  data-testid="presence-status-form"
+                  onSubmit={(ev) => void submitPresenceText(ev)}
+                >
+                  <input
+                    type="text"
+                    class="lobby-input"
+                    placeholder="いま何してる？"
+                    aria-label="ステータスメッセージ"
+                    data-testid="presence-status-input"
+                    value={statusDraft()}
+                    onInput={(ev) => {
+                      setStatusEdited(true);
+                      setStatusDraft(ev.currentTarget.value);
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    class="lobby-btn"
+                    data-testid="presence-status-save"
+                  >
+                    更新
+                  </button>
+                </form>
+
+                <div
+                  class="lobby-exposure"
+                  data-scope={presenceExposure().scope}
+                  data-testid="presence-exposure"
+                >
+                  <div class="lobby-exposure-row">
+                    <PresenceRingDot
+                      liveness={myPresence() ? selfConnectionLiveness() : "off"}
+                      visibility={myPresence()?.visibility ?? null}
+                    />
+                    <span class="lobby-exposure-text">
+                      {presenceExposure().visibilityLabel}
+                    </span>
+                  </div>
+                  <Show when={presenceExposure().contentLabel} keyed>
+                    {(content) => (
+                      <div class="lobby-exposure-meta">表示中: {content}</div>
+                    )}
+                  </Show>
+                  <Show when={presenceExposure().publicPageLabel} keyed>
+                    {(pageNote) => (
+                      <div class="lobby-exposure-meta">{pageNote}</div>
+                    )}
+                  </Show>
+                  <Show when={presenceExposure().hasPendingDraft}>
+                    <div class="lobby-exposure-pending">
+                      未保存の変更あり（「更新」で反映）
+                    </div>
+                  </Show>
+                </div>
+              </Show>
+            </div>
+          </div>
+        </Show>
       </Show>
 
-      <footer class="lobby-down-edge" data-region="downEdge" data-testid="down-edge">
+      <footer
+        class="lobby-down-edge"
+        data-region="downEdge"
+        data-testid="down-edge"
+        inert={isModalProfileSheet() ? true : undefined}
+      >
         <ThemeMenu
           theme={theme()}
           onSelect={(next) => void props.bridge.send({ cmd: "setTheme", theme: next })}

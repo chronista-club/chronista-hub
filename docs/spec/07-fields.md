@@ -83,7 +83,7 @@ EdDSA（Ed25519）署名の短命 `join_token`（`role: performer | audience`）
 - **3 面 GUI（Web / Desktop / iOS・visionOS）**:
   - Web（`/@{handle}` 玄関管理・トップ・会場ページ）、Desktop（`apps/lobby-desktop`）、Apple（`apps/lobby-apple`）のすべてで `+ Field` 作成（左端固定 `~` プレフィックス付きの任意 slug 入力欄、空欄時の公開範囲連動自動採番、個人名義または管理権限を持つ `@org` 名義、公開範囲、同一名義 `standard` Channel 指定）・台帳削除・会場ページ起動を提供する。
   - ロビーの `Fields` 一覧は永続台帳 `fieldRecords` に LIVE `PresenceKind::ClubField` の稼働状態（`connected` / `grace` / `offline`、`occupancy`、`performer`）を重ねた 2 層表示とし、`fields` チャネルを持たない旧 Hub 接続時は従来の `fields`（LIVE のみ）へ自動フォールバックする。
-  - ロビー左サイドバーのセクション順は上から `ステータス` → `People` → `Machines` → `Fields` → `Channels` → `Organizations` に揃え、ユーザー向けの画面表記は `Room` / `Rooms` から `Channel` / `Channels` へ統一する（Unison チャネル名 `rooms` や既存 API フィールド名は互換維持）。
+  - ロビー左サイドバーのセクション順は上から `People` → `Machines` → `Fields` → `Channels` → `Organizations`（自己ステータスはヘッダの統合ステータスピルから開くプロフィール Popover / シートへ集約）に揃え、ユーザー向けの画面表記は `Room` / `Rooms` から `Channel` / `Channels` へ統一する（Unison チャネル名 `rooms` や既存 API フィールド名は互換維持）。
 
 ## 形式検証
 
