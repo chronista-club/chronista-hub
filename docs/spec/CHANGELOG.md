@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+### 0.21.0 — 2026-12-30
+
 初期公開向けに 3 面（Web・Desktop・iOS/visionOS）共通の `Fields` UI フィーチャーフラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`（既定 `false`）を導入し、`hub_protocol.kdl` の `rooms.GetRoom` 応答スキーマ（`slug` / `isPublic` / `kind`）を実装に合わせて明文化（[spec 07](./07-fields.md)、`mem_1CiXPBtgGanDF48EEtqdZ1`、`mem_1CiXPBZtAuLH714xSMb839`）。Unison ワイヤ動作・REST・DB は不変。
 
 ### Changed
@@ -26,6 +28,8 @@ Phase 0 セキュリティ封鎖 — イベント・relay・Node 登録の主体
 - **破壊的** Unison protocol **`0.18.0`** `relay.open`: `from` を必須化し、同じ接続で認証済みの持ち主が `Register` した `node_id` に限る。呼び出し元から見えない `private` / `shared` の宛先は、不在と同じ `offline` を返す。
 - `nodes.Register`: `handle` が他人・他団体の claim 済み名義（予約名・改名後の取り置きを含む。`@name`・`name/…`・`name#…`・`name~…` の先頭も同じ）なら拒否する。hostname のような誰の名義でもないラベルは従来どおり通る。
 - `CHRONISTA_HUB_FEDERATION_AUTH`: 既定を認証必須へ反転。緩和は `permissive` の明示だけ。
+
+### 0.19.0 / 0.19.1 — 2026-12-28
 
 Field（`@handle~slug`）永続台帳・LIVE セッション点灯・入場認可と短命 EdDSA `join_token` / JWKS 配布、および `/@handle~slug` 会場案内と 3 面 GUI に対応（[spec 07](./07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`、`mem_1CiPkzbEzrsoKoV8eSGufr`）。
 

@@ -101,3 +101,4 @@ flowchart LR
 - 2026-12-28: `v0.19.0` としてリリース出荷。
 - 2026-12-28: `CreateField` の optional `slug` 自動採番（案 2：公開範囲連動）と 3 面 GUI 前方固定 `~` 入力欄を追加（`mem_1CiTn5p6RY5oG7LKLsMiwA`、`v0.19.1`）。
 - 2026-12-30 (`mem_1CiXPBtgGanDF48EEtqdZ1`): 初期公開向けに 3 面（Web・Desktop・Apple）共通の UI フラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`（既定 `false`、`GET /@handle~slug` 即 `404`、Unison `fields` / REST `/v1/fields*` / JWKS は常時稼働）を追加。
+- 2026-12-30: `v0.21.0` としてリリース出荷。

@@ -70,3 +70,4 @@ Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge
 
 - 2026-12-29 (`mem_1CiW4meQG11hKzDyVMjumu`): `upEdge` 左上を `HubBrandIconView`（ブランドアイコン 1 個）へ置換し、右上に接続状態と統合した `HeaderStatusPillButton`（公開範囲文字列省略・一言併記）を配置。常設ステータスカードを `SidebarView` から撤去して自分・別ユーザ共通骨格の `UserProfileSheet`（iPhone ハーフシート / iPad・visionOS Popover、手動 `app` 欄撤去）へ移行し、5 セクション見出し先頭アイコン（`person.2` / `cpu` / `cube.transparent` / `bubble.left` / `person.2.circle`）を追加。
 - 2026-12-30 (`mem_1CiXPBtgGanDF48EEtqdZ1`): `AppleHubConfig.fields_ui_enabled`（環境変数 `CHRONISTA_HUB_FIELDS_UI_ENABLED`、既定 `false`）と `AppleHubInfo.fields_ui_enabled` / `SidebarSection.visibleSections(fieldsEnabled:)` を追加し、初期公開時は `SidebarView` の `Fields` セクションを非表示（4 セクション構成）にできるようにした。
+- 2026-12-30: `v0.21.0` としてリリース出荷。

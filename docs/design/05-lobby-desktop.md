@@ -70,3 +70,4 @@ bin 名に合わせて既定の保存先を `<OS local data dir>/chronista-hub` 
 
 - 2026-12-30 (`mem_1CiWLgmjGDS2FqzRZmqXz2`): Apple 版（PR #113 / `mem_1CiW4meQG11hKzDyVMjumu`）と UI 構造を揃え、`upEdge` 左上を純ベクターブランドアイコン `HubBrandIcon` 1 個へ置換し、右上に接続状態統合ステータスピル（公開範囲文字列省略・一言併記）と `⋯` Hub メニューを配置。サイドバー常設ステータスカードと手動 `app` 欄を撤去して自分・別ユーザ共通骨格の `UserProfilePopover`（広幅 Popover / `<= 680px` コンテナ ボトムハーフシート、`OpenFrontDoorWeb` 対応）へ移行し、2 軸リングドット `PresenceRingDot` と 5 セクション先頭アイコンを追加。
 - 2026-12-30 (`mem_1CiXPBtgGanDF48EEtqdZ1`): `DesktopConfig.fields_ui_enabled`（環境変数 `CHRONISTA_HUB_FIELDS_UI_ENABLED`、既定 `false`）と `LobbyHostState.features.fields` を追加し、初期公開時は左サイドバーの `Fields` セクションを非表示（4 セクション構成）にできるようにした。
+- 2026-12-30: `v0.21.0` としてリリース出荷。
