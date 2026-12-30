@@ -11,11 +11,15 @@ use crate::storage::Storage;
 const MAX_RETRIES: i64 = 5;
 
 pub async fn apply_event(event: &StoredEvent, storage: &Storage) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        event.publisher_checked,
+        "accepted before publisher checks existed; refusing to apply"
+    );
     match event.envelope.kind {
         EventKind::ResourceCreated | EventKind::ResourceUpdated => {
             storage.upsert_resource(&event.envelope.resource).await
         }
-        EventKind::ResourceDeleted => storage.delete_resource(&event.envelope.resource.id).await,
+        EventKind::ResourceDeleted => storage.delete_resource(&event.envelope.resource).await,
     }
 }
 

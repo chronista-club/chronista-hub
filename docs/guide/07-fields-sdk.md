@@ -81,7 +81,9 @@ curl -fs -X POST "https://hub.chronista.club/v1/fields/@mako~studio/join" \
 
 ### 4. Hub 3 面 GUI と会場 URL（`/@handle~slug`）から使う
 
-- **台帳の作成・削除**: Web（`/@{handle}` の玄関編集）、デスクトップアプリ（`chronista-hub`）、iPhone / iPad / Apple Vision Pro アプリの `Fields` セクション右上の `+ Field` から `@handle~slug`（全角 `〜` / `～` 入力も自動で半角 `~` に正規化）を作成・削除できます。
+> **初期公開時の UI フラグ**: `FloorBurst` ストア公開前の初期ローンチ構成では、環境変数 **`CHRONISTA_HUB_FIELDS_UI_ENABLED`** の既定値は `false` です。既定 `false` の間も Unison `fields` チャネル・HTTP `/v1/fields*`・`/.well-known/hub-jwks.json`（上記 §1〜§3）はそのまま利用できますが、3 面 GUI の `Fields` セクションおよび `GET /@<handle>~<slug>` 会場ページ（`404` を返す）を開くにはサーバー・各アプリに `CHRONISTA_HUB_FIELDS_UI_ENABLED=true`（または `1`）を設定してください。
+
+- **台帳の作成・削除（`CHRONISTA_HUB_FIELDS_UI_ENABLED=true` 時）**: Web（`/@{handle}` の玄関編集）、デスクトップアプリ（`chronista-hub`）、iPhone / iPad / Apple Vision Pro アプリの `Fields` セクション右上の `+ Field` から `@handle~slug`（全角 `〜` / `～` 入力も自動で半角 `~` に正規化）を作成・削除できます。
 - **Web 会場案内ページ**: `https://hub.chronista.club/@<handle>~<slug>` を開くと会場案内ページが表示されます。公開（`public`）会場のみ OGP にタイトル・説明が出力され、非公開・限定公開会場はログイン済みの閲覧権限者にのみ詳細と LIVE 入場ボタンが表示されます。
 - **`chronista-hub-lobby-core` からの利用**: ロビークライアントは `LobbyEngine::create_field` / `delete_field` で台帳を操作し、`engine.snapshot().field_records` から台帳と LIVE 状態（`FieldLiveness::Offline | Connected | Grace`・`occupancy`・`performer`）がマージされた一覧を購読できます。
 
@@ -89,3 +91,4 @@ curl -fs -X POST "https://hub.chronista.club/v1/fields/@mako~studio/join" \
 
 - **`OpenSession` が `not found` になる**: 案 B により未登録の `@handle~slug` は自動作成されません。先に Hub GUI または `CreateField` で台帳を作成してください。
 - **`Join` が `field is not live` になる**: 台帳は存在しますが、現在 `club-field` 側からの LIVE セッションが張られていません（または切断から 60 秒の猶予が満了しています）。
+- **`/@handle~slug` が `404` になる / ロビーに `Fields` セクションが出ない**: サーバーまたはクライアントの `CHRONISTA_HUB_FIELDS_UI_ENABLED` が既定の `false` になっています。UI と会場案内 URL を有効にする場合は `CHRONISTA_HUB_FIELDS_UI_ENABLED=true` を設定してください。

@@ -210,12 +210,21 @@ pub struct StoredEvent {
     pub received_at: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub processed_at: Option<i64>,
+    #[serde(default)]
+    pub publisher_checked: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ValidationError {
     pub field: String,
     pub message: String,
+}
+
+/// Unison の `nodes` だけが書く行。イベント取り込みからは作成も変更も削除もさせない。
+pub fn is_reserved_resource(id: &str, r#type: &str) -> bool {
+    matches!(r#type, "vp-node" | "vp-world")
+        || id.starts_with("vp-node:")
+        || id.starts_with("vp-world:")
 }
 
 fn require_str(
@@ -301,6 +310,15 @@ fn validate_resource(
     let mut local: Vec<ValidationError> = Vec::new();
     let id = require_str(obj, "id", &mut local);
     let r#type = require_str(obj, "type", &mut local);
+    if is_reserved_resource(
+        id.as_deref().unwrap_or_default(),
+        r#type.as_deref().unwrap_or_default(),
+    ) {
+        local.push(ValidationError {
+            field: "id".into(),
+            message: "vp-node / vp-world records are reserved for federation".into(),
+        });
+    }
     let path = require_str(obj, "path", &mut local);
     let handle = require_str(obj, "handle", &mut local);
 

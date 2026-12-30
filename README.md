@@ -117,6 +117,9 @@ env (auth): `CREO_ID_ISSUER` (default `https://id.creo-memories.in/`) /
 `HUB_ADMIN_KEY` (unset = 管理 API 無効) / `JWKS_REFRESH_SECS` (default 300) /
 `STUB_AUTH_ALLOWED` (default false) / `STUB_APP_TOKEN_ALLOWED` (default false)。
 
+env (federation): `CHRONISTA_HUB_FEDERATION_AUTH` (default = 認証必須)。匿名の Register / Discover を許すのは
+値が `permissive` のときだけで、未設定や誤記は認証必須になる。relay の送信は permissive でも認証が要る。
+
 env (`/settings`): `HUB_CLIENT_ID` (Auth0 の SPA application の client_id、 公開値。 unset = `/settings` は 503) /
 `HUB_PUBLIC_URL` (default `https://hub.chronista.club`、 redirect_uri = `{HUB_PUBLIC_URL}/settings`) /
 `HUB_LOGIN_AUDIENCE` (default `https://id.anycreative.tech`)。 secret は持たない (PKCE)。
@@ -127,7 +130,12 @@ live は 2026-10-08 から入っている)。
 
 `register_resource` scope を持つ product-token (`X-App-Token: cht_...`) で publish する。
 envelope は `event_id` / `app_id` / `kind` (`resource.created|updated|deleted`) /
-`idempotency` / `emitted_at` + `resource` object を必須とする (`model.rs::validate_envelope`)。
+`idempotency` / `emitted_at` / `actor_sub` + `resource` object を必須とする (`model.rs::validate_envelope`、
+`actor_sub` は `app.rs::check_publisher`)。
+user JWT では publish できない。`app_id` は token の app と一致し、名簿で active なこと (403)。
+`actor_sub` はアプリが本人確認した Creo ID の `sub` で、`resource.handle` は本人か、その人が名義を出せる団体の
+claim 済み handle に限る (403 / 404)。`vp-node` / `vp-world` は federation 専用の予約種別 (400)。
+別の名義や federation の行を指す更新・削除は、受理されても投影で拒否され dead-letter になる。
 受理は **202**、 resource tree への投影は consumer が非同期で行う (publish 直後の read には現れない)。
 
 ```bash
@@ -136,6 +144,7 @@ curl -X POST http://localhost:3000/v1/events \
   -d '{
     "event_id": "ev_1",
     "app_id": "creo-memories",
+    "actor_sub": "<Creo ID の sub>",
     "kind": "resource.created",
     "idempotency": "idem_1",
     "emitted_at": "2026-06-13T00:00:00Z",

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use anyhow::Context;
-use chronista_hub_server::app::{AppState, build_router_with_presence};
+use chronista_hub_server::app::{AppState, WebFeatures, build_router_with_features};
 use chronista_hub_server::auth::{JwksVerifier, StubVerifier, Verifier, fetch_jwks};
 use chronista_hub_server::config::{AuthConfig, Config};
 use chronista_hub_server::consumer::spawn_consumer;
@@ -129,8 +129,14 @@ async fn run() -> anyhow::Result<()> {
         service: SERVICE_NAME.to_string(),
         version: VERSION.to_string(),
     };
-    let app = build_router_with_presence(state, presence)
-        .merge(chronista_hub_server::web::unison_router(protocol));
+    let app = build_router_with_features(
+        state,
+        presence,
+        WebFeatures {
+            fields: cfg.fields_ui_enabled,
+        },
+    )
+    .merge(chronista_hub_server::web::unison_router(protocol));
 
     let addr = format!("0.0.0.0:{}", cfg.port);
     let listener = tokio::net::TcpListener::bind(&addr).await?;

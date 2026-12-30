@@ -124,12 +124,13 @@ public final class HubStore: ObservableObject {
     @Published public var editingDisplayName: Bool = false
     @Published public var displayNameDraft: String = ""
 
-    // Status / visibility drafts
+    // Status / visibility & profile sheet drafts
     @Published public var statusDraft: String = ""
-    @Published public var appDraft: String = ""
     @Published public var statusEdited: Bool = false
     @Published public var sharedGroups: [String] = []
     @Published public var doorPickerMode: DoorMode?
+    @Published public var showSelfProfile: Bool = false
+    @Published public var activeOtherProfile: AppleHumanEntry?
 
     // Organization & Room creation drafts
     @Published public var showNewOrg: Bool = false
@@ -182,6 +183,7 @@ public final class HubStore: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
+    private var hasAutoPresentedHandleClaim: Bool = false
 
     public init(
         config: AppleHubConfig? = nil,
@@ -270,6 +272,10 @@ public final class HubStore: ObservableObject {
         if let insecure = nonEmpty("CHRONISTA_HUB_INSECURE_LOCAL_TLS"),
            insecure.caseInsensitiveCompare("true") == .orderedSame || insecure == "1" {
             cfg.insecureLocalTls = true
+        }
+        if let fieldsEnabled = nonEmpty("CHRONISTA_HUB_FIELDS_UI_ENABLED"),
+           fieldsEnabled.caseInsensitiveCompare("true") == .orderedSame || fieldsEnabled == "1" {
+            cfg.fieldsUiEnabled = true
         }
         return cfg
     }
@@ -360,6 +366,155 @@ public final class HubStore: ObservableObject {
         }
     }
 
+    public static func isValidUserHandle(_ handle: String) -> Bool {
+        guard !handle.isEmpty,
+              handle.utf8.count <= 31,
+              !handle.hasPrefix("-") else {
+            return false
+        }
+        return handle.utf8.allSatisfy { b in
+            (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z"))
+                || (b >= UInt8(ascii: "0") && b <= UInt8(ascii: "9"))
+                || b == UInt8(ascii: "-")
+        }
+    }
+
+    public static func avatarInitials(
+        displayName: String?,
+        handle: String?,
+        fallbackId: String,
+        isUnclaimedSelf: Bool = false
+    ) -> String {
+        if let rawName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !rawName.isEmpty {
+            let parts = rawName.split(whereSeparator: \.isWhitespace)
+            if parts.count >= 2,
+               let first = parts.first?.first,
+               let second = parts.dropFirst().first?.first {
+                return "\(first)\(second)".uppercased()
+            }
+            return String(rawName.prefix(2)).uppercased()
+        }
+        if isUnclaimedSelf {
+            return "?"
+        }
+        if let rawHandle = handle?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^@+", with: "", options: .regularExpression),
+           !rawHandle.isEmpty {
+            return String(rawHandle.prefix(2)).uppercased()
+        }
+        let cleanedFallback = fallbackId.hasPrefix("usr_")
+            ? String(fallbackId.dropFirst(4))
+            : fallbackId
+        let trimmedFallback = cleanedFallback.trimmingCharacters(in: .whitespacesAndNewlines)
+        return trimmedFallback.isEmpty ? "?" : String(trimmedFallback.prefix(2)).uppercased()
+    }
+
+    public static func frontDoorUrl(settingsUrl: String, handle: String) throws -> String {
+        let trimmed = handle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanHandle: String
+        if trimmed.hasPrefix("@") {
+            cleanHandle = String(trimmed.dropFirst()).lowercased()
+        } else {
+            cleanHandle = trimmed.lowercased()
+        }
+        guard isValidUserHandle(cleanHandle) else {
+            throw AppleFfiError.InvalidUrl(message: "不正な @handle です")
+        }
+        guard var comps = URLComponents(string: settingsUrl),
+              comps.path.hasSuffix("/settings") else {
+            throw AppleFfiError.InvalidUrl(message: settingsUrl)
+        }
+        let prefix = String(comps.path.dropLast("/settings".count))
+        comps.path = "\(prefix)/@\(cleanHandle)"
+        comps.query = nil
+        comps.fragment = nil
+        guard let candidate = comps.string else {
+            throw AppleFfiError.InvalidUrl(message: settingsUrl)
+        }
+        return try checkAppleExternalUrl(url: candidate)
+    }
+
+    public struct HeaderStatusPillSummary: Equatable, Sendable {
+        public let leadText: String
+        public let subText: String?
+        public let isWarning: Bool
+        public let hasPendingDraft: Bool
+        public let accessibilityLabel: String
+        public let accessibilityValue: String
+    }
+
+    public var headerStatusPill: HeaderStatusPillSummary {
+        let conn = snapshot.connection
+        let committedStatus = (snapshot.myPresence?.statusText ?? "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let pending = presenceExposure.hasPendingDraft
+
+        let leadText: String
+        let subText: String?
+        let isWarning: Bool
+
+        if let profile = me {
+            if let handle = profile.handle, !handle.isEmpty {
+                let who = "@\(handle)"
+                if case .connected = conn {
+                    leadText = who
+                    subText = committedStatus.isEmpty ? nil : committedStatus
+                    isWarning = false
+                } else {
+                    leadText = Self.connectionLabel(conn)
+                    subText = who
+                    isWarning = true
+                }
+            } else {
+                leadText = "@handle 未設定"
+                if case .connected = conn {
+                    subText = nil
+                } else {
+                    subText = Self.connectionLabel(conn)
+                }
+                isWarning = true
+            }
+        } else {
+            if case .connected = conn {
+                leadText = "同期中…"
+                subText = nil
+                isWarning = false
+            } else {
+                leadText = Self.connectionLabel(conn)
+                subText = nil
+                isWarning = true
+            }
+        }
+
+        let scopeLabel: String = switch snapshot.myPresence?.visibility {
+        case nil: "在席表示オフ"
+        case .private: "自分のみ"
+        case .shared: "指定公開"
+        case .public: "全体公開"
+        }
+        let connLabel = Self.connectionLabel(conn)
+        let statusA11y = (leadText == connLabel || subText == connLabel)
+            ? scopeLabel
+            : "\(scopeLabel)、\(connLabel)"
+        let valueParts = [
+            leadText,
+            subText,
+            statusA11y,
+            pending ? "未保存の変更あり" : nil
+        ].compactMap { $0 }
+
+        return HeaderStatusPillSummary(
+            leadText: leadText,
+            subText: subText,
+            isWarning: isWarning,
+            hasPendingDraft: pending,
+            accessibilityLabel: "ステータスとプロフィール",
+            accessibilityValue: valueParts.joined(separator: "、")
+        )
+    }
+
     // MARK: - Computed Properties
 
     /// 保存値 `{family}-{mode}` を 2 軸に分解したもの (mode = system / light / dark)。
@@ -437,6 +592,14 @@ public final class HubStore: ObservableObject {
 
     public var totalFieldsCount: Int {
         snapshot.fieldRecords.count + unmatchedLiveFields.count
+    }
+
+    public var isFieldsUiEnabled: Bool {
+        hostState.hub.fieldsUiEnabled
+    }
+
+    public var visibleSidebarSections: [SidebarSection] {
+        SidebarSection.visibleSections(fieldsEnabled: isFieldsUiEnabled)
     }
 
     public func canManageField(_ field: AppleFieldRecord) -> Bool {
@@ -682,16 +845,66 @@ public final class HubStore: ObservableObject {
         return false
     }
 
+    public func knownHandle(forUsrId usrId: String) -> String? {
+        guard !usrId.isEmpty else { return nil }
+        if let profile = me, profile.usrId == usrId,
+           let handle = profile.handle, !handle.isEmpty {
+            return handle
+        }
+        if let detail = hostState.activeRoomDetail {
+            if let handle = detail.members.first(where: { $0.memberUser == usrId })?.memberHandle,
+               !handle.isEmpty {
+                return handle
+            }
+            if let handle = detail.invites.first(where: { $0.inviteeUser == usrId })?.inviteeHandle,
+               !handle.isEmpty {
+                return handle
+            }
+        }
+        for key in hostState.orgDetails.keys.sorted() {
+            guard let detail = hostState.orgDetails[key] else { continue }
+            if let handle = detail.members.first(where: { $0.memberUser == usrId })?.memberHandle,
+               !handle.isEmpty {
+                return handle
+            }
+            if let handle = detail.invites.first(where: { $0.inviteeUser == usrId })?.inviteeHandle,
+               !handle.isEmpty {
+                return handle
+            }
+        }
+        if let messages = snapshot.activeRoom?.messages {
+            for msg in messages.reversed() where msg.senderKind == .human && msg.senderId == usrId {
+                if let handle = msg.senderHandle, !handle.isEmpty {
+                    return handle
+                }
+            }
+        }
+        return nil
+    }
+
     public func humanLabel(_ entry: AppleHumanEntry) -> String {
         if let profile = me, entry.id == profile.usrId {
-            if let name = profile.displayName, let handle = profile.handle {
+            if let name = profile.displayName, !name.isEmpty, let handle = profile.handle, !handle.isEmpty {
                 return "\(name) (@\(handle))"
             }
-            if let handle = profile.handle { return "@\(handle)" }
-            if let name = profile.displayName { return name }
+            if let handle = profile.handle, !handle.isEmpty { return "@\(handle)" }
+            if let name = profile.displayName, !name.isEmpty { return name }
             return "自分"
         }
+        if let handle = knownHandle(forUsrId: entry.id) {
+            return "@\(handle)"
+        }
         return entry.id
+    }
+
+    public func openHumanProfile(_ entry: AppleHumanEntry) {
+        if let profile = me, entry.id == profile.usrId {
+            activeOtherProfile = nil
+            showSelfProfile = true
+        } else {
+            showSelfProfile = false
+            activeOtherProfile = entry
+        }
     }
 
     // MARK: - Reactive State Ingestion
@@ -753,7 +966,6 @@ public final class HubStore: ObservableObject {
         if presenceChanged {
             if !statusEdited {
                 statusDraft = newState.snapshot.myPresence?.statusText ?? ""
-                appDraft = newState.snapshot.myPresence?.app ?? ""
             }
             if let p = newState.snapshot.myPresence {
                 if p.visibility == .shared, let groups = p.audience?.groups {
@@ -768,6 +980,21 @@ public final class HubStore: ObservableObject {
                 }
                 doorPickerMode = nil
             }
+        }
+
+        if let profile = newState.snapshot.me {
+            if profile.handle == nil {
+                if !hasAutoPresentedHandleClaim {
+                    hasAutoPresentedHandleClaim = true
+                    showSelfProfile = true
+                }
+            } else {
+                hasAutoPresentedHandleClaim = true
+            }
+        }
+
+        if let currentOther = activeOtherProfile {
+            activeOtherProfile = newState.snapshot.humans.first(where: { $0.id == currentOther.id })
         }
 
         // Auto-advance read cursor for delivered messages in the active room
@@ -812,10 +1039,12 @@ public final class HubStore: ObservableObject {
         editingDisplayName = false
         displayNameDraft = ""
         statusDraft = ""
-        appDraft = ""
         statusEdited = false
         sharedGroups = []
         doorPickerMode = nil
+        showSelfProfile = false
+        activeOtherProfile = nil
+        hasAutoPresentedHandleClaim = false
         showNewOrg = false
         orgHandleDraft = ""
         orgNameDraft = ""
@@ -904,6 +1133,19 @@ public final class HubStore: ObservableObject {
     public func openSettingsInBrowser() {
         do {
             let validated = try checkAppleExternalUrl(url: controller.settingsUrl())
+            guard let url = URL(string: validated) else { return }
+            UIApplication.shared.open(url)
+        } catch {
+            reportError(error)
+        }
+    }
+
+    public func openFrontDoorInBrowser(handle: String) {
+        do {
+            let validated = try Self.frontDoorUrl(
+                settingsUrl: controller.settingsUrl(),
+                handle: handle
+            )
             guard let url = URL(string: validated) else { return }
             UIApplication.shared.open(url)
         } catch {
@@ -1113,10 +1355,9 @@ public final class HubStore: ObservableObject {
         }
     }
 
-    private func effectiveSummary() -> (statusText: String?, app: String?) {
+    private func effectiveStatusText() -> String? {
         let st = statusDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ap = appDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        return (st.isEmpty ? nil : st, ap.isEmpty ? nil : ap)
+        return st.isEmpty ? nil : st
     }
 
     public static let maxAudienceGroups = 32
@@ -1151,8 +1392,7 @@ public final class HubStore: ObservableObject {
         let committedStatus = (p?.statusText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let committedApp = (p?.app ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let nextStatus = statusDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let nextApp = appDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasPendingDraft = statusEdited && p != nil && (nextStatus != committedStatus || nextApp != committedApp)
+        let hasPendingDraft = statusEdited && nextStatus != committedStatus
 
         let visibilityLabel: String
         let isPublic: Bool
@@ -1263,12 +1503,12 @@ public final class HubStore: ObservableObject {
                 targetGroups = existing
             }
             doorPickerMode = nil
-            let summary = effectiveSummary()
+            let statusText = effectiveStatusText()
             Task {
                 do {
                     try await controller.setMyPresence(
-                        statusText: summary.statusText,
-                        app: summary.app,
+                        statusText: statusText,
+                        app: nil,
                         visibility: .shared,
                         audienceGroups: targetGroups,
                         audienceUsers: [],
@@ -1284,12 +1524,12 @@ public final class HubStore: ObservableObject {
 
         guard let vis = mode.ffiVisibility else { return }
         doorPickerMode = nil
-        let summary = effectiveSummary()
+        let statusText = effectiveStatusText()
         Task {
             do {
                 try await controller.setMyPresence(
-                    statusText: summary.statusText,
-                    app: summary.app,
+                    statusText: statusText,
+                    app: nil,
                     visibility: vis,
                     audienceGroups: [],
                     audienceUsers: [],
@@ -1312,12 +1552,12 @@ public final class HubStore: ObservableObject {
         }
         sharedGroups = next
         if !next.isEmpty && currentDoor == .shared {
-            let summary = effectiveSummary()
+            let statusText = effectiveStatusText()
             Task {
                 do {
                     try await controller.setMyPresence(
-                        statusText: summary.statusText,
-                        app: summary.app,
+                        statusText: statusText,
+                        app: nil,
                         visibility: .shared,
                         audienceGroups: next,
                         audienceUsers: [],
@@ -1336,7 +1576,7 @@ public final class HubStore: ObservableObject {
     public func submitPresenceText() {
         let door = currentDoor
         let targetVis: AppleVisibility = door.ffiVisibility ?? .private
-        let summary = effectiveSummary()
+        let statusText = effectiveStatusText()
         let validShared = Self.pruneSharedGroups(sharedGroups, orgs: snapshot.orgs, rooms: snapshot.rooms)
         if validShared != sharedGroups {
             sharedGroups = validShared
@@ -1351,8 +1591,8 @@ public final class HubStore: ObservableObject {
         Task {
             do {
                 try await controller.setMyPresence(
-                    statusText: summary.statusText,
-                    app: summary.app,
+                    statusText: statusText,
+                    app: nil,
                     visibility: targetVis,
                     audienceGroups: targetVis == .shared ? validShared : [],
                     audienceUsers: [],

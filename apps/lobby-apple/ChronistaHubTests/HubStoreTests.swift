@@ -1,3 +1,4 @@
+// Action: mem_1CiW4meQG11hKzDyVMjumu
 import CreoUI
 import XCTest
 @testable import ChronistaHub
@@ -747,5 +748,328 @@ final class HubStoreTests: XCTestCase {
         XCTAssertFalse(store.targetAgentMachine)
 
         await store.shutdown()
+    }
+
+    func testHeaderStatusPillSummaryOmitsVisibilityTextAndReflectsHandleStatusAndConnection() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.connection = .connected
+        state.snapshot.me = nil
+        store.applyHostState(state)
+
+        XCTAssertEqual(store.headerStatusPill.leadText, "同期中…")
+        XCTAssertNil(store.headerStatusPill.subText)
+        XCTAssertFalse(store.headerStatusPill.isWarning)
+        XCTAssertFalse(store.showSelfProfile)
+
+        // Off visibility while connected still includes connection state in VoiceOver and detects pending draft (SF-02, SF-03)
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        state.snapshot.myPresence = nil
+        store.applyHostState(state)
+        XCTAssertEqual(store.headerStatusPill.leadText, "@mako")
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("在席表示オフ"))
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("接続中"))
+        store.statusEdited = true
+        store.statusDraft = "オフからの一言下書き"
+        XCTAssertTrue(store.headerStatusPill.hasPendingDraft)
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("未保存の変更あり"))
+        store.statusEdited = false
+        store.statusDraft = ""
+
+        // Reset handle claim auto-presentation on a fresh store for first-time user without @handle
+        let newUserStore = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.appendingPathComponent("new-user").path))
+        var newUserState = newUserStore.hostState
+        newUserState.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        newUserState.snapshot.connection = .connected
+        newUserState.snapshot.me = AppleMeProfile(
+            usrId: "usr_new",
+            handle: nil,
+            displayName: nil,
+            canonicalPath: nil,
+            creoSub: "sub_new",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        newUserStore.applyHostState(newUserState)
+        XCTAssertEqual(newUserStore.headerStatusPill.leadText, "@handle 未設定")
+        XCTAssertTrue(newUserStore.headerStatusPill.isWarning)
+        XCTAssertTrue(newUserStore.showSelfProfile, "initial @handle claim should auto-present once")
+
+        // Dismissing does not nag-reopen on subsequent state pushes
+        newUserStore.showSelfProfile = false
+        newUserStore.applyHostState(newUserState)
+        XCTAssertFalse(newUserStore.showSelfProfile)
+        await newUserStore.shutdown()
+
+        // Claimed @handle in shared visibility omits '指定公開' from visible pill text while keeping VoiceOver
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        state.snapshot.orgs = [
+            AppleOrganization(
+                usrId: "usr_org_any",
+                handle: "anycreative",
+                displayName: "Anycreative",
+                canonicalPath: "/@anycreative",
+                accountType: "organization",
+                role: "owner"
+            )
+        ]
+        state.snapshot.myPresence = AppleDesiredPresence(
+            statusText: nil,
+            app: nil,
+            visibility: .shared,
+            audience: AppleAudience(users: [], machines: [], groups: ["usr_org_any"])
+        )
+        store.applyHostState(state)
+
+        XCTAssertEqual(store.headerStatusPill.leadText, "@mako")
+        XCTAssertNil(store.headerStatusPill.subText)
+        XCTAssertFalse(store.headerStatusPill.isWarning)
+        XCTAssertFalse(store.headerStatusPill.leadText.contains("指定公開"))
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("指定公開、接続中"))
+
+        // Committed one-liner appears in subText; unsaved draft sets hasPendingDraft without mutating committed subText
+        state.snapshot.myPresence?.statusText = "Modeling Factory 連携を構想中"
+        store.applyHostState(state)
+        XCTAssertEqual(store.headerStatusPill.leadText, "@mako")
+        XCTAssertEqual(store.headerStatusPill.subText, "Modeling Factory 連携を構想中")
+        XCTAssertFalse(store.headerStatusPill.hasPendingDraft)
+
+        store.statusEdited = true
+        store.statusDraft = "別の一言を下書き中"
+        XCTAssertEqual(store.headerStatusPill.subText, "Modeling Factory 連携を構想中")
+        XCTAssertTrue(store.headerStatusPill.hasPendingDraft)
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("未保存の変更あり"))
+
+        // Reconnecting surfaces connection label first with @handle in subText
+        state.snapshot.connection = .reconnecting(attempt: 2)
+        store.applyHostState(state)
+        XCTAssertEqual(store.headerStatusPill.leadText, "再接続中 (2)")
+        XCTAssertEqual(store.headerStatusPill.subText, "@mako")
+        XCTAssertTrue(store.headerStatusPill.isWarning)
+
+        // Logout clears both self and non-nil other profile presentation states (SF-04)
+        let otherBeforeLogout = AppleHumanEntry(
+            id: "usr_mito",
+            owner: "usr_mito",
+            visibility: .public,
+            audience: nil,
+            liveness: .connected,
+            graceUntil: nil,
+            updatedAt: 1,
+            app: nil,
+            statusText: "オンライン"
+        )
+        store.openHumanProfile(otherBeforeLogout)
+        XCTAssertNotNil(store.activeOtherProfile)
+        store.showSelfProfile = true
+        var loggedOut = state
+        loggedOut.auth = AppleAuthView(status: .loggedOut, attemptId: 1, error: nil)
+        store.applyHostState(loggedOut)
+        XCTAssertFalse(store.showSelfProfile)
+        XCTAssertNil(store.activeOtherProfile)
+
+        await store.shutdown()
+    }
+
+    func testProfileSelectionKnownHandleResolutionInitialsAndFrontDoorUrlValidation() async throws {
+        XCTAssertEqual(
+            HubStore.avatarInitials(displayName: "Mako", handle: "mako", fallbackId: "usr_1"),
+            "MA"
+        )
+        XCTAssertEqual(
+            HubStore.avatarInitials(displayName: "Mako Takahashi", handle: "mako", fallbackId: "usr_1"),
+            "MT"
+        )
+        XCTAssertEqual(
+            HubStore.avatarInitials(displayName: "みと", handle: "mito", fallbackId: "usr_2"),
+            "みと"
+        )
+        XCTAssertEqual(
+            HubStore.avatarInitials(displayName: nil, handle: "mito", fallbackId: "usr_2"),
+            "MI"
+        )
+        XCTAssertEqual(
+            HubStore.avatarInitials(displayName: nil, handle: nil, fallbackId: "usr_me", isUnclaimedSelf: true),
+            "?"
+        )
+
+        XCTAssertEqual(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: "mito"),
+            "https://hub.chronista.club/@mito"
+        )
+        XCTAssertEqual(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: "@mito-357"),
+            "https://hub.chronista.club/@mito-357"
+        )
+        XCTAssertEqual(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: "mito-"),
+            "https://hub.chronista.club/@mito-"
+        )
+        let handle31 = String(repeating: "a", count: 31)
+        let handle32 = String(repeating: "a", count: 32)
+        XCTAssertEqual(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: handle31),
+            "https://hub.chronista.club/@\(handle31)"
+        )
+        XCTAssertThrowsError(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: handle32)
+        )
+        XCTAssertThrowsError(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: "mito/../admin")
+        )
+        XCTAssertThrowsError(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: "mito?x=1")
+        )
+        XCTAssertThrowsError(
+            try HubStore.frontDoorUrl(settingsUrl: "https://hub.chronista.club/settings", handle: "-bad")
+        )
+
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        let room = AppleRoom(
+            roomId: "rm_1",
+            name: "hq",
+            orgUser: nil,
+            createdBy: "usr_mako",
+            createdAt: "t",
+            kind: "standard"
+        )
+        state.hostStateRoomDetailForTest(
+            room: room,
+            members: [
+                AppleMember(memberUser: "usr_mako", role: "owner", joinedAt: "t", memberHandle: "mako"),
+                AppleMember(memberUser: "usr_mito", role: "member", joinedAt: "t", memberHandle: "mito")
+            ]
+        )
+        store.applyHostState(state)
+
+        let selfEntry = AppleHumanEntry(
+            id: "usr_mako",
+            owner: "usr_mako",
+            visibility: .shared,
+            audience: nil,
+            liveness: .connected,
+            graceUntil: nil,
+            updatedAt: 1,
+            app: nil,
+            statusText: "作業中"
+        )
+        let mitoEntry = AppleHumanEntry(
+            id: "usr_mito",
+            owner: "usr_mito",
+            visibility: .public,
+            audience: nil,
+            liveness: .connected,
+            graceUntil: nil,
+            updatedAt: 1,
+            app: nil,
+            statusText: "サウンド調整中"
+        )
+        let unknownEntry = AppleHumanEntry(
+            id: "usr_guest",
+            owner: "usr_guest",
+            visibility: .public,
+            audience: nil,
+            liveness: .connected,
+            graceUntil: nil,
+            updatedAt: 1,
+            app: nil,
+            statusText: nil
+        )
+
+        XCTAssertEqual(store.knownHandle(forUsrId: "usr_mito"), "mito")
+        XCTAssertNil(store.knownHandle(forUsrId: "usr_guest"))
+        XCTAssertEqual(store.humanLabel(selfEntry), "Mako (@mako)")
+        XCTAssertEqual(store.humanLabel(mitoEntry), "@mito")
+        XCTAssertEqual(store.humanLabel(unknownEntry), "usr_guest")
+
+        store.openHumanProfile(mitoEntry)
+        XCTAssertEqual(store.activeOtherProfile?.id, "usr_mito")
+        XCTAssertFalse(store.showSelfProfile)
+
+        // Updating mito's status in humans refreshes activeOtherProfile; leaving humans clears stale sheet (SF-01)
+        var updatedMito = mitoEntry
+        updatedMito.statusText = "新曲ミックス中"
+        state.snapshot.humans = [selfEntry, updatedMito]
+        store.applyHostState(state)
+        XCTAssertEqual(store.activeOtherProfile?.statusText, "新曲ミックス中")
+
+        state.snapshot.humans = [selfEntry]
+        store.applyHostState(state)
+        XCTAssertNil(store.activeOtherProfile, "departed user must not linger with stale online status")
+
+        store.openHumanProfile(selfEntry)
+        XCTAssertTrue(store.showSelfProfile)
+        XCTAssertNil(store.activeOtherProfile)
+
+        await store.shutdown()
+    }
+
+    func testFieldsUiFlagDefaultsToFalseAndParsesEnvironment() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let baseEnv = ["CHRONISTA_LOBBY_DATA_DIR": tempDir.path]
+        let defaultCfg = try HubStore.resolveDefaultConfig(environment: baseEnv)
+        XCTAssertFalse(defaultCfg.fieldsUiEnabled)
+
+        for raw in ["", "   ", "false", "0", "yes"] {
+            var env = baseEnv
+            env["CHRONISTA_HUB_FIELDS_UI_ENABLED"] = raw
+            let cfg = try HubStore.resolveDefaultConfig(environment: env)
+            XCTAssertFalse(cfg.fieldsUiEnabled, "raw=\(raw)")
+        }
+
+        for raw in ["true", "TRUE", " 1 "] {
+            var env = baseEnv
+            env["CHRONISTA_HUB_FIELDS_UI_ENABLED"] = raw
+            let cfg = try HubStore.resolveDefaultConfig(environment: env)
+            XCTAssertTrue(cfg.fieldsUiEnabled, "raw=\(raw)")
+        }
+    }
+}
+
+private extension AppleHostState {
+    mutating func hostStateRoomDetailForTest(room: AppleRoom, members: [AppleMember]) {
+        self.activeRoomDetail = AppleRoomDetail(
+            room: room,
+            members: members,
+            machines: [],
+            machineHandles: [:],
+            invites: []
+        )
     }
 }

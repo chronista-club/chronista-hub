@@ -6,6 +6,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# 親シェルの環境変数に左右されず、既定（CHRONISTA_HUB_FIELDS_UI_ENABLED 未設定 = false）を検証する。
+unset CHRONISTA_HUB_FIELDS_UI_ENABLED
+
 PORT="${PORT:-3999}"
 UNISON_ADDR="${CHRONISTA_HUB_UNISON_ADDR:-[::1]:0}"
 DB_DIR="$(mktemp -d)/hub.rocksdb"
@@ -32,7 +35,7 @@ wait_health() {
 
 NOW="2026-06-11T00:00:00Z"
 EVENT=$(cat <<JSON
-{"event_id":"ev_e2e_1","app_id":"creo-memories","kind":"resource.created","idempotency":"idem_e2e_1","emitted_at":"$NOW","resource":{"id":"atlas_e2e","type":"memories-atlas","path":"/creo-memories/atlas_e2e","handle":"mito","visibility":"public","payload":{"title":"E2E Atlas"},"createdAt":"$NOW","updatedAt":"$NOW"}}
+{"event_id":"ev_e2e_1","app_id":"creo-memories","actor_sub":"events-e2e","kind":"resource.created","idempotency":"idem_e2e_1","emitted_at":"$NOW","resource":{"id":"atlas_e2e","type":"memories-atlas","path":"/creo-memories/atlas_e2e","handle":"events-e2e","visibility":"public","payload":{"title":"E2E Atlas"},"createdAt":"$NOW","updatedAt":"$NOW"}}
 JSON
 )
 
@@ -43,6 +46,10 @@ AUTO_MIGRATE_ENABLED=true STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR"
 PID1=$!
 wait_health
 
+# イベントの handle は actor_sub 本人（または所属団体）の名義に限る。
+EVENTS_JWT='eyJhbGciOiJub25lIn0.eyJzdWIiOiJldmVudHMtZTJlIn0.sig'
+curl -fs -X PUT "http://127.0.0.1:$PORT/v1/me/handle" -H "Authorization: Bearer $EVENTS_JWT" -H 'Content-Type: application/json' -d '{"handle":"events-e2e"}' >/dev/null
+
 echo "==> POST /v1/events"
 curl -fs -X POST "http://127.0.0.1:$PORT/v1/events" \
   -H "Content-Type: application/json" \
@@ -50,8 +57,8 @@ curl -fs -X POST "http://127.0.0.1:$PORT/v1/events" \
   -d "$EVENT"; echo
 sleep 2
 
-echo "==> GET /v1/tree/@mito (before restart)"
-BEFORE=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$BEFORE"
+echo "==> GET /v1/tree/@events-e2e (before restart)"
+BEFORE=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@events-e2e"); echo "$BEFORE"
 echo "$BEFORE" | grep -q "atlas_e2e" || { echo "FAIL: resource not found before restart"; kill $PID1; exit 1; }
 
 # Synthetic unsigned identity is accepted only by the local StubVerifier.
@@ -75,8 +82,8 @@ STUB_AUTH_ALLOWED=true CHRONISTA_HUB_DB_PATH="$DB_DIR" CHRONISTA_HUB_PORT="$PORT
 PID2=$!
 wait_health
 
-echo "==> GET /v1/tree/@mito (after restart — must still contain atlas_e2e)"
-AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@mito"); echo "$AFTER"
+echo "==> GET /v1/tree/@events-e2e (after restart — must still contain atlas_e2e)"
+AFTER=$(curl -fs "http://127.0.0.1:$PORT/v1/tree/@events-e2e"); echo "$AFTER"
 curl -fs "$MAILBOX?after_seq=0&limit=1" -H "$AUTH" | jq -e '.lastSeq == 2 and .hasMore and .messages[0].seq == 1 and .messages[0].deleted and .messages[0].body == null and .messages[0].target == null'
 curl -fs "$MAILBOX?after_seq=1" -H "$AUTH" | jq -e '.lastSeq == 2 and (.hasMore | not) and .messages[0].body == "offline delivery" and .messages[0].target == "agent@machine"'
 curl -fs -X POST "$MAILBOX" -H "$AUTH" -H 'Content-Type: application/json' -d '{"body":"after restart"}' | jq -e '.seq == 3'
@@ -87,6 +94,8 @@ JWKS_AFTER=$(curl -fs "http://127.0.0.1:$PORT/.well-known/hub-jwks.json" | jq -e
 echo "==> Web 面: Creo UI シェルと同一オリジン資産"
 PAGE=$(curl -fs -H 'Accept: text/html' "http://127.0.0.1:$PORT/@anycreative")
 echo "$PAGE" | grep -q 'id="hub-cfg"' || { echo "FAIL: no hub-cfg on /@anycreative"; exit 1; }
+FIELD_WEB_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: text/html' "http://127.0.0.1:$PORT/@mailbox-e2e~studio")
+[[ "$FIELD_WEB_STATUS" == "404" ]] || { echo "FAIL: expected 404 for /@mailbox-e2e~studio when CHRONISTA_HUB_FIELDS_UI_ENABLED is unset, got $FIELD_WEB_STATUS"; exit 1; }
 JS=$(echo "$PAGE" | sed -n 's/.*<script type="module" src="\([^"]*\)".*/\1/p')
 curl -fs -o /dev/null "http://127.0.0.1:$PORT$JS" || { echo "FAIL: $JS"; exit 1; }
 curl -fs "http://127.0.0.1:$PORT/" | jq -e '.service == "chronista-hub"' >/dev/null

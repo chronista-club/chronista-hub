@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.17.0" {
+protocol "chronista-hub" version="0.18.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -229,6 +229,9 @@ protocol "chronista-hub" version="0.17.0" {
                 field "orgUser" type="json"
                 field "createdBy" type="string" required=#true
                 field "createdAt" type="string" required=#true
+                field "slug" type="json"
+                field "isPublic" type="json" required=#true
+                field "kind" type="string" required=#true
                 field "members" type="json" required=#true
                 field "invites" type="json" required=#true
                 field "machines" type="json" required=#true
@@ -479,9 +482,9 @@ protocol "chronista-hub" version="0.17.0" {
     }
 
     channel "relay" from="client" lifetime="persistent" {
-        request "open" description="Declare relay target (node_id). Subsequent frames are forwarded one-way to {to}, opaque." {
+        request "open" description="Declare relay target (node_id). {from} must be a node_id registered by the authenticated owner on this same connection. Targets the caller cannot see answer offline, same as absent ones. Subsequent frames are forwarded one-way to {to}, opaque." {
             field "to" type="string" required=#true     // 宛先 node_id
-            field "from" type="string"                    // 送信元 node_id (target へ伝える)
+            field "from" type="string" required=#true   // 送信元 node_id (target へ伝える)
             returns "Status" {
                 field "status" type="string" required=#true
                 field "detail" type="string"

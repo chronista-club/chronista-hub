@@ -108,8 +108,8 @@ async function guestSeesTheFrontDoorAndTheCenterStream() {
 		"guests are invited to log in to join",
 	);
 
-	// 気配と Activity は reply にキーがあるときだけ。
-	assert($$('[data-testid="presence-card"]').length === 2, "presence cards");
+	// 気配と Activity は reply にキーがあるときだけ。既定（features.fields=false）では club-field を出さず ListFields も呼ばない。
+	assert($$('[data-testid="presence-card"]').length === 1, "default fields=false hides club-field presence card");
 	assert(
 		$('[data-testid="presence-section"]')?.textContent?.includes(
 			"Studio Machine",
@@ -117,9 +117,11 @@ async function guestSeesTheFrontDoorAndTheCenterStream() {
 		"machine name",
 	);
 	assert(
-		$('[data-testid="presence-section"]')?.textContent?.includes("4"),
-		"club-field occupancy",
+		!$('[data-testid="presence-section"]')?.textContent?.includes("Club Field"),
+		"club-field badge hidden while fields feature flag is false",
 	);
+	assert(!$('[data-testid="fields-section"]'), "fields-section hidden by default");
+	assert(!h.hub.last("ListFields"), "ListFields skipped while fields feature flag is false");
 	const read = $<HTMLAnchorElement>('[data-testid="activity-link"]');
 	assert(read?.textContent?.includes("全文を読む"), "activity read link");
 	assert(
@@ -501,7 +503,61 @@ async function thePersonaStandsAtTheFrontDoorOnlyWhenSet() {
 }
 
 async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
-	// 1. 玄関エディタで全角チルダ `〜` 入力から Field を作成・一覧表示できる
+	// 0. 既定（features.fields=false）では DoorEditor の + Field と会場ページが非表示になる
+	history.replaceState(null, "", "/@anycreative");
+	const hOff = await harness(
+		CFG,
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({
+				publishers: [
+					{
+						usrId: "usr_anycreative",
+						handle: "anycreative",
+						displayName: "ANYCREATIVE",
+						accountType: "organization",
+						canonicalPath: "/@anycreative",
+						role: "owner",
+						publications: [],
+					},
+				],
+			}),
+			GetFrontDoor: () => door({ isFollowing: false }),
+			ListRooms: () => ({ rooms: [CENTER], invites: [] }),
+			ListFields: () => ({ fields: [] }),
+		},
+		{ token },
+	);
+	let dispose = mount(hOff.session);
+	await tick(6);
+	await click('[data-testid="door-editor-toggle"]');
+	await tick(4);
+	assert(!$('[data-testid="new-field"]'), "DoorEditor hides + Field form when features.fields=false");
+	assert(
+		!document.body.textContent?.includes("Field（ライブ空間 ~slug）") &&
+			!!document.body.textContent?.includes("稼働中の Machine・ユーザー"),
+		"DoorEditor hides Field subtitle and omits Field from presence toggle hint",
+	);
+	assert(!hOff.hub.last("ListFields"), "DoorEditor skips ListFields when features.fields=false");
+	dispose();
+
+	const hVenueOff = await harness(
+		{
+			...CFG,
+			route: { page: "field", handle: "anycreative", slug: "party2027" },
+		},
+		{},
+	);
+	dispose = mount(hVenueOff.session);
+	await tick(4);
+	assert(
+		!!$('[data-testid="not-found"]') && !$('[data-testid="field-venue-page"]'),
+		"field route falls back to not-found when features.fields=false",
+	);
+	dispose();
+
+	// 1. features.fields=true のとき、玄関エディタで全角チルダ `〜` 入力から Field を作成・一覧表示でき、club-field 気配も出る
+	const fieldsCfg = { ...CFG, features: { fields: true } };
 	history.replaceState(null, "", "/@anycreative");
 	const createdFields: Record<string, unknown>[] = [];
 	const baseField = {
@@ -523,7 +579,7 @@ async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
 		performer: null,
 	};
 	const h1 = await harness(
-		CFG,
+		fieldsCfg,
 		{
 			GetMe: () => ME,
 			ListPublishers: () => ({
@@ -565,11 +621,17 @@ async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
 		},
 		{ token },
 	);
-	let dispose = mount(h1.session);
+	let dispose2 = mount(h1.session);
+	dispose = dispose2;
 	await tick(6);
 	assert(
 		$('[data-testid="rooms-section"]')?.textContent?.includes("公開 Channel"),
 		"Channel label shown on front door",
+	);
+	assert(
+		$$('[data-testid="presence-card"]').length === 2 &&
+			!!$('[data-testid="presence-section"]')?.textContent?.includes("4"),
+		"club-field occupancy shown when features.fields=true",
 	);
 	await click('[data-testid="door-editor-toggle"]');
 	await tick(4);
@@ -625,7 +687,7 @@ async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
 	let currentLiveness: "offline" | "connected" = "offline";
 	const h2 = await harness(
 		{
-			...CFG,
+			...fieldsCfg,
 			route: { page: "field", handle: "anycreative", slug: "party2027" },
 		},
 		{

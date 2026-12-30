@@ -229,9 +229,14 @@ export interface RoomProgress {
   readSeq: number;
 }
 
+export interface LobbyFeatures {
+  fields: boolean;
+}
+
 export interface LobbyHostState {
   auth: AuthView;
   hub: HubInfo;
+  features?: LobbyFeatures;
   theme: LobbyThemeId | string;
   snapshot: LobbySnapshot;
   activeRoomDetail: RoomDetail | null;
@@ -304,7 +309,8 @@ export type UiCommandPayload =
       roomId: string | null;
     }
   | { cmd: "deleteField"; field: string }
-  | { cmd: "openFieldWeb"; canonicalAddress: string };
+  | { cmd: "openFieldWeb"; canonicalAddress: string }
+  | { cmd: "openFrontDoorWeb"; handle: string };
 
 export type UiEnvelope = UiCommandPayload & { requestId?: string };
 
@@ -605,18 +611,14 @@ export function describePresenceExposure(input: {
   meHandle: string | null;
   frontDoorShowPresence?: boolean | null;
   draftStatusText: string;
-  draftApp: string;
+  draftApp?: string;
   statusEdited: boolean;
 }): PresenceExposureSummary {
   const p = input.myPresence;
   const committedStatus = (p?.summary.statusText ?? "").trim();
   const committedApp = (p?.summary.app ?? "").trim();
   const nextStatus = input.draftStatusText.trim();
-  const nextApp = input.draftApp.trim();
-  const hasPendingDraft =
-    input.statusEdited &&
-    p !== null &&
-    (nextStatus !== committedStatus || nextApp !== committedApp);
+  const hasPendingDraft = input.statusEdited && nextStatus !== committedStatus;
 
   let visibilityLabel: string;
   let scope: PresenceExposureSummary["scope"];
@@ -675,6 +677,180 @@ export function describePresenceExposure(input: {
     contentLabel,
     publicPageLabel,
     hasPendingDraft,
+  };
+}
+
+const CANONICAL_ASCII_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/;
+
+/** サーバー正本 `canonical_handle`（ASCII `^[a-z0-9][a-z0-9-]{0,30}$`）と同一の検証。 */
+export function isValidCanonicalHandle(raw: string): boolean {
+  const trimmed = raw.replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/g, "");
+  const clean = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
+  return CANONICAL_ASCII_HANDLE_RE.test(clean);
+}
+
+export function connectionLabel(conn: ConnectionStatus): string {
+  switch (conn.state) {
+    case "connected":
+      return "接続中";
+    case "connecting":
+      return "接続しています…";
+    case "reconnecting":
+      return `再接続中 (${conn.attempt})`;
+    case "disconnected":
+      return "未接続";
+  }
+}
+
+export function avatarInitials(
+  displayName: string | null | undefined,
+  handle: string | null | undefined,
+  fallbackId: string,
+  isUnclaimedSelf = false,
+): string {
+  const rawName = (displayName ?? "").trim();
+  if (rawName.length > 0) {
+    const parts = rawName.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) {
+      const c1 = [...parts[0]!][0] ?? "";
+      const c2 = [...parts[1]!][0] ?? "";
+      return `${c1}${c2}`.toUpperCase();
+    }
+    return [...rawName].slice(0, 2).join("").toUpperCase();
+  }
+  if (isUnclaimedSelf) return "?";
+  const rawHandle = (handle ?? "").trim().replace(/^@+/, "");
+  if (rawHandle.length > 0) {
+    return [...rawHandle].slice(0, 2).join("").toUpperCase();
+  }
+  const cleanFallback = (
+    fallbackId.startsWith("usr_") ? fallbackId.slice(4) : fallbackId
+  ).trim();
+  return cleanFallback.length > 0
+    ? [...cleanFallback].slice(0, 2).join("").toUpperCase()
+    : "?";
+}
+
+export function knownHandleForUser(
+  usrId: string,
+  ctx: {
+    me: MeProfile | null;
+    activeRoomDetail: RoomDetail | null;
+    orgDetails: Readonly<Record<string, OrganizationDetail>>;
+    activeRoom: ActiveRoom | null;
+  },
+): string | null {
+  if (!usrId) return null;
+  if (ctx.me && ctx.me.usrId === usrId && ctx.me.handle) {
+    return ctx.me.handle;
+  }
+  if (ctx.activeRoomDetail) {
+    const m = ctx.activeRoomDetail.members.find((x) => x.memberUser === usrId);
+    if (m?.memberHandle) return m.memberHandle;
+    const inv = ctx.activeRoomDetail.invites.find((x) => x.inviteeUser === usrId);
+    if (inv?.inviteeHandle) return inv.inviteeHandle;
+  }
+  for (const key of Object.keys(ctx.orgDetails).sort()) {
+    const detail = ctx.orgDetails[key];
+    if (!detail) continue;
+    const m = detail.members.find((x) => x.memberUser === usrId);
+    if (m?.memberHandle) return m.memberHandle;
+    const inv = detail.invites.find((x) => x.inviteeUser === usrId);
+    if (inv?.inviteeHandle) return inv.inviteeHandle;
+  }
+  const msgs = ctx.activeRoom?.messages ?? [];
+  for (let i = msgs.length - 1; i >= 0; i--) {
+    const msg = msgs[i]!;
+    if (msg.senderKind === "human" && msg.senderId === usrId && msg.senderHandle) {
+      return msg.senderHandle;
+    }
+  }
+  return null;
+}
+
+export interface HeaderStatusPillSummary {
+  leadText: string;
+  subText: string | null;
+  isWarning: boolean;
+  hasPendingDraft: boolean;
+  ariaLabel: string;
+}
+
+export function describeHeaderStatusPill(input: {
+  connection: ConnectionStatus;
+  me: MeProfile | null;
+  myPresence: DesiredPresence | null;
+  hasPendingDraft: boolean;
+}): HeaderStatusPillSummary {
+  const conn = input.connection;
+  const committedStatus = (input.myPresence?.summary.statusText ?? "").trim();
+
+  let leadText: string;
+  let subText: string | null;
+  let isWarning: boolean;
+
+  if (input.me) {
+    if (input.me.handle && input.me.handle.length > 0) {
+      const who = `@${input.me.handle}`;
+      if (conn.state === "connected") {
+        leadText = who;
+        subText = committedStatus.length > 0 ? committedStatus : null;
+        isWarning = false;
+      } else {
+        leadText = connectionLabel(conn);
+        subText = who;
+        isWarning = true;
+      }
+    } else {
+      leadText = "@handle 未設定";
+      subText = conn.state === "connected" ? null : connectionLabel(conn);
+      isWarning = true;
+    }
+  } else if (conn.state === "connected") {
+    leadText = "同期中…";
+    subText = null;
+    isWarning = false;
+  } else {
+    leadText = connectionLabel(conn);
+    subText = null;
+    isWarning = true;
+  }
+
+  let scopeLabel: string;
+  switch (input.myPresence?.visibility) {
+    case "private":
+      scopeLabel = "自分のみ";
+      break;
+    case "shared":
+      scopeLabel = "指定公開";
+      break;
+    case "public":
+      scopeLabel = "全体公開";
+      break;
+    default:
+      scopeLabel = "在席表示オフ";
+      break;
+  }
+
+  const connText = connectionLabel(conn);
+  const statusA11y =
+    leadText === connText || subText === connText
+      ? scopeLabel
+      : `${scopeLabel}、${connText}`;
+
+  const valueParts = [
+    leadText,
+    subText,
+    statusA11y,
+    input.hasPendingDraft ? "未保存の変更あり" : null,
+  ].filter((x): x is string => Boolean(x));
+
+  return {
+    leadText,
+    subText,
+    isWarning,
+    hasPendingDraft: input.hasPendingDraft,
+    ariaLabel: `ステータスとプロフィール: ${valueParts.join("、")}`,
   };
 }
 
@@ -822,6 +998,7 @@ export function createEmptyHostState(): LobbyHostState {
       unisonEndpoint: "hub.chronista.club:12879",
       publicWebUrl: "https://hub.chronista.club",
     },
+    features: { fields: false },
     theme: DEFAULT_LOBBY_THEME,
     snapshot: createEmptySnapshot(),
     activeRoomDetail: null,

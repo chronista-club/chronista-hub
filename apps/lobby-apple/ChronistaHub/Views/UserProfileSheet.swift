@@ -1,0 +1,372 @@
+import CreoUI
+import SwiftUI
+
+enum ProfileSheetSubject: Equatable, Sendable {
+    case me
+    case other(AppleHumanEntry)
+}
+
+/// 自分（ステータス・公開範囲・表示名編集）と別ユーザ（プロフィール・玄関ページ起動）の共通シート / Popover。
+struct UserProfileSheet: View {
+    @ObservedObject var store: HubStore
+    let subject: ProfileSheetSubject
+    @Environment(\.creoTheme) private var theme
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let item = store.notice {
+                noticeBanner(item)
+                Divider().overlay(theme.surfaceBorderSubtle)
+            }
+
+            ScrollView {
+                VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
+                    profileHeader
+                    switch subject {
+                    case .me:
+                        selfContent
+                    case .other(let entry):
+                        otherContent(entry)
+                    }
+                }
+                .padding(CreoUITokens.spacingM)
+            }
+        }
+        .background(theme.surfaceBgBase)
+    }
+
+    private var profileHeader: some View {
+        HStack(alignment: .center, spacing: CreoUITokens.spacingS) {
+            switch subject {
+            case .me:
+                let profile = store.me
+                let initials = HubStore.avatarInitials(
+                    displayName: profile?.displayName,
+                    handle: profile?.handle,
+                    fallbackId: profile?.usrId ?? "me",
+                    isUnclaimedSelf: profile != nil && profile?.handle == nil
+                )
+                CreoAvatar(initials: initials, size: .m, shape: .circle)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    if let profile {
+                        if let handle = profile.handle {
+                            if let displayName = profile.displayName, !displayName.isEmpty {
+                                Text(displayName)
+                                    .creoText(.bodyEmphasis)
+                                    .foregroundStyle(theme.textPrimary)
+                                    .lineLimit(1)
+                                Text("@\(handle)")
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textSecondary)
+                                    .lineLimit(1)
+                            } else {
+                                Text("@\(handle)")
+                                    .creoText(.bodyEmphasis)
+                                    .foregroundStyle(theme.textPrimary)
+                                    .lineLimit(1)
+                            }
+                        } else {
+                            Text("最初の @handle を取得")
+                                .creoText(.bodyEmphasis)
+                                .foregroundStyle(theme.semanticWarning)
+                                .lineLimit(1)
+                            if let displayName = profile.displayName, !displayName.isEmpty {
+                                Text(displayName)
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textSecondary)
+                                    .lineLimit(1)
+                            }
+                        }
+                    } else {
+                        Text("プロフィールを同期しています…")
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textSecondary)
+                    }
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: CreoUITokens.spacingXs) {
+                    if let profile {
+                        CreoButton("表示名", variant: .ghost, size: .s) {
+                            store.displayNameDraft = profile.displayName ?? ""
+                            store.editingDisplayName.toggle()
+                        }
+                        if profile.handle != nil {
+                            CreoButton("設定", variant: .ghost, size: .s) {
+                                store.openSettingsInBrowser()
+                            }
+                        }
+                    }
+                    CreoButton("閉じる", variant: .ghost, size: .s) {
+                        closeSheet()
+                    }
+                }
+
+            case .other(let entry):
+                let handle = store.knownHandle(forUsrId: entry.id)
+                let initials = HubStore.avatarInitials(
+                    displayName: nil,
+                    handle: handle,
+                    fallbackId: entry.id
+                )
+                CreoAvatar(initials: initials, size: .m, shape: .circle)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(handle.map { "@\($0)" } ?? entry.id)
+                        .creoText(.bodyEmphasis)
+                        .foregroundStyle(theme.textPrimary)
+                        .lineLimit(1)
+                    Text(entry.liveness == .connected ? "オンライン" : "切断猶予中")
+                        .creoText(.bodyCaption)
+                        .foregroundStyle(theme.textSecondary)
+                }
+
+                Spacer(minLength: 4)
+
+                HStack(spacing: CreoUITokens.spacingXs) {
+                    if let handle {
+                        CreoButton("玄関", variant: .ghost, size: .s) {
+                            store.openFrontDoorInBrowser(handle: handle)
+                        }
+                    }
+                    CreoButton("閉じる", variant: .ghost, size: .s) {
+                        closeSheet()
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var selfContent: some View {
+        if let profile = store.me, profile.handle == nil {
+            VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                Text("最初の @handle を決めると、Organization 作成や招待が使えるようになります。")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+                HStack(spacing: CreoUITokens.spacingXs) {
+                    CreoTextField("handle (例: mito)", text: $store.handleDraft, size: .s)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    CreoButton("取得", variant: .primary, size: .s) {
+                        store.claimInitialHandle()
+                    }
+                }
+            }
+        }
+
+        if store.me != nil && store.editingDisplayName {
+            HStack(spacing: CreoUITokens.spacingXs) {
+                CreoTextField("表示名 (空欄で解除)", text: $store.displayNameDraft, size: .s)
+                CreoButton("保存", variant: .primary, size: .s) {
+                    store.saveDisplayName()
+                }
+            }
+        }
+
+        HStack(spacing: 6) {
+            ForEach(DoorMode.allCases) { mode in
+                let isActive = store.currentDoor == mode
+                Button {
+                    store.selectDoor(mode)
+                } label: {
+                    VStack(spacing: CreoUITokens.spacingS) {
+                        PresenceDotView(state: .connected, visibility: mode.ffiVisibility)
+                            .accessibilityHidden(true)
+                        Text(mode.label)
+                    }
+                    .font(.system(size: CreoUITokens.typographySizeXs, weight: isActive ? .semibold : .regular))
+                    .foregroundStyle(isActive ? theme.textPrimary : theme.textSecondary)
+                    .frame(maxWidth: .infinity, minHeight: spatialControlHeight)
+                    .padding(.vertical, CreoUITokens.spacingS)
+                    .background(isActive ? theme.brandPrimarySubtle : theme.surfaceBgSubtle)
+                    .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                            .stroke(isActive ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
+                    )
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(mode.label)
+                .accessibilityValue(isActive ? "選択中" : "未選択")
+                .accessibilityHint(mode == .off ? "在席表示をオフにします" : "接続中は緑のドットで表示されます")
+            }
+        }
+
+        if store.currentDoor == .shared {
+            VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+                Text("公開先")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+                FlowChipsView {
+                    ForEach(store.snapshot.orgs, id: \.usrId) { org in
+                        audienceChipButton(
+                            label: "@\(org.handle)",
+                            active: store.sharedGroups.contains(org.usrId)
+                        ) {
+                            store.toggleSharedGroup(org.usrId)
+                        }
+                    }
+                    ForEach(store.snapshot.rooms, id: \.roomId) { room in
+                        audienceChipButton(
+                            label: "# \(room.name)",
+                            active: store.sharedGroups.contains(room.roomId)
+                        ) {
+                            store.toggleSharedGroup(room.roomId)
+                        }
+                    }
+                }
+            }
+        }
+
+        HStack(spacing: CreoUITokens.spacingXs) {
+            CreoTextField(
+                "いま何してる？",
+                text: Binding(
+                    get: { store.statusDraft },
+                    set: {
+                        store.statusEdited = true
+                        store.statusDraft = $0
+                    }
+                ),
+                size: .s
+            )
+
+            CreoButton("更新", variant: .secondary, size: .s) {
+                store.submitPresenceText()
+            }
+        }
+
+        let exposure = store.presenceExposure
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: CreoUITokens.spacingXs) {
+                PresenceDotView(
+                    state: store.snapshot.myPresence == nil ? .offline : .connected,
+                    visibility: store.snapshot.myPresence?.visibility
+                )
+                .accessibilityHidden(true)
+                Text(exposure.visibilityLabel)
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textPrimary)
+            }
+            if let content = exposure.contentLabel {
+                Text("表示中: \(content)")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+                    .padding(.leading, 26)
+            }
+            if let pageNote = exposure.publicPageLabel {
+                Text(pageNote)
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textSecondary)
+                    .padding(.leading, 26)
+            }
+            if exposure.hasPendingDraft {
+                Text("未保存の変更あり（「更新」で反映）")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.brandPrimary)
+                    .padding(.leading, 26)
+            }
+        }
+        .padding(.horizontal, CreoUITokens.spacingS)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.surfaceSurface)
+        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+        .overlay(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                .stroke(exposure.isPublic ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
+        )
+    }
+
+    @ViewBuilder
+    private func otherContent(_ entry: AppleHumanEntry) -> some View {
+        let trimmedStatus = (entry.statusText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        let statusSummary = trimmedStatus.isEmpty
+            ? (entry.liveness == .connected ? "在席中" : "切断猶予中")
+            : trimmedStatus
+
+        HStack(spacing: CreoUITokens.spacingS) {
+            PresenceDotView(liveness: entry.liveness, visibility: entry.visibility)
+            Text(statusSummary)
+                .creoText(.bodyHelper)
+                .foregroundStyle(theme.textPrimary)
+            Spacer()
+            if let app = entry.app, !app.isEmpty {
+                CreoBadge(app, variant: .neutral, size: .s)
+            }
+        }
+        .padding(.horizontal, CreoUITokens.spacingS)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(theme.surfaceSurface)
+        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
+        .overlay(
+            RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
+                .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
+        )
+
+        if let handle = store.knownHandle(forUsrId: entry.id) {
+            CreoButton(variant: .secondary, size: .m) {
+                store.openFrontDoorInBrowser(handle: handle)
+            } label: {
+                Text("公開プロフィール（/@\(handle)）を開く")
+                    .frame(maxWidth: .infinity)
+            }
+        }
+    }
+
+    private func audienceChipButton(label: String, active: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label)
+                .font(.system(size: CreoUITokens.typographySizeXs, weight: active ? .semibold : .medium))
+                .foregroundStyle(active ? theme.brandPrimary : theme.textSecondary)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(active ? theme.brandPrimarySubtle : theme.surfaceSurface)
+                .overlay(
+                    Capsule()
+                        .stroke(active ? theme.brandPrimary : theme.surfaceBorder, lineWidth: 1)
+                )
+                .clipShape(Capsule())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func noticeBanner(_ item: HubNotice) -> some View {
+        let isError = item.tone == .error
+        return HStack(spacing: CreoUITokens.spacingS) {
+            Text(item.text)
+                .creoText(.bodyHelper)
+                .foregroundStyle(isError ? theme.semanticErrorText : theme.semanticInfoText)
+            Spacer()
+            CreoButton("閉じる", variant: .ghost, size: .s) {
+                store.notice = nil
+            }
+        }
+        .padding(.horizontal, CreoUITokens.spacingM)
+        .padding(.vertical, CreoUITokens.spacingXs)
+        .background(isError ? theme.semanticErrorSubtle : theme.semanticInfoSubtle)
+    }
+
+    private func closeSheet() {
+        switch subject {
+        case .me:
+            store.showSelfProfile = false
+        case .other:
+            store.activeOtherProfile = nil
+        }
+        dismiss()
+    }
+
+    private var spatialControlHeight: CGFloat {
+        #if os(visionOS)
+        return 44
+        #else
+        return 34
+        #endif
+    }
+}

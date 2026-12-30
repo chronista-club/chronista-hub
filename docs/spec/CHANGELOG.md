@@ -4,6 +4,33 @@
 
 ## [Unreleased]
 
+### 0.21.0 — 2026-12-30
+
+初期公開向けに 3 面（Web・Desktop・iOS/visionOS）共通の `Fields` UI フィーチャーフラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`（既定 `false`）を導入し、`hub_protocol.kdl` の `rooms.GetRoom` 応答スキーマ（`slug` / `isPublic` / `kind`）を実装に合わせて明文化（[spec 07](./07-fields.md)、`mem_1CiXPBtgGanDF48EEtqdZ1`、`mem_1CiXPBZtAuLH714xSMb839`）。Unison ワイヤ動作・REST・DB は不変。
+
+### Changed
+
+- 環境変数 `CHRONISTA_HUB_FIELDS_UI_ENABLED`（`"true"` または `"1"` で有効化、既定 `false`）を Server / Web（`hub-cfg` の `features.fields`）、Desktop（`DesktopConfig.fields_ui_enabled` → `LobbyHostState.features.fields`）、Apple（`AppleHubConfig.fields_ui_enabled` → `AppleHubInfo.fields_ui_enabled`）に追加。既定 `false` 時は 3 面の `Fields` UI・`+ Field`・正面玄関の `club-field` 気配カードを非表示（ロビー左サイドバーは `People` → `Machines` → `Channels` → `Organizations` の 4 セクション表示）とし、Web `GET /@<handle>~<slug>`（末尾 `/`・大文字・旧 handle・全角チルダを含む）は `301` や会場 OGP を出さず即 `404 Not Found` を返す。Unison `fields` チャネル・REST `/v1/fields*`・`GET /.well-known/hub-jwks.json`・DB `field` テーブルは常時稼働のまま維持。
+- `crates/chronista-hub-server/src/hub_protocol.kdl` の `rooms.GetRoom`（`returns "RoomDetail"`）に、実装（`rooms::ops::room_detail`）が既に返している `slug`・`isPublic`・`kind` フィールドを明記。
+
+デスクトップ（`apps/lobby-desktop`）および iPhone / iPad / visionOS（`apps/lobby-apple`）ロビーのヘッダ統合ステータス・ブランドアイコン・共通骨格プロフィール Popover / シートに対応（[spec 03](./03-unison-lobby.md)、[spec 07](./07-fields.md)、`mem_1CiW4meQG11hKzDyVMjumu`、`mem_1CiWLgmjGDS2FqzRZmqXz2`）。Unison protocol・REST・DB は不変。
+
+### Changed
+
+- ロビーアプリ（Desktop / iOS / visionOS）のトップバー（`upEdge`）左上を文字列タイトルからブランドアイコン 1 個（案 M3 Metaball Tetrahedron、`32×32`）へ置換し、右上に接続状態と自己ステータスを統合したピル（`[2軸リングドット] @handle〔· 一言〕▾`、公開範囲の文字ラベルは視覚上省略し支援技術ラベルに保持）と `⋯` メニュー（`更新`・`ログアウト`）を配置。
+- ロビー左サイドバーから常設 `ステータス` カードと手動 `app` 入力欄を撤去し、自分・別ユーザで骨格を共有するプロフィール Popover / ハーフシート（別ユーザの `/@<handle>` 玄関起動対応）へ集約。左サイドバーは `People` → `Machines` → `Fields` → `Channels` → `Organizations` の 5 セクション（各見出し先頭アイコン付き）から始まる構成に更新。
+
+Phase 0 セキュリティ封鎖 — イベント・relay・Node 登録の主体拘束（`mem_1CiUUGikvo1rt3yH3Ju1v6`、監査 `mem_1CiU6wpZh44aDWwa29vh1c`）。DB migration `021_hub_event_publisher_checked.surql`（additive）。
+
+### Security
+
+- **破壊的** `POST /v1/events`: product-token 専用（user JWT は 401）。`app_id` は token の app と一致し名簿で active なこと。envelope に `actor_sub` を必須化し、`resource.handle` は本人か名義を出せる所属団体に限る。`vp-node` / `vp-world` は 400。投影は federation の行・owner 付きの行・別名義の行を変更も削除もしない。旧版が受理した未処理 event は名義を確かめられないため、適用せず dead-letter にする。
+- **破壊的** Unison protocol **`0.18.0`** `relay.open`: `from` を必須化し、同じ接続で認証済みの持ち主が `Register` した `node_id` に限る。呼び出し元から見えない `private` / `shared` の宛先は、不在と同じ `offline` を返す。
+- `nodes.Register`: `handle` が他人・他団体の claim 済み名義（予約名・改名後の取り置きを含む。`@name`・`name/…`・`name#…`・`name~…` の先頭も同じ）なら拒否する。hostname のような誰の名義でもないラベルは従来どおり通る。
+- `CHRONISTA_HUB_FEDERATION_AUTH`: 既定を認証必須へ反転。緩和は `permissive` の明示だけ。
+
+### 0.19.0 / 0.19.1 — 2026-12-28
+
 Field（`@handle~slug`）永続台帳・LIVE セッション点灯・入場認可と短命 EdDSA `join_token` / JWKS 配布、および `/@handle~slug` 会場案内と 3 面 GUI に対応（[spec 07](./07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`、`mem_1CiPkzbEzrsoKoV8eSGufr`）。
 
 ### Added

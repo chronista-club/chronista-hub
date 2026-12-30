@@ -33,6 +33,30 @@ mod assets {
     include!(concat!(env!("OUT_DIR"), "/web_assets.rs"));
 }
 
+/// Web 面で露出する機能フラグ（既定はすべて `false`）。
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct WebFeatures {
+    pub fields: bool,
+}
+
+impl<S> FromRequestParts<S> for WebFeatures
+where
+    S: Send + Sync,
+{
+    type Rejection = std::convert::Infallible;
+
+    async fn from_request_parts(
+        parts: &mut axum::http::request::Parts,
+        _state: &S,
+    ) -> Result<Self, Self::Rejection> {
+        Ok(parts
+            .extensions
+            .get::<WebFeatures>()
+            .copied()
+            .unwrap_or_default())
+    }
+}
+
 /// ページの材料。`ssr` はエスケープ済みの HTML 断片。
 pub(crate) struct Shell {
     pub status: StatusCode,
@@ -42,6 +66,7 @@ pub(crate) struct Shell {
     pub og_type: &'static str,
     pub path: Option<String>,
     pub ssr: String,
+    pub features: WebFeatures,
     pub extra: Map<String, Value>,
 }
 
@@ -55,8 +80,14 @@ impl Shell {
             og_type: "website",
             path: None,
             ssr: String::new(),
+            features: WebFeatures::default(),
             extra: Map::new(),
         }
+    }
+
+    pub fn with_features(mut self, features: WebFeatures) -> Self {
+        self.features = features;
+        self
     }
 }
 
@@ -134,6 +165,9 @@ fn cfg(st: &AppState, shell: &Shell) -> Value {
             "websocketPath": "/unison",
             "webTransportUrl": st.settings.as_ref().and_then(|s| s.web_transport_url.clone()),
         },
+        "features": {
+            "fields": shell.features.fields,
+        },
         "version": st.version,
     });
     for (k, x) in &shell.extra {
@@ -209,12 +243,13 @@ pub(crate) async fn render(st: &AppState, mut shell: Shell) -> Response {
     resp
 }
 
-pub(crate) async fn not_found(st: &AppState) -> Response {
+pub(crate) async fn not_found(st: &AppState, features: WebFeatures) -> Response {
     let mut shell = Shell::new(
         StatusCode::NOT_FOUND,
         json!({ "page": "notFound" }),
         "見つかりません",
-    );
+    )
+    .with_features(features);
     shell.ssr = "<h1>見つかりません</h1><p>指定された URL は存在しません。</p>\
                  <p><a href=\"/\">トップへ戻る</a></p>"
         .into();
@@ -228,8 +263,9 @@ fn wants_html(headers: &HeaderMap) -> bool {
         .is_some_and(|a| a.contains("text/html"))
 }
 
-async fn top_shell(st: &AppState, path: &str) -> Response {
-    let mut shell = Shell::new(StatusCode::OK, json!({ "page": "top" }), "Chronista Hub");
+async fn top_shell(st: &AppState, features: WebFeatures, path: &str) -> Response {
+    let mut shell = Shell::new(StatusCode::OK, json!({ "page": "top" }), "Chronista Hub")
+        .with_features(features);
     shell.path = Some(path.into());
     shell.ssr = format!(
         "<h1>Chronista Hub</h1><p class=\"note\">status: ok · v{}</p>\
@@ -240,24 +276,28 @@ async fn top_shell(st: &AppState, path: &str) -> Response {
 }
 
 /// `/`: ブラウザには Hub トップ（未ログインは稼働ステータス＋ログイン、ログイン済みは自分の Hub）、それ以外（監視・SDK）には従来の `{ service, version }`。
-pub async fn top(State(st): State<AppState>, headers: HeaderMap) -> Response {
-    let mut resp = top_by_accept(&st, &headers).await;
+pub async fn top(
+    State(st): State<AppState>,
+    features: WebFeatures,
+    headers: HeaderMap,
+) -> Response {
+    let mut resp = top_by_accept(&st, features, &headers).await;
     // 同じ URL が Accept で HTML と JSON を出し分けるので、共有キャッシュに混ぜさせない。
     resp.headers_mut()
         .insert(header::VARY, HeaderValue::from_static("Accept"));
     resp
 }
 
-async fn top_by_accept(st: &AppState, headers: &HeaderMap) -> Response {
+async fn top_by_accept(st: &AppState, features: WebFeatures, headers: &HeaderMap) -> Response {
     if !wants_html(headers) {
         return axum::Json(json!({ "service": st.service, "version": st.version })).into_response();
     }
-    top_shell(st, "/").await
+    top_shell(st, features, "/").await
 }
 
 /// `/remote`: Creo Apps 共通の WebUI（Remote Screen）用エンドポイント。Accept に依らず常に Web シェルを返す。
-pub async fn remote(State(st): State<AppState>) -> Response {
-    top_shell(&st, "/remote").await
+pub async fn remote(State(st): State<AppState>, features: WebFeatures) -> Response {
+    top_shell(&st, features, "/remote").await
 }
 
 /// `/assets/{name}`: ビルド時に埋め込んだファイルだけを返す（ファイル名に hash が入るので immutable）。

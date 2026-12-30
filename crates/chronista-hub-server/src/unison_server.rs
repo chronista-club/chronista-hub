@@ -465,11 +465,25 @@ pub async fn build_protocol_server(
     }
 
     {
+        let storage = storage.clone();
         let relay_registry = relay_registry.clone();
+        let conns = conns.clone();
         server
             .register_channel("relay", move |ctx, stream| {
+                let storage = storage.clone();
                 let relay_registry = relay_registry.clone();
-                async move { handle_relay(&relay_registry, &ctx, auth_required, stream).await }
+                let conn = conns.get(&ctx);
+                async move {
+                    handle_relay(
+                        &storage,
+                        &relay_registry,
+                        &conn,
+                        &ctx,
+                        auth_required,
+                        stream,
+                    )
+                    .await
+                }
             })
             .await;
     }
@@ -815,6 +829,7 @@ async fn handle_nodes(
                 })
                 .unwrap_or_default();
             let caller = principal_caller(storage, principal).await?;
+            check_node_handle(storage, caller.as_ref(), handle).await?;
             let owner = caller.as_ref().map(|c| c.usr_id.clone());
             let visibility = parse_visibility(&payload, owner.as_deref())?;
             if visibility == Visibility::Shared && owner.is_none() {
@@ -956,9 +971,42 @@ fn authorize_federation(
     }
 }
 
+async fn relay_target_visible(
+    storage: &Storage,
+    principal: Option<&unison::network::Principal>,
+    verified: BTreeSet<String>,
+    to: &str,
+) -> Result<bool> {
+    let mut viewer = match principal_caller(storage, principal).await? {
+        Some(c) => c.viewer(verified),
+        None => ViewerContext::anonymous(),
+    };
+    crate::presence::refresh_viewer_groups(storage, &mut viewer).await?;
+    storage.node_visible_to(to, &viewer).await
+}
+
+// VP は hostname を handle に使うため、誰の名義でもないラベルは通し、
+// claim 済み（予約・改名後の取り置きを含む）の名義だけを本人と団体の担当に限る。
+async fn check_node_handle(storage: &Storage, caller: Option<&Caller>, handle: &str) -> Result<()> {
+    let name = handle.trim().trim_start_matches('@');
+    let name = name.split(['/', '#', '~']).next().unwrap_or_default();
+    let Some(canon) = crate::model::canonical_handle(name) else {
+        return Ok(());
+    };
+    let Some(holder) = storage.handle_holder(&canon).await? else {
+        return Ok(());
+    };
+    if caller.is_some_and(|c| c.can_act_for(&holder.usr_id)) {
+        return Ok(());
+    }
+    anyhow::bail!("forbidden: '@{canon}' belongs to another user or organization")
+}
+
 // offline 中の payload は Hub に貯めず、送り手側 daemon が再送を管理する。
 async fn handle_relay(
+    storage: &Storage,
     registry: &RelayRegistry,
+    conn: &ConnState,
     ctx: &Arc<ConnectionContext>,
     auth_required: bool,
     stream: UnisonStream,
@@ -975,18 +1023,50 @@ async fn handle_relay(
         Err(_) => return Ok(()),
     };
     let pv = open.payload_as_value().unwrap_or_default();
-    let from = pv
+    // Register の応答前に届いた open を取りこぼさないよう、検証中の登録を待ってから読む。
+    let verified = {
+        let _verification = conn.verification_gate.read().await;
+        conn.verified()
+    };
+    let Some(from) = pv
         .get("from")
         .and_then(|v| v.as_str())
-        .unwrap_or("?")
-        .to_string();
+        .filter(|f| verified.contains(*f))
+        .map(str::to_string)
+    else {
+        let _ = stream
+            .send_frame(&relay_status(
+                "error",
+                "field 'from' must be a node_id registered on this connection",
+            ))
+            .await;
+        return Ok(());
+    };
     let Some(to) = pv.get("to").and_then(|v| v.as_str()).map(str::to_string) else {
         let _ = stream
             .send_frame(&relay_status("error", "field 'to' required"))
             .await;
         return Ok(());
     };
-    let target_ctx = registry.read().await.get(&to).cloned();
+    let visible = match relay_target_visible(storage, principal.as_ref(), verified, &to).await {
+        Ok(v) => v,
+        Err(e) => {
+            tracing::error!(error = %e, "relay: target visibility check failed");
+            if crate::db::is_unavailable(&e) {
+                storage.db().kick();
+            }
+            let _ = stream
+                .send_frame(&relay_status("error", "internal error"))
+                .await;
+            return Ok(());
+        }
+    };
+    // 在席を漏らさないよう、見えない宛先は不在と同じ応答にする。
+    let target_ctx = if visible {
+        registry.read().await.get(&to).cloned()
+    } else {
+        None
+    };
     let Some(target_ctx) = target_ctx else {
         let _ = stream.send_frame(&relay_status("offline", &to)).await;
         return Ok(());
@@ -1727,6 +1807,34 @@ async fn handle_fields(
 mod tests {
     use super::*;
     use unison::network::context::ConnectionContext;
+
+    #[tokio::test]
+    async fn get_room_contract_in_hub_protocol_kdl_declares_slug_is_public_and_kind() {
+        let server = ProtocolServer::new();
+        server
+            .enable_discovery(HUB_PROTOCOL_KDL)
+            .await
+            .expect("hub_protocol.kdl must parse");
+        let start = HUB_PROTOCOL_KDL
+            .find("request \"GetRoom\"")
+            .expect("GetRoom request block");
+        let rest = &HUB_PROTOCOL_KDL[start..];
+        let end = rest[1..]
+            .find("request \"")
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        let block = &rest[..end];
+        for expected in [
+            "field \"slug\" type=\"json\"",
+            "field \"isPublic\" type=\"json\" required=#true",
+            "field \"kind\" type=\"string\" required=#true",
+        ] {
+            assert!(
+                block.contains(expected),
+                "GetRoom RoomDetail schema missing `{expected}`:\n{block}"
+            );
+        }
+    }
 
     #[tokio::test]
     async fn relay_registry_register_skip_unregister() {

@@ -255,6 +255,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
             max: Duration::from_millis(300),
             jitter: 0.1,
         },
+        ..DesktopConfig::default()
     };
     let tokens_path = config.tokens_path();
     let cursors_path = config.cursors_path();
@@ -277,6 +278,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         })
         .await?;
     assert_eq!(st.theme, "oldschool-dark");
+    assert!(!st.features.fields);
 
     drain
         .send_cmd(
@@ -347,7 +349,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
     let usr_id = st.snapshot.me.as_ref().unwrap().usr_id.clone();
     assert_eq!(st.snapshot.me.as_ref().unwrap().handle, None);
 
-    // 7. OpenSettings opens https://hub.chronista.club/settings
+    // 7. OpenSettings & OpenFrontDoorWeb JSON IPC dispatch + canonical handle guard
     drain
         .send_cmd(&bridge, "r6", UiCommand::OpenSettings)
         .await?;
@@ -358,6 +360,55 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
             .unwrap()
             .iter()
             .any(|u| u == "https://hub.chronista.club/settings")
+    );
+    bridge.dispatch_json(r#"{"requestId":"r6b","cmd":"openFrontDoorWeb","handle":"@Mito"}"#);
+    timeout(WAIT, async {
+        loop {
+            match drain.rx.recv().await {
+                Some(HostPush::State { state }) => drain.latest = Some(*state),
+                Some(HostPush::CommandResult {
+                    request_id,
+                    ok,
+                    error,
+                }) if request_id == "r6b" => {
+                    anyhow::ensure!(ok, "openFrontDoorWeb failed: {}", error.unwrap_or_default());
+                    return Ok::<(), anyhow::Error>(());
+                }
+                Some(_) => {}
+                None => anyhow::bail!("HostPush closed waiting for r6b"),
+            }
+        }
+    })
+    .await??;
+    assert!(
+        browser
+            .opened
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|u| u == "https://hub.chronista.club/@mito"),
+        "openFrontDoorWeb JSON IPC opens normalized /@mito front door URL"
+    );
+    let opened_count_before_bad = browser.opened.lock().unwrap().len();
+    bridge.dispatch_json(r#"{"requestId":"r6c","cmd":"openFrontDoorWeb","handle":"../admin"}"#);
+    timeout(WAIT, async {
+        loop {
+            match drain.rx.recv().await {
+                Some(HostPush::State { state }) => drain.latest = Some(*state),
+                Some(HostPush::CommandResult { request_id, ok, .. }) if request_id == "r6c" => {
+                    anyhow::ensure!(!ok, "traversal handle must be rejected");
+                    return Ok::<(), anyhow::Error>(());
+                }
+                Some(_) => {}
+                None => anyhow::bail!("HostPush closed waiting for r6c"),
+            }
+        }
+    })
+    .await??;
+    assert_eq!(
+        browser.opened.lock().unwrap().len(),
+        opened_count_before_bad,
+        "rejected openFrontDoorWeb must not launch browser"
     );
 
     // 8. ClaimInitialHandle -> SetMyPresence -> CreateOrg -> CreateRoom

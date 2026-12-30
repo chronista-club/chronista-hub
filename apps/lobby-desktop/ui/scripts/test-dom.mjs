@@ -1,3 +1,4 @@
+// Action: mem_1CiWLgmjGDS2FqzRZmqXz2
 /**
  * Cross-platform happy-dom test suite for `<LobbySurface />` and `createWryBridge()`.
  *
@@ -24,13 +25,38 @@ const __dirname = dirname(fileURLToPath(import.meta.url));
 const ROOT = resolve(__dirname, "..");
 
 export async function runDomTests() {
-  // Verify reduced-motion accessibility rule in src/index.css
+  // Verify reduced-motion & container-query half-sheet accessibility rules in src/index.css
   const cssSource = readFileSync(resolve(ROOT, "src/index.css"), "utf8");
   if (!cssSource.includes("@media (prefers-reduced-motion: reduce)")) {
     throw new Error("src/index.css must honor @media (prefers-reduced-motion: reduce)");
   }
   if (!cssSource.includes('.presence-dot[data-liveness="grace"]')) {
     throw new Error("src/index.css must define distinct grace presence indicator styling");
+  }
+  const reducedMotionBlock =
+    cssSource.match(/@media\s*\(prefers-reduced-motion:\s*reduce\)\s*\{[\s\S]*?\n\}/)?.[0] ?? "";
+  if (
+    !reducedMotionBlock.includes('.presence-ring-dot[data-liveness="grace"] .presence-ring-center') ||
+    !reducedMotionBlock.includes("fill: transparent")
+  ) {
+    throw new Error(
+      "src/index.css @media (prefers-reduced-motion: reduce) must render hollow .presence-ring-center for grace",
+    );
+  }
+  const compactContainerMatch = [
+    ...cssSource.matchAll(/@container\s*\(max-width:\s*680px\)\s*\{([\s\S]*?)\n\}/g),
+  ]
+    .map((m) => m[1] ?? "")
+    .join("\n");
+  if (
+    !compactContainerMatch.includes(".lobby-profile-popover") ||
+    !compactContainerMatch.includes("max-height: 82%") ||
+    !compactContainerMatch.includes(".lobby-sheet-grabber") ||
+    !compactContainerMatch.includes("display: block")
+  ) {
+    throw new Error(
+      "src/index.css @container (max-width: 680px) must adapt .lobby-profile-popover into a bottom half-sheet with grabber",
+    );
   }
 
   const bundle = await build({
@@ -119,7 +145,26 @@ export async function runDomTests() {
         const dispose = render(() => <LobbySurface bridge={bridge} />, root);
         await tick();
 
-        // 1. Unauthenticated view: login start & cancel & error
+        // 1. Unauthenticated view: brand icon in header (no "Chronista Hub" text title), login start & cancel & error
+        const brandIcon = document.querySelector('[data-testid="hub-brand-icon"]') as HTMLElement | null;
+        assert(
+          !!brandIcon && brandIcon.getAttribute("aria-label") === "Chronista Hub",
+          "Brand icon rendered with aria-label Chronista Hub",
+        );
+        assert(
+          window.getComputedStyle(brandIcon).width === "32px" &&
+            window.getComputedStyle(brandIcon).height === "32px",
+          "Brand icon renders at exact 32x32px regardless of 14px root font-size: " +
+            window.getComputedStyle(brandIcon).width,
+        );
+        assert(
+          !document.querySelector(".lobby-brand-title"),
+          "Old text brand title removed from header",
+        );
+        assert(
+          !document.querySelector('[data-testid="status-pill-trigger"]'),
+          "Status pill hidden while logged out",
+        );
         assert(
           document.querySelector('[data-testid="hub-endpoint"]')?.textContent?.includes("hub.chronista.club:12879"),
           "Hub endpoint displayed on welcome card",
@@ -263,9 +308,65 @@ export async function runDomTests() {
           },
         });
 
+        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Initial handle claim auto-opens profile popover once");
+        assert(
+          document.activeElement === document.querySelector('[data-testid="claim-handle-input"]'),
+          "Initial handle claim auto-focuses claim-handle-input inside dialog",
+        );
+        const profileLayerStyle = window.getComputedStyle(
+          document.querySelector(".lobby-profile-layer") as HTMLElement,
+        );
+        assert(
+          profileLayerStyle.top === "0px" && profileLayerStyle.bottom === "0px",
+          "Wide profile layer spans definite top=0/bottom=0 height so popover max-height bounds scrolling",
+        );
+        const pillOffDot = document.querySelector(
+          '[data-testid="status-pill-trigger"] .presence-ring-dot',
+        ) as HTMLElement;
+        const pillOffDotStyle = window.getComputedStyle(pillOffDot);
+        assert(
+          pillOffDotStyle.width === "20px" &&
+            pillOffDotStyle.height === "20px" &&
+            pillOffDotStyle.opacity === "1" &&
+            pillOffDotStyle.borderTopStyle === "none",
+          "Off-state PresenceRingDot is 20x20px without legacy double-border cascade override: width=" +
+            pillOffDotStyle.width +
+            " opacity=" +
+            pillOffDotStyle.opacity +
+            " border=" +
+            pillOffDotStyle.borderTopStyle,
+        );
+        assert(
+          document.querySelector('[data-testid="status-pill-trigger"]')?.textContent?.includes("@handle 未設定"),
+          "Header status pill displays @handle 未設定 warning",
+        );
+        assert(!document.querySelector('[data-testid="my-door-card"]'), "Always-open sidebar status card removed");
+        assert(!document.querySelector('[data-testid="presence-app-input"]'), "Manual app text input removed");
         assert(!!document.querySelector('[data-testid="claim-handle-form"]'), "Initial handle claim form shown");
         assert(!document.querySelector('[data-testid="open-settings"]'), "Settings hidden before handle exists");
         assert(!document.querySelector('[data-testid="toggle-new-org"]'), "+ Org hidden before handle exists");
+
+        // Regression: closing auto-opened handle claim popover must NOT re-open on subsequent handle-less state push
+        click('[data-testid="close-profile-popover"]');
+        await tick();
+        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Handle-less user can close auto-opened popover");
+        assert(
+          document.activeElement === document.querySelector('[data-testid="status-pill-trigger"]'),
+          "Closing self profile popover restores focus to status-pill-trigger",
+        );
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            me: { ...state.snapshot.me! },
+          },
+        });
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]'),
+          "Subsequent handle-less state push does not re-auto-open closed profile popover",
+        );
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Status pill reopens handle-claim popover");
 
         // Regression: freshly deserialized me object on HostPush::State must not remount claim-handle-input
         const claimInputBefore = document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement;
@@ -428,12 +529,178 @@ export async function runDomTests() {
         });
 
         assert(
+          document.querySelector('[data-testid="status-pill-trigger"]')?.textContent?.includes("@mito") &&
+            !document.querySelector('[data-testid="status-pill-trigger"]')?.textContent?.includes("指定公開"),
+          "Header status pill shows @mito without visibility text label",
+        );
+        assert(
           document.querySelector('[data-testid="my-handle-display"]')?.textContent?.includes("@mito"),
-          "Claimed @mito handle displayed",
+          "Claimed @mito handle displayed in open profile popover",
         );
         click('[data-testid="open-settings"]');
         await tick();
         assert(commands.at(-1)?.cmd === "openSettings", "openSettings triggered");
+
+        // Close profile popover via Escape and verify People row opens other-user profile & auto-closes if departed
+        // Logged-in CSP guard: zero inline style attributes while logged in with profile popover open
+        assert(!document.querySelector("#root [style]"), "No inline style attributes while logged in with self popover open");
+
+        // IME composing Escape (and WebKit post-composition keyCode 229) must NOT close user-profile-popover
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", isComposing: true, bubbles: true }));
+        await tick();
+        const webkitImeEsc = new KeyboardEvent("keydown", { key: "Escape", bubbles: true });
+        Object.defineProperty(webkitImeEsc, "keyCode", { value: 229 });
+        document.dispatchEvent(webkitImeEsc);
+        await tick();
+        assert(
+          !!document.querySelector('[data-testid="user-profile-popover"]'),
+          "IME composing Escape and WebKit keyCode=229 Escape do not close user-profile-popover",
+        );
+
+        // Wide (>680px) non-modal popover vs Compact (<=680px) modal half-sheet with background inert, Tab trap, and inert-safe focus restoration
+        const dialogEl = document.querySelector('[data-testid="user-profile-popover"]')!;
+        const workspaceEl = document.querySelector(".lobby-workspace")!;
+        assert(
+          dialogEl.getAttribute("aria-modal") === "false" && !workspaceEl.hasAttribute("inert"),
+          "Wide desktop popover is non-modal (aria-modal=false, workspace not inert)",
+        );
+        const popoverFocusables = [
+          ...dialogEl.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ];
+        const lastFocusable = popoverFocusables.at(-1)!;
+        lastFocusable.focus();
+        const wideTabEv = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+        lastFocusable.dispatchEvent(wideTabEv);
+        await tick();
+        assert(
+          !wideTabEv.defaultPrevented,
+          "Wide non-modal popover does not trap Tab so keyboard can reach background controls",
+        );
+
+        const prevInnerWidth = window.innerWidth;
+        (window as any).innerWidth = 360;
+        window.dispatchEvent(new Event("resize"));
+        await tick();
+        assert(
+          dialogEl.getAttribute("aria-modal") === "true" &&
+            workspaceEl.hasAttribute("inert") &&
+            document.querySelector(".lobby-topbar")!.hasAttribute("inert") &&
+            document.querySelector('[data-testid="down-edge"]')!.hasAttribute("inert"),
+          "Compact <=680px half-sheet sets aria-modal=true and makes background regions inert",
+        );
+        lastFocusable.focus();
+        const compactTabEv = new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true });
+        lastFocusable.dispatchEvent(compactTabEv);
+        await tick();
+        assert(
+          compactTabEv.defaultPrevented && document.activeElement === popoverFocusables[0],
+          "Compact modal half-sheet traps Tab and wraps focus to first focusable inside dialog",
+        );
+
+        // Closing compact modal half-sheet via Escape while at 360px must remove inert BEFORE restoring focus to status-pill-trigger
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await tick();
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]') &&
+            !document.querySelector(".lobby-topbar")!.hasAttribute("inert") &&
+            document.activeElement === document.querySelector('[data-testid="status-pill-trigger"]'),
+          "Compact 360px Escape removes inert and restores focus to status-pill-trigger (not BODY)",
+        );
+
+        // Opening & closing other-user compact modal half-sheet at 360px must also restore focus to People row after inert removal
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        assert(
+          document.querySelector('[data-testid="user-profile-popover"]')?.getAttribute("aria-modal") === "true" &&
+            workspaceEl.hasAttribute("inert"),
+          "Other-user profile at 360px opens as modal half-sheet with workspace inert",
+        );
+        click('[data-testid="close-profile-popover"]');
+        await tick();
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]') &&
+            !workspaceEl.hasAttribute("inert") &&
+            document.activeElement === document.querySelector('[data-testid="human-usr_bob"]'),
+          "Compact 360px close button removes inert and restores focus to human-usr_bob row (not BODY)",
+        );
+
+        // Restore wide width and verify wide Escape focus return as well
+        (window as any).innerWidth = prevInnerWidth;
+        window.dispatchEvent(new Event("resize"));
+        await tick();
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
+        assert(
+          document.querySelector('[data-testid="user-profile-popover"]')?.getAttribute("aria-modal") === "false" &&
+            !workspaceEl.hasAttribute("inert"),
+          "Restoring wide width reopens as non-modal popover without background inert",
+        );
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await tick();
+        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Escape closes user-profile-popover");
+        assert(
+          document.activeElement === document.querySelector('[data-testid="status-pill-trigger"]'),
+          "Escape on self profile restores focus to status-pill-trigger",
+        );
+
+        // Outside pointerdown closes user-profile-popover
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Reopened self popover for outside pointerdown check");
+        document.body.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+        await tick();
+        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Outside pointerdown closes user-profile-popover");
+
+        // By default (features.fields = false), Fields section is hidden and 4 leading section icons render
+        const defaultSectionIcons = [...document.querySelectorAll<HTMLElement>("[data-section-icon]")].map((el) =>
+          el.getAttribute("data-section-icon"),
+        );
+        assert(
+          !document.querySelector('[data-testid="roster-fields"]') &&
+            !document.querySelector('[data-testid="toggle-new-field"]') &&
+            JSON.stringify(defaultSectionIcons) ===
+              JSON.stringify(["people", "machines", "channels", "organizations"]),
+          "Default features.fields=false hides Fields section and renders 4 sections: " +
+            JSON.stringify(defaultSectionIcons),
+        );
+
+        // Enabling features.fields=true reveals all 5 leading section icons (people, machines, fields, channels, organizations) and 14x14px size
+        await pushState({ features: { fields: true } } as any);
+        const sectionIconEls = [...document.querySelectorAll<HTMLElement>("[data-section-icon]")];
+        const sectionIconIds = sectionIconEls.map((el) => el.getAttribute("data-section-icon"));
+        assert(
+          JSON.stringify(sectionIconIds) ===
+            JSON.stringify(["people", "machines", "fields", "channels", "organizations"]),
+          "All 5 sidebar sections render leading icons in order when features.fields=true: " + JSON.stringify(sectionIconIds),
+        );
+        assert(
+          window.getComputedStyle(sectionIconEls[0]!).width === "14px" &&
+            window.getComputedStyle(sectionIconEls[0]!).height === "14px",
+          "Leading section icons render at exact 14x14px: " + window.getComputedStyle(sectionIconEls[0]!).width,
+        );
+
+        // Clicking Bob in People opens other-user profile popover; Escape restores focus to human-usr_bob row
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        assert(
+          document.querySelector('[data-testid="user-profile-popover"]')?.textContent?.includes("離席"),
+          "Clicking other user in People opens unified profile popover with their status",
+        );
+        assert(!document.querySelector("#root [style]"), "No inline style attributes while other-user popover open");
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await tick();
+        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Escape closes other-user popover");
+        assert(
+          document.activeElement === document.querySelector('[data-testid="human-usr_bob"]'),
+          "Closing other-user popover via Escape restores focus to People row",
+        );
+
+        // Reopen self profile popover for Step 4 door & one-liner status checks
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Status pill reopens self profile popover");
 
         // 3. Verify 3-section ambient presence & connected vs grace dots
         const aliceDot = document.querySelector('[data-testid="human-usr_alice"] .presence-dot');
@@ -441,14 +708,53 @@ export async function runDomTests() {
         const machineRow = document.querySelector('[data-testid="machine-nd_machine_1"]');
         const fieldRow = document.querySelector('[data-testid="field-cf_stage_1"]');
         assert(aliceDot?.getAttribute("data-liveness") === "connected", "Alice connected dot");
+        assert(
+          aliceDot?.getAttribute("aria-label")?.includes("接続中") &&
+            aliceDot?.getAttribute("aria-label")?.includes("全体公開"),
+          "People row PresenceRingDot exposes liveness and visibility to assistive tech: " +
+            aliceDot?.getAttribute("aria-label"),
+        );
         assert(bobDot?.getAttribute("data-liveness") === "grace", "Bob grace dot");
         assert(
           machineRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "grace" &&
+            machineRow?.querySelector(".presence-dot")?.getAttribute("data-visibility") === "shared" &&
+            machineRow?.querySelector(".presence-dot")?.getAttribute("aria-label")?.includes("指定公開") &&
             machineRow.textContent?.includes("@mito-mac.local") &&
             machineRow.textContent?.includes("3 lanes") &&
             machineRow.textContent?.includes("Machine Agent"),
-          "Machine row shows grace liveness, @handle, lane count, and Machine Agent badge",
+          "Machine row shows 2-axis grace/shared dot with a11y label, @handle, lane count, and Machine Agent badge",
         );
+
+        // Hub menu (⋯) dispatches refresh and restores focus; activating People row without pointerdown mutually-excludes Hub menu
+        click('[data-testid="hub-menu-trigger"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="hub-menu-popover"]'), "Hub menu popover opens");
+        // Keyboard-only activation of People row (click without pointerdown) must close Hub menu so first Escape closes profile
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        assert(
+          !document.querySelector('[data-testid="hub-menu-popover"]') &&
+            !!document.querySelector('[data-testid="user-profile-popover"]'),
+          "Opening People profile mutually-excludes Hub menu even without pointerdown",
+        );
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await tick();
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]') &&
+            document.activeElement === document.querySelector('[data-testid="human-usr_bob"]'),
+          "Single Escape closes profile popover and returns focus to People row",
+        );
+        click('[data-testid="hub-menu-trigger"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="hub-menu-popover"]'), "Hub menu popover reopens");
+        click('[data-testid="refresh-btn"]');
+        await tick();
+        assert(commands.at(-1)?.cmd === "refresh", "Hub menu refresh-btn sends refresh");
+        assert(!document.querySelector('[data-testid="hub-menu-popover"]'), "Hub menu closes on item click");
+
+        // Reopen self profile popover after Hub menu dismissed it
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
 
         // 3a. Clicking a Machine opens Machine Detail Inspector (addresses, lanes, endpoints, enrolled Channels)
         click('[data-testid="machine-nd_machine_1"]');
@@ -478,9 +784,10 @@ export async function runDomTests() {
         );
         assert(
           fieldRow?.querySelector(".presence-dot")?.getAttribute("data-liveness") === "connected" &&
+            fieldRow?.querySelector(".presence-dot")?.getAttribute("data-visibility") === "public" &&
             fieldRow.textContent?.includes("Evening Jam") &&
             fieldRow.textContent?.includes("12 人"),
-          "Field row shows connected liveness, title, and occupancy",
+          "Field row shows 2-axis connected/public dot, title, and occupancy",
         );
 
         // 3b. Verify 5-section order (People -> Machines -> Fields -> Channels -> Organizations),
@@ -716,8 +1023,9 @@ export async function runDomTests() {
         assert(
           commands.at(-1)?.cmd === "setMyPresence" &&
             commands.at(-1)?.visibility === "private" &&
-            commands.at(-1)?.statusText === "静かに作業中",
-          "door-private sends setMyPresence(private)",
+            commands.at(-1)?.statusText === "静かに作業中" &&
+            commands.at(-1)?.app === null,
+          "door-private sends setMyPresence(private) with app=null",
         );
 
         click('[data-testid="door-shared"]');
@@ -741,6 +1049,14 @@ export async function runDomTests() {
             frontDoorShowPresence: false,
           },
         });
+        const sharedPillEl = document.querySelector('[data-testid="status-pill-trigger"]')!;
+        assert(
+          (sharedPillEl.textContent ?? "").includes("@mito") &&
+            (sharedPillEl.textContent ?? "").includes("静かに作業中") &&
+            !(sharedPillEl.textContent ?? "").includes("指定公開") &&
+            (sharedPillEl.getAttribute("aria-label") ?? "").includes("指定公開"),
+          "Non-vacuous shared-visibility pill check: visible text shows @mito + statusText and omits 指定公開, while aria-label includes 指定公開",
+        );
         assert(
           (document.querySelector('[data-testid="presence-exposure"]')?.textContent ?? "").includes("公開先: #Atelier"),
           "presence-exposure previews shared audience targets",
@@ -980,6 +1296,84 @@ export async function runDomTests() {
           "Machine message rendered with machine sender kind",
         );
 
+        // Resolved @bob handle enables openFrontDoorWeb in other-user profile, preserves DOM node & focus return across humans push, and departure auto-closes popover
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        const bobRowBeforePush = document.querySelector('[data-testid="human-usr_bob"]');
+        const frontDoorBtnBefore = document.querySelector('[data-testid="open-front-door-full-btn"]');
+        assert(
+          document.querySelector('[data-testid="user-profile-popover"]')?.textContent?.includes("@bob") &&
+            document
+              .querySelector('[data-testid="user-profile-popover"]')
+              ?.getAttribute("aria-label")
+              ?.includes("@bob") &&
+            !!frontDoorBtnBefore,
+          "Other-user profile resolves @bob in content & dialog aria-label and shows front-door button",
+        );
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            humans: state.snapshot.humans.map((h) => (h.id === "usr_bob" ? { ...h } : h)),
+          },
+        });
+        assert(
+          document.querySelector('[data-testid="human-usr_bob"]') !== bobRowBeforePush,
+          "Cloned HumanEntry push recreated People row DOM node",
+        );
+        assert(
+          document.querySelector('[data-testid="open-front-door-full-btn"]') === frontDoorBtnBefore,
+          "Other-user profile DOM node preserved across snapshot.humans refresh",
+        );
+        click('[data-testid="open-front-door-full-btn"]');
+        await tick();
+        assert(
+          commands.at(-1)?.cmd === "openFrontDoorWeb" && commands.at(-1)?.handle === "bob",
+          "open-front-door-full-btn sends openFrontDoorWeb(bob)",
+        );
+        // Escape after humans row DOM recreation must still restore focus to the live human-usr_bob button
+        document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+        await tick();
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]') &&
+            document.activeElement === document.querySelector('[data-testid="human-usr_bob"]'),
+          "Escape restores focus to live human-usr_bob button even after snapshot.humans recreated row DOM",
+        );
+        // Reopen Bob, push cloned humans again, and verify close button ALSO restores focus to live human-usr_bob button
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            humans: state.snapshot.humans.map((h) => (h.id === "usr_bob" ? { ...h } : h)),
+          },
+        });
+        click('[data-testid="close-profile-popover"]');
+        await tick();
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]') &&
+            document.activeElement === document.querySelector('[data-testid="human-usr_bob"]'),
+          "Close button restores focus to live human-usr_bob button even after snapshot.humans recreated row DOM",
+        );
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        const savedHumansWithBob = state.snapshot.humans;
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            humans: state.snapshot.humans.filter((h) => h.id !== "usr_bob"),
+          },
+        });
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]'),
+          "Other-user profile popover auto-closes when viewed user leaves snapshot.humans",
+        );
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            humans: savedHumansWithBob,
+          },
+        });
+
         // 発言者は senderHandle → 自分 → メンバー → ID の順（usr_XXX を生で出さない）
         const senderOf = (seq: number) =>
           document.querySelector('[data-testid="msg-sender-' + seq + '"]')?.textContent?.trim();
@@ -1194,6 +1588,10 @@ export async function runDomTests() {
         );
 
         // Regression (a): stale roomId rm_1 was pruned from sharedGroups when rooms became []
+        if (!document.querySelector('[data-testid="user-profile-popover"]')) {
+          click('[data-testid="status-pill-trigger"]');
+          await tick();
+        }
         click('[data-testid="door-shared"]');
         await tick();
         const sharedAfterRevoke = commands.at(-1);
@@ -1206,15 +1604,79 @@ export async function runDomTests() {
           "Stale rm_1 pruned from sharedGroups after room revocation",
         );
 
-        // Regression (a2): logging out resets sharedGroups & statusDraft so a subsequent user starts clean
+        // Regression (a2): notice is also surfaced inside user-profile-popover, and logging out resets sharedGroups, statusDraft & other-user profile popover
+        for (const fn of listeners) {
+          fn({ kind: "commandResult", requestId: "req_disp", cmd: "updateDisplayName", ok: false, error: "表示名が長すぎます" });
+        }
+        await tick();
+        assert(
+          document.querySelector('[data-testid="profile-popover-notice"]')?.textContent?.includes("表示名が長すぎます"),
+          "Notice banner also visible inside open user-profile-popover",
+        );
+        assert(
+          document.querySelectorAll('[role="alert"]').length === 1,
+          "Only one live-region role=alert active while user-profile-popover is open",
+        );
+        // Disconnected/reconnecting connection liveness matches between status-pill-trigger and presence-exposure dot
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            connection: { state: "disconnected" },
+          },
+        });
+        assert(
+          document
+            .querySelector('[data-testid="status-pill-trigger"] .presence-ring-dot')
+            ?.getAttribute("data-liveness") === "offline" &&
+            document
+              .querySelector('[data-testid="presence-exposure"] .presence-ring-dot')
+              ?.getAttribute("data-liveness") === "offline",
+          "Status pill and presence-exposure dots both reflect offline liveness when disconnected",
+        );
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            connection: { state: "connected" },
+          },
+        });
         setInput(
           document.querySelector('[data-testid="presence-status-input"]') as HTMLInputElement,
           "前のセッションの下書き",
         );
+        // Failed door switch preserves statusEdited dirty draft
+        nextSendOutcome = { ok: false, error: "通信エラー" };
+        click('[data-testid="door-private"]');
+        await tick();
+        const pillTriggerEl = document.querySelector('[data-testid="status-pill-trigger"]')!;
+        assert(
+          !!pillTriggerEl.querySelector(".lobby-status-pill-dirty") &&
+            (pillTriggerEl.getAttribute("aria-label") ?? "").includes("未保存の変更あり") &&
+            (pillTriggerEl.getAttribute("aria-label") ?? "").includes("全体公開") &&
+            (pillTriggerEl.getAttribute("aria-label") ?? "").includes("接続中"),
+          "Failed selectDoor preserves dirty draft and rendered status pill exposes full aria-label: " +
+            pillTriggerEl.getAttribute("aria-label"),
+        );
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        assert(
+          document.querySelector('[data-testid="user-profile-popover"]')?.textContent?.includes("離席"),
+          "activeOtherProfile open right before logout (non-vacuous logout reset check)",
+        );
+        click('[data-testid="hub-menu-trigger"]');
+        await tick();
+        click('[data-testid="logout-btn"]');
+        await tick();
+        assert(commands.at(-1)?.cmd === "logout", "Hub menu logout-btn sends logout");
+        // Re-open Bob's profile right before loggedOut state arrives, AND include usr_bob in re-login humans so departure effect cannot mask logout reset
+        const bobEntryBeforeLogout = state.snapshot.humans.find((h) => h.id === "usr_bob")!;
+        click('[data-testid="human-usr_bob"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Other-user popover open before loggedOut push");
         await pushState({
           auth: { status: "loggedOut", error: null },
           snapshot: createEmptyHostState().snapshot,
         });
+        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Profile popover closed on logout");
         await pushState({
           auth: { status: "loggedIn", error: null },
           snapshot: {
@@ -1229,6 +1691,7 @@ export async function runDomTests() {
               handleChangedAt: null,
               reservedHandle: null,
             },
+            humans: [bobEntryBeforeLogout],
             rooms: [
               {
                 roomId: "rm_fresh",
@@ -1240,6 +1703,9 @@ export async function runDomTests() {
             ],
           },
         });
+        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Existing @handle user starts with closed popover");
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
         assert(
           (document.querySelector('[data-testid="presence-status-input"]') as HTMLInputElement).value === "",
           "statusDraft cleared across logout",
@@ -1305,7 +1771,8 @@ export async function runDomTests() {
 });
 
 const win = new Window({ url: "http://lobby.localhost/" });
-win.document.write('<!doctype html><html lang="ja"><head></head><body><div id="root"></div></body></html>');
+win.document.write('<!doctype html><html lang="ja"><head><style id="lobby-css"></style></head><body><div id="root"></div></body></html>');
+win.document.getElementById("lobby-css").textContent = cssSource;
 
 // Expose DOM globals for SolidJS 2 client runtime
 const domGlobals = [

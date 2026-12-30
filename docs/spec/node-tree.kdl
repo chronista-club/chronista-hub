@@ -225,7 +225,7 @@ api {
 
     ingress {
         endpoint "POST /events" auth="product-token" {
-            description "Batch event publish from products"
+            description "Event publish from products. app_id must match the token; resource.handle must be a name actor_sub can act for; vp-node / vp-world are reserved"
         }
     }
 
@@ -402,6 +402,7 @@ event-schema {
     field "sequence_number" int       required=#true description="(app_id, resource_id) 単位 monotonic"
     field "prev_event_id"   uuid      description="strict causality 用、 任意"
     field "idempotency"     string    description="同 event 多重送信に対する guard key"
+    field "actor_sub"       string    required=#true description="アプリが本人確認した Creo ID の sub。resource.handle の名義権限の検証に使い、保存しない"
     field "signature"       string    description="HMAC-SHA256 hex (G3 signing)"
     field "signature_ts"    timestamp description="signature 生成時刻、 replay 防止"
     field "emitted_at"      timestamp required=#true
@@ -943,7 +944,7 @@ room-mailbox {
         request "UpdateRoom" description="room_id/name?/slug?(null で外す)/is_public?。Room owner か Org owner/admin（団体 Room の公開化・slug 付与は団体 owner/admin だけ）。非公開化で Guest・非メンバーの購読は revoked。direct は公開・slug 不可"
         request "ResolveRoom" auth="guest-read" description="room_id か handle+slug（@handle#slug）。公開 standard は誰にでも、他は読める人だけ（見えなければ not found）。ownerHandle 付き"
         request "JoinPublicRoom" description="room_id か handle+slug。公開 standard Room に招待なしで member として冪等参加。管理者に外された人（room_ban）は forbidden"
-        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 Machine。members/invites/machines/machineHandles"
+        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 Machine。Room 基本列（slug/isPublic/kind を含む）+ members/invites/machines/machineHandles"
         request "InviteRoomMember" description="room_id/user。inviteeUser。room_ban 中の相手は管理者だけが招待でき、承認で解除。direct は招待不可"
         request "AcceptRoomInvite" description="room_id。accepted"
         request "CancelRoomInvite" description="room_id/user。cancelled"
@@ -998,6 +999,7 @@ account {
 fields {
     // spec 07 / design 09。migration 020_fields.surql
     address "@{handle}~{slug}" normalize-tilde="〜,～ -> ~" slug-pattern=#"^[a-z0-9][a-z0-9-]{0,62}$"#
+    ui-flag env="CHRONISTA_HUB_FIELDS_UI_ENABLED" default=#false description="既定 false（初期公開段階）は 3 面 Field UI を非表示にし GET /@{handle}~{slug} を即 404 にする。Unison fields・REST /v1/fields*・JWKS・DB 台帳は常時稼働"
     storage "field" key="field_id" unique="slug_key (<owner_user>~<slug>)" ledger-policy="explicit-create-only (Plan B)"
     storage "hub_signing_key" key="slot" algorithm="Ed25519 (RFC 8037 OKP / EdDSA)"
     live-session storage="memory" grace-seconds=60 lease-seconds=60 presence-sync="club-field (endpoint omitted)"
@@ -1006,7 +1008,7 @@ fields {
     http "GET|PATCH|DELETE /v1/fields/{field}"
     http "PUT|DELETE /v1/fields/{field}/session" auth="user-jwt|product-token(host_field)"
     http "POST /v1/fields/{field}/join" auth="guest-read (public) | user-jwt"
-    web "GET /@{handle}~{slug}" description="Field 会場案内シェル。非正規チルダ・大文字・末尾 /・旧 handle は 301 (no-store)。public のみ個別 OGP、private/shared/未登録は同一最小シェル 200 (存在非開示)"
+    web "GET /@{handle}~{slug}" flag="CHRONISTA_HUB_FIELDS_UI_ENABLED=true" description="Field 会場案内シェル（フラグ false 時は末尾 /・旧 handle・全角チルダ含め即 404）。有効時は非正規表記・旧 handle を 301 (no-store) 正規化し、public のみ個別 OGP、private/shared/未登録は同一最小シェル 200 (存在非開示)"
     unison-channel "fields" protocol-version="0.17.0" {
         request "CreateField" auth="user-jwt" description="handle?/slug?/title/description?/visibility?/audience?/room_id?/performer_users?。slug 省略時は public=タイトル由来 kebab-case、private/shared=f-<6文字> を自動採番。個人は本人、団体は owner/admin"
         request "UpdateField" auth="user-jwt" description="field と差分。LIVE 中は可視性も即時再評価"
