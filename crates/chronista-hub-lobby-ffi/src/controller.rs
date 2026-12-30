@@ -1439,6 +1439,7 @@ impl AppleHubController {
             hub: AppleHubInfo {
                 unison_endpoint: resolved.unison_endpoint.clone(),
                 public_web_url: resolved.public_web_url.clone(),
+                fields_ui_enabled: resolved.fields_ui_enabled,
             },
             theme: prefs.theme,
             snapshot: AppleSnapshot::default(),

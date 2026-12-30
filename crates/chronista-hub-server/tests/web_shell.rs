@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use axum::body::Body;
 use axum::http::{HeaderMap, Request, StatusCode, header};
-use chronista_hub_server::app::{AppState, build_router};
+use chronista_hub_server::app::{AppState, WebFeatures, build_router, build_router_with_features};
 use chronista_hub_server::auth::StubVerifier;
 use chronista_hub_server::config::SettingsConfig;
 use chronista_hub_server::db::run_pending_migrations;
@@ -42,6 +42,33 @@ async fn web(name: &str, settings: Option<SettingsConfig>) -> Web {
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
     });
+    Web { router, st }
+}
+
+async fn web_with_features(
+    name: &str,
+    settings: Option<SettingsConfig>,
+    features: WebFeatures,
+) -> Web {
+    let db = connect_test("chronista", name).await.unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    run_pending_migrations(&db, &dir).await.unwrap();
+    let st = Storage::new(db.clone());
+    let router = build_router_with_features(
+        AppState {
+            storage: st.clone(),
+            event_log: EventLog::new(db.clone()),
+            verifier: Arc::new(StubVerifier),
+            product_tokens: ProductTokenStore::new(db),
+            admin_key: None,
+            issuer: ISSUER.into(),
+            settings,
+            service: "chronista-hub".into(),
+            version: "0.0.1".into(),
+        },
+        chronista_hub_server::presence::PresenceHub::default(),
+        features,
+    );
     Web { router, st }
 }
 
@@ -144,6 +171,7 @@ async fn the_front_door_shell_carries_title_og_and_route_for_the_app() {
     let cfg = cfg_of(&body);
     assert_eq!(cfg["route"]["page"], "frontdoor");
     assert_eq!(cfg["route"]["handle"], "anycreative");
+    assert_eq!(cfg["features"]["fields"], false);
     assert_eq!(cfg["unison"]["websocketPath"], "/unison");
     assert!(cfg["unison"]["webTransportUrl"].is_null());
     assert_eq!(cfg["auth"]["clientId"], "AbCdEf0123456789");
@@ -432,13 +460,71 @@ async fn brand_icons_are_linked_in_head_and_served_as_immutable_png() {
     }
 }
 
-// mem_1CiPkzbEzrsoKoV8eSGufr (Slice F3): `/@handle~slug` の会場案内シェル・個別 OGP・301 正規化・非公開存在非開示。
+// mem_1CiXPBtgGanDF48EEtqdZ1: 既定（CHRONISTA_HUB_FIELDS_UI_ENABLED=false）では `/@handle~slug` 直打ち（末尾 `/`・大文字・旧 handle・全角チルダ含む）が即 404 を返す。
+#[tokio::test]
+async fn field_venue_urls_return_404_when_fields_ui_flag_is_disabled_by_default() {
+    use chronista_hub_server::model::Visibility;
+    use chronista_hub_server::storage::NewField;
+
+    let w = web("shell_field_venue_off", Some(configured())).await;
+    let usr = w.st.ensure_user("venue-owner-off").await.unwrap().usr_id;
+    w.st.claim_handle(&usr, "oldstage").await.unwrap();
+    w.st.create_field(NewField {
+        owner_user: usr.clone(),
+        slug: "party2027".into(),
+        title: "Midnight Burst <Live>".into(),
+        description: Some("22:00 開演のオープンフロア".into()),
+        visibility: Visibility::Public,
+        audience: None,
+        room_id: None,
+        performer_users: vec![],
+        created_by: usr.clone(),
+    })
+    .await
+    .unwrap();
+    w.st.rename_handle(&usr, "oldstage", "newstage")
+        .await
+        .unwrap();
+
+    for uri in [
+        "/@newstage~party2027",
+        "/@newstage~party2027/",
+        "/@NewStage~Party2027",
+        "/@newstage%E3%80%9Cparty2027",
+        "/@newstage%EF%BD%9Eparty2027",
+        "/@oldstage~party2027",
+        "/@oldstage~party2027/",
+    ] {
+        let (status, headers, body) = w.page(uri).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{uri}");
+        assert!(headers.get(header::LOCATION).is_none(), "{uri}");
+        assert!(!body.contains("Midnight Burst"), "{uri}: {body}");
+        let cfg = cfg_of(&body);
+        assert_eq!(cfg["route"]["page"], "notFound", "{uri}");
+        assert_eq!(cfg["features"]["fields"], false, "{uri}");
+    }
+
+    // 通常の名義正面玄関 `/@newstage` と旧 handle `/@oldstage` の 301 は影響を受けない。
+    let (s_door, _, b_door) = w.page("/@newstage").await;
+    assert_eq!(s_door, StatusCode::OK);
+    assert_eq!(cfg_of(&b_door)["route"]["page"], "frontdoor");
+    let (s_moved, h_moved, _) = w.page("/@oldstage").await;
+    assert_eq!(s_moved, StatusCode::MOVED_PERMANENTLY);
+    assert_eq!(h_moved["location"], "/@newstage");
+}
+
+// mem_1CiPkzbEzrsoKoV8eSGufr (Slice F3): `WebFeatures { fields: true }` のとき `/@handle~slug` の会場案内シェル・個別 OGP・301 正規化・非公開存在非開示が動く。
 #[tokio::test]
 async fn field_venue_shell_carries_public_ogp_hides_private_existence_and_redirects_old_handles() {
     use chronista_hub_server::model::Visibility;
     use chronista_hub_server::storage::NewField;
 
-    let w = web("shell_field_venue", Some(configured())).await;
+    let w = web_with_features(
+        "shell_field_venue",
+        Some(configured()),
+        WebFeatures { fields: true },
+    )
+    .await;
     let usr = w.st.ensure_user("venue-owner").await.unwrap().usr_id;
     w.st.claim_handle(&usr, "oldstage").await.unwrap();
 
@@ -518,6 +604,7 @@ async fn field_venue_shell_carries_public_ogp_hides_private_existence_and_redire
     assert_eq!(cfg["route"]["page"], "field");
     assert_eq!(cfg["route"]["handle"], "newstage");
     assert_eq!(cfg["route"]["slug"], "party2027");
+    assert_eq!(cfg["features"]["fields"], true);
 
     // 3. 非公開 Field は SSR / OGP にタイトル・説明を一切漏らさず、未作成 slug と同一の汎用シェルを返す
     //    （ブラウザ側でログイン済み Unison GetField が認可を判定でき、未認証 HTTP プローブには存在有無も漏れない）

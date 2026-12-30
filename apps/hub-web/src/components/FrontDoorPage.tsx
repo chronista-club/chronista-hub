@@ -190,6 +190,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 	const [contact, setContact] = createSignal<Room | null>(null);
 	const [busy, setBusy] = createSignal(false);
 	const [autoJoin, setAutoJoin] = createSignal<string | null>(null);
+	const fieldsEnabled = () => s.cfg.features?.fields === true;
 
 	const onHash = () => setSelected(roomSlugFromHash(location.hash));
 	window.addEventListener("hashchange", onHash);
@@ -214,12 +215,16 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 			setActivity(d.activity?.items ?? []);
 			setCursor(d.activity?.nextCursor ?? null);
 			document.title = `${d.displayName ?? `@${d.handle}`} — Chronista Hub`;
-			const listedFields = await hub
-				.call<{ fields: FieldRecord[] }>("fields", "ListFields", {
-					handle: props.handle,
-				})
-				.catch(() => null);
-			setFields(listedFields?.fields ?? []);
+			if (fieldsEnabled()) {
+				const listedFields = await hub
+					.call<{ fields: FieldRecord[] }>("fields", "ListFields", {
+						handle: props.handle,
+					})
+					.catch(() => null);
+				setFields(listedFields?.fields ?? []);
+			} else {
+				setFields([]);
+			}
 			if (hub.authenticated) {
 				const pubs = await hub
 					.call<{ publishers: Publisher[] }>("account", "ListPublishers")
@@ -474,7 +479,7 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 							)}
 						</Show>
 
-						<Show when={fields().length > 0}>
+						<Show when={fieldsEnabled() && fields().length > 0}>
 							<section class="hub-section" data-testid="fields-section">
 								<h2 class="hub-section-title">Field</h2>
 								<div class="hub-grid">
@@ -559,7 +564,9 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 								<h2 class="hub-section-title">オンライン状況</h2>
 								<div class="hub-grid">
 									<For
-										each={d.presence ?? []}
+										each={(d.presence ?? []).filter(
+											(c) => fieldsEnabled() || c.kind !== "club-field",
+										)}
 										fallback={<p class="hub-muted">オンラインの接続はありません。</p>}
 									>
 										{(c) => {

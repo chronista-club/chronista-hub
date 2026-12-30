@@ -50,6 +50,7 @@ open "target/release/bundle/Chronista Hub.app"
 | `CHRONISTA_HUB_CLIENT_ID` | `KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm` | PKCE 用の公開ネイティブ `client_id` |
 | `CHRONISTA_HUB_CALLBACK_PORT` | `32800` | PKCE loopback callback の待受ポート（テスト時は `0` 可） |
 | `CHRONISTA_HUB_DESKTOP_DATA_DIR` | `<OS local data dir>/chronista-hub` | 保存ディレクトリの明示上書き（未設定なら旧名 `CHRONISTA_LOBBY_DATA_DIR` も受け付ける） |
+| `CHRONISTA_HUB_FIELDS_UI_ENABLED` | `false` | `true` または `1` で左サイドバーの `Fields` セクションと `+ Field` 操作を表示（`FloorBurst` ストア公開までの初期公開時は既定 `false`） |
 | `CHRONISTA_HUB_INSECURE_LOCAL_TLS` | `false` | `127.0.0.1` / `localhost` / `[::1]` 接続時のみ自己署名証明書検証を省略 |
 
 既定の保存ディレクトリは `<OS local data dir>/chronista-hub`。ただし `chronista-hub` がまだ無く、旧名 `chronista-lobby` のディレクトリが既にある環境では旧ディレクトリを使い続ける（改名前にログインしたトークンとテーマ設定を失わないため。中身の移動はしない）。

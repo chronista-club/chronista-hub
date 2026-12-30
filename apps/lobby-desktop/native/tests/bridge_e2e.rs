@@ -255,6 +255,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
             max: Duration::from_millis(300),
             jitter: 0.1,
         },
+        ..DesktopConfig::default()
     };
     let tokens_path = config.tokens_path();
     let cursors_path = config.cursors_path();
@@ -277,6 +278,7 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         })
         .await?;
     assert_eq!(st.theme, "oldschool-dark");
+    assert!(!st.features.fields);
 
     drain
         .send_cmd(

@@ -205,11 +205,19 @@ pub struct RoomProgress {
     pub read_seq: u64,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LobbyFeatures {
+    pub fields: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LobbyHostState {
     pub auth: AuthView,
     pub hub: HubInfo,
+    #[serde(default)]
+    pub features: LobbyFeatures,
     pub theme: String,
     pub snapshot: LobbySnapshot,
     pub active_room_detail: Option<RoomDetail>,
@@ -591,6 +599,9 @@ impl LobbyBridgeHost {
             hub: HubInfo {
                 unison_endpoint: config.unison_endpoint.clone(),
                 public_web_url: config.public_web_url.clone(),
+            },
+            features: LobbyFeatures {
+                fields: config.fields_ui_enabled,
             },
             theme: prefs.theme,
             snapshot: LobbySnapshot::default(),
@@ -1733,5 +1744,41 @@ mod tests {
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn lobby_bridge_host_propagates_fields_ui_enabled_flag_to_host_state() {
+        for enabled in [false, true] {
+            let dir = std::env::temp_dir().join(format!(
+                "chronista-lobby-fields-flag-test-{enabled}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            let cfg = DesktopConfig {
+                data_dir: dir.clone(),
+                fields_ui_enabled: enabled,
+                ..DesktopConfig::default()
+            };
+            let opener = Arc::new(RecordingOpener::default());
+            let (handle, mut rx) = LobbyBridgeHost::spawn(cfg, opener).await.unwrap();
+            handle.dispatch(UiEnvelope {
+                request_id: Some("r1".into()),
+                command: UiCommand::Ready,
+            });
+            let mut saw_state = false;
+            while let Some(push) = rx.recv().await {
+                if let HostPush::State { state } = push {
+                    assert_eq!(state.features.fields, enabled);
+                    saw_state = true;
+                    break;
+                }
+            }
+            assert!(saw_state, "must emit HostPush::State on Ready");
+            handle.shutdown().await;
+            let _ = std::fs::remove_dir_all(&dir);
+        }
     }
 }

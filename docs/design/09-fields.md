@@ -1,8 +1,8 @@
 # 09. Field 台帳・LIVE セッション・EdDSA `join_token`
 
 > **Status**: Active
-> **Related**: [spec 07](../spec/07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`、`mem_1CiPkzbEzrsoKoV8eSGufr`
-> **対象**: `crates/chronista-hub-server/src/fields.rs`, `crates/chronista-hub-server/src/storage/fields.rs`, `crates/chronista-hub-server/src/profile.rs`, `crates/chronista-hub-server/src/unison_server.rs`, `crates/chronista-hub-server/src/app.rs`, `crates/chronista-hub-sdk/src/fields.rs`, `crates/chronista-hub-lobby-core`, `crates/chronista-hub-lobby-ffi`, `apps/hub-web`, `apps/lobby-desktop`, `apps/lobby-apple`, `migrations/020_fields.surql`
+> **Related**: [spec 07](../spec/07-fields.md)、`mem_1CiPkjSqK3g1rKMcNpmMw1`、`mem_1CiSTxS2qWVVG9tfz8VdWR`、`mem_1CiPkzLnMFjtEA9YExBquk`、`mem_1CiPkzY3WARbhovkJQ3bUe`、`mem_1CiPkzbEzrsoKoV8eSGufr`、`mem_1CiXPBtgGanDF48EEtqdZ1`
+> **対象**: `crates/chronista-hub-server/src/fields.rs`, `crates/chronista-hub-server/src/storage/fields.rs`, `crates/chronista-hub-server/src/config.rs`, `crates/chronista-hub-server/src/web.rs`, `crates/chronista-hub-server/src/profile.rs`, `crates/chronista-hub-server/src/unison_server.rs`, `crates/chronista-hub-server/src/app.rs`, `crates/chronista-hub-sdk/src/fields.rs`, `crates/chronista-hub-lobby-core`, `crates/chronista-hub-lobby-ffi`, `apps/hub-web`, `apps/lobby-desktop`, `apps/lobby-apple`, `migrations/020_fields.surql`
 
 ## Abstract
 
@@ -68,7 +68,13 @@ flowchart LR
   - `Join` / `POST /v1/fields/{field}/join`: Guest-safe（`public` 会場のみ未ログイン可）。現在の台帳・メンバーシップ・LIVE 状態を評価し、`{ fieldId, field, title, role, endpoints, joinToken, expiresAt }` を返す。個人の `CreoPersona` が保存されていれば `persona: { display_name: name, color: style.accent }` をクレームに添える。
   - `GetJwks` / `GET /.well-known/hub-jwks.json`: `{ "keys": [{ "kty": "OKP", "crv": "Ed25519", "x": "...", "kid": "...", "use": "sig", "alg": "EdDSA" }] }`。
 
-- **Web `/@handle~slug` 会場案内シェルと OGP 非漏洩（`crates/chronista-hub-server/src/profile.rs` / `apps/hub-web`）**:
+- **UI フィーチャーフラグ（`CHRONISTA_HUB_FIELDS_UI_ENABLED`、既定 `false`）**:
+  - **Server + Web**: `Config::from_env` が `parse_fields_ui_enabled`（`"true"` または `"1"`［ASCII 大文字小文字・前後空白不問］のみ `true`）で読み、`build_router_with_features` の `axum::Extension(WebFeatures { fields })` として全 Web ハンドラに配布する（既存の `build_router` / `build_router_with_presence` は `WebFeatures::default()` = `fields: false`）。`web::cfg` は `<script id="hub-cfg">` に `"features": { "fields": <bool> }` を常に出力し、`profile::profile` と `profile_slash` は `!features.fields` のとき `has_field_tilde(&at)` を即 `web::not_found` に落として `301` や OGP を抑止する。`apps/hub-web` は `readConfig` で `features.fields === true` のみ有効と判定し、`App.tsx`（`field` ルートの `not-found` フォールバック）、`FrontDoorPage.tsx`（`ListFields` 抑止・`fields-section` 非表示・`presence-section` からの `club-field` 除外）、`DoorEditor.tsx`（`ListFields` 抑止・Field 一覧および `+ Field` 非表示・`showPresence` 説明文調整）を一括制御する。
+  - **Desktop**: `DesktopConfig.fields_ui_enabled`（`CHRONISTA_HUB_FIELDS_UI_ENABLED`、既定 `false`）を `LobbyHostState.features.fields` として WebView へ push し、`<LobbySurface />` が `[data-testid="roster-fields"]` を `<Show when={hostState().features?.fields === true}>` で出し分ける。
+  - **Apple**: `HubStore.resolveDefaultConfig(environment:)` が `CHRONISTA_HUB_FIELDS_UI_ENABLED` を `AppleHubConfig.fields_ui_enabled`（既定 `false`）へ反映し、`AppleHubController` が `AppleHubInfo.fields_ui_enabled` へ転写する。Swift 側は `HubStore.isFieldsUiEnabled` と `SidebarSection.visibleSections(fieldsEnabled:)` で `SidebarView` の `fieldsSection` を出し分ける。
+  - **腐敗防止（Anti-bit-rot）**: `FloorBurst` ストア公開時にフラグ反転だけで安全に開放できるよう、既存の Field SSR / 3 面 UI テストは `fields = true` 設定下で全件維持し、既定 `false` の非表示・`404` テストを並走させる。
+
+- **Web `/@handle~slug` 会場案内シェルと OGP 非漏洩（`crates/chronista-hub-server/src/profile.rs` / `apps/hub-web`、`WebFeatures.fields == true` 時）**:
   - `GET /@<handle>~<slug>` は `parse_field_address` で正規化し、非正規表記（全角チルダ `〜` / `～`、大文字、末尾 `/`）および取り置き中の旧 handle は正規 `/@<handle>~<slug>` へ `301`（`Cache-Control: no-store`）を返す。
   - 名義が実在する場合、`storage.get_field_by_owner_slug(&u.usr_id, &slug)` が `Some(f)` かつ `f.visibility == Visibility::Public` のときだけ SSR 見出し・`<title>`・OGP メタタグに `f.title` と `f.description` を埋め込む。`private` / `shared` と未登録 `slug` はどちらも同一の最小シェル（`@<handle>~<slug>` / `Chronista Hub`）を `200 OK` で返すことで、HTTP ステータスや OGP から非公開会場の存在有無を判別できない（zero-existence-oracle）。
   - ブラウザ上の `FieldVenuePage`（`apps/hub-web/src/components/FieldVenuePage.tsx`）は `hub-cfg` の `{ page: "field", handle, slug }` を受け、Unison `fields.GetField` で閲覧可能な台帳と LIVE 状態を表示し、LIVE 中は `fields.Join` で `endpoints` と `join_token` を取得する。
@@ -94,3 +100,4 @@ flowchart LR
 - 2026-12-28: Slice F3（`/@handle~slug` 会場案内シェル、LobbyEngine 2 層マージ、Web / Desktop / iOS・visionOS 3 面 GUI、5 セクション順と `Channel` 表記統一）完了に伴い Active 化。
 - 2026-12-28: `v0.19.0` としてリリース出荷。
 - 2026-12-28: `CreateField` の optional `slug` 自動採番（案 2：公開範囲連動）と 3 面 GUI 前方固定 `~` 入力欄を追加（`mem_1CiTn5p6RY5oG7LKLsMiwA`、`v0.19.1`）。
+- 2026-12-30 (`mem_1CiXPBtgGanDF48EEtqdZ1`): 初期公開向けに 3 面（Web・Desktop・Apple）共通の UI フラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`（既定 `false`、`GET /@handle~slug` 即 `404`、Unison `fields` / REST `/v1/fields*` / JWKS は常時稼働）を追加。

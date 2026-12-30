@@ -73,6 +73,12 @@ pub fn is_loopback_endpoint(endpoint: &str) -> bool {
     matches!(host, "127.0.0.1" | "localhost")
 }
 
+pub fn parse_bool_flag(value: Option<&str>) -> bool {
+    value
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+}
+
 #[derive(Clone)]
 pub struct DesktopConfig {
     pub unison_endpoint: String,
@@ -86,6 +92,7 @@ pub struct DesktopConfig {
     pub login_timeout: Duration,
     pub connect_timeout: Duration,
     pub reconnect: ReconnectPolicy,
+    pub fields_ui_enabled: bool,
 }
 
 impl Default for DesktopConfig {
@@ -103,6 +110,7 @@ impl Default for DesktopConfig {
             login_timeout: Duration::from_secs(300),
             connect_timeout: Duration::from_secs(15),
             reconnect: ReconnectPolicy::default(),
+            fields_ui_enabled: false,
         }
     }
 }
@@ -156,6 +164,10 @@ impl DesktopConfig {
             );
             cfg.trust_anchors = TrustAnchors::SkipVerification;
         }
+        cfg.fields_ui_enabled = parse_bool_flag(
+            vars.get("CHRONISTA_HUB_FIELDS_UI_ENABLED")
+                .map(String::as_str),
+        );
         Ok(cfg)
     }
 
@@ -247,6 +259,29 @@ mod tests {
         assert_eq!(cfg.oidc_client_id, "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm");
         assert_eq!(cfg.callback_port, 32800);
         assert_eq!(cfg.settings_url(), "https://hub.chronista.club/settings");
+        assert!(!cfg.fields_ui_enabled);
+    }
+
+    #[test]
+    fn fields_ui_flag_defaults_to_false_and_parses_env() {
+        for (raw, expected) in [
+            (None, false),
+            (Some(""), false),
+            (Some("   "), false),
+            (Some("false"), false),
+            (Some("0"), false),
+            (Some("yes"), false),
+            (Some("true"), true),
+            (Some("TRUE"), true),
+            (Some(" 1 "), true),
+        ] {
+            let mut map = HashMap::new();
+            if let Some(v) = raw {
+                map.insert("CHRONISTA_HUB_FIELDS_UI_ENABLED".into(), v.into());
+            }
+            let cfg = DesktopConfig::from_map(&map).unwrap();
+            assert_eq!(cfg.fields_ui_enabled, expected, "raw={raw:?}");
+        }
     }
 
     #[test]

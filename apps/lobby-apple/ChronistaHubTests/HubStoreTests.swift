@@ -1037,6 +1037,29 @@ final class HubStoreTests: XCTestCase {
 
         await store.shutdown()
     }
+
+    func testFieldsUiFlagDefaultsToFalseAndParsesEnvironment() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let baseEnv = ["CHRONISTA_LOBBY_DATA_DIR": tempDir.path]
+        let defaultCfg = try HubStore.resolveDefaultConfig(environment: baseEnv)
+        XCTAssertFalse(defaultCfg.fieldsUiEnabled)
+
+        for raw in ["", "   ", "false", "0", "yes"] {
+            var env = baseEnv
+            env["CHRONISTA_HUB_FIELDS_UI_ENABLED"] = raw
+            let cfg = try HubStore.resolveDefaultConfig(environment: env)
+            XCTAssertFalse(cfg.fieldsUiEnabled, "raw=\(raw)")
+        }
+
+        for raw in ["true", "TRUE", " 1 "] {
+            var env = baseEnv
+            env["CHRONISTA_HUB_FIELDS_UI_ENABLED"] = raw
+            let cfg = try HubStore.resolveDefaultConfig(environment: env)
+            XCTAssertTrue(cfg.fieldsUiEnabled, "raw=\(raw)")
+        }
+    }
 }
 
 private extension AppleHostState {

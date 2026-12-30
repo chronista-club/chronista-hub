@@ -182,7 +182,14 @@ export function App(props: { session: Session }) {
 					<Match when={route.page === "frontdoor" && route.handle}>
 						<FrontDoorPage session={s} handle={route.handle!} />
 					</Match>
-					<Match when={route.page === "field" && route.handle && route.slug}>
+					<Match
+						when={
+							s.cfg.features?.fields === true &&
+							route.page === "field" &&
+							route.handle &&
+							route.slug
+						}
+					>
 						<FieldVenuePage
 							session={s}
 							handle={route.handle!}

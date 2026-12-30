@@ -86,6 +86,13 @@ export function DoorEditor(props: {
 		text: string;
 	} | null>(null);
 	const isOrg = () => props.door.accountType === "organization";
+	const fieldsEnabled = () => s.cfg.features?.fields === true;
+	const toggleItems = () =>
+		TOGGLES.map((t) =>
+			t.key === "showPresence" && !fieldsEnabled()
+				? { ...t, hint: "稼働中の Machine・ユーザー" }
+				: t,
+		);
 
 	/** この名義の standard Channel（団体なら orgUser、個人なら自分が作った団体外の Room）。 */
 	const owns = (r: Room) =>
@@ -102,12 +109,16 @@ export function DoorEditor(props: {
 				.call<{ rooms: Room[] }>("rooms", "ListRooms")
 				.then((r) => setRooms(r.rooms.filter(owns)))
 				.catch(() => setRooms([]));
-			hub
-				.call<{ fields: FieldRecord[] }>("fields", "ListFields", {
-					handle: props.door.handle,
-				})
-				.then((r) => setFields(r.fields))
-				.catch(() => setFields([]));
+			if (fieldsEnabled()) {
+				hub
+					.call<{ fields: FieldRecord[] }>("fields", "ListFields", {
+						handle: props.door.handle,
+					})
+					.then((r) => setFields(r.fields))
+					.catch(() => setFields([]));
+			} else {
+				setFields([]);
+			}
 		},
 	);
 
@@ -295,7 +306,7 @@ export function DoorEditor(props: {
 			<h2 class="hub-section-title">プロフィール編集</h2>
 
 			<div class="hub-editor-grid">
-				<For each={TOGGLES}>
+				<For each={toggleItems()}>
 					{(t) => (
 						<label class="hub-toggle">
 							<button
@@ -469,129 +480,131 @@ export function DoorEditor(props: {
 				</button>
 			</form>
 
-			<h3 class="hub-subtitle">Field（ライブ空間 ~slug）</h3>
-			<ul class="hub-plain-list">
-				<For
-					each={fields()}
-					fallback={
-						<li class="hub-muted">この名義の Field はまだありません。</li>
-					}
-				>
-					{(f) => (
-						<li class="hub-field-row" data-testid={`owned-field-${f.fieldId}`}>
-							<span class="hub-field-label">
-								<span
-									class="hub-dot"
-									data-liveness={f.liveness}
-									aria-hidden="true"
-								/>
-								<strong>{f.title}</strong>
-								<a class="hub-muted" href={`/@${props.door.handle}~${f.slug}`}>
-									~{f.slug}
-								</a>
-							</span>
-							<div class="hub-actions">
-								<select
-									class="creo-input hub-select-compact"
-									aria-label={`${f.title} の公開範囲`}
-									data-testid={`field-vis-${f.fieldId}`}
-									value={f.visibility}
-									onChange={(e) =>
-										void updateFieldVisibility(
-											f,
-											e.currentTarget.value as "private" | "shared" | "public",
-										)
-									}
-								>
-									<option value="private">非公開</option>
-									<option value="shared">限定公開</option>
-									<option value="public">公開</option>
-								</select>
-								<button
-									type="button"
-									class="creo-btn"
-									data-variant="ghost"
-									data-size="s"
-									data-testid={`delete-field-${f.fieldId}`}
-									onClick={() => void removeField(f)}
-								>
-									削除
-								</button>
-							</div>
-						</li>
-					)}
-				</For>
-			</ul>
-			<form
-				class="hub-inline-form"
-				data-testid="new-field"
-				onSubmit={createField}
-			>
-				<input
-					class="creo-input"
-					data-testid="new-field-title"
-					placeholder="Field の名前（例: Midnight Burst）"
-					maxlength={100}
-					value={fieldTitle()}
-					onInput={(e) => setFieldTitle(e.currentTarget.value)}
-				/>
-				<div class="hub-tilde-input" data-testid="new-field-slug-box">
-					<span class="hub-tilde-prefix" aria-hidden="true">
-						~
-					</span>
-					<input
-						class="creo-input"
-						data-testid="new-field-slug"
-						aria-label="Field slug (任意)"
-						placeholder={fieldSlugPlaceholder(fieldTitle(), fieldVisibility())}
-						maxlength={64}
-						value={fieldSlug()}
-						onInput={(e) => setFieldSlug(e.currentTarget.value)}
-					/>
-				</div>
-				<input
-					class="creo-input"
-					data-testid="new-field-desc"
-					placeholder="案内文（任意）"
-					maxlength={500}
-					value={fieldDesc()}
-					onInput={(e) => setFieldDesc(e.currentTarget.value)}
-				/>
-				<select
-					class="creo-input hub-select-compact"
-					aria-label="Field 公開範囲"
-					data-testid="new-field-visibility"
-					value={fieldVisibility()}
-					onChange={(e) =>
-						setFieldVisibility(
-							e.currentTarget.value as "private" | "shared" | "public",
-						)
-					}
-				>
-					<option value="private">非公開</option>
-					<option value="shared">限定公開</option>
-					<option value="public">公開</option>
-				</select>
-				<select
-					class="creo-input hub-select-compact"
-					aria-label="関連 Channel"
-					data-testid="new-field-room"
-					value={fieldRoomId()}
-					onChange={(e) => setFieldRoomId(e.currentTarget.value)}
-				>
-					<option value="">関連 Channel なし</option>
-					<For each={rooms()}>
-						{(r) => (
-							<option value={r.roomId}>
-								#{r.slug ?? r.name}
-							</option>
+			<Show when={fieldsEnabled()}>
+				<h3 class="hub-subtitle">Field（ライブ空間 ~slug）</h3>
+				<ul class="hub-plain-list">
+					<For
+						each={fields()}
+						fallback={
+							<li class="hub-muted">この名義の Field はまだありません。</li>
+						}
+					>
+						{(f) => (
+							<li class="hub-field-row" data-testid={`owned-field-${f.fieldId}`}>
+								<span class="hub-field-label">
+									<span
+										class="hub-dot"
+										data-liveness={f.liveness}
+										aria-hidden="true"
+									/>
+									<strong>{f.title}</strong>
+									<a class="hub-muted" href={`/@${props.door.handle}~${f.slug}`}>
+										~{f.slug}
+									</a>
+								</span>
+								<div class="hub-actions">
+									<select
+										class="creo-input hub-select-compact"
+										aria-label={`${f.title} の公開範囲`}
+										data-testid={`field-vis-${f.fieldId}`}
+										value={f.visibility}
+										onChange={(e) =>
+											void updateFieldVisibility(
+												f,
+												e.currentTarget.value as "private" | "shared" | "public",
+											)
+										}
+									>
+										<option value="private">非公開</option>
+										<option value="shared">限定公開</option>
+										<option value="public">公開</option>
+									</select>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="ghost"
+										data-size="s"
+										data-testid={`delete-field-${f.fieldId}`}
+										onClick={() => void removeField(f)}
+									>
+										削除
+									</button>
+								</div>
+							</li>
 						)}
 					</For>
-				</select>
-				<button type="submit" class="creo-btn" data-variant="outline">
-					+ Field
-				</button>
-			</form>
+				</ul>
+				<form
+					class="hub-inline-form"
+					data-testid="new-field"
+					onSubmit={createField}
+				>
+					<input
+						class="creo-input"
+						data-testid="new-field-title"
+						placeholder="Field の名前（例: Midnight Burst）"
+						maxlength={100}
+						value={fieldTitle()}
+						onInput={(e) => setFieldTitle(e.currentTarget.value)}
+					/>
+					<div class="hub-tilde-input" data-testid="new-field-slug-box">
+						<span class="hub-tilde-prefix" aria-hidden="true">
+							~
+						</span>
+						<input
+							class="creo-input"
+							data-testid="new-field-slug"
+							aria-label="Field slug (任意)"
+							placeholder={fieldSlugPlaceholder(fieldTitle(), fieldVisibility())}
+							maxlength={64}
+							value={fieldSlug()}
+							onInput={(e) => setFieldSlug(e.currentTarget.value)}
+						/>
+					</div>
+					<input
+						class="creo-input"
+						data-testid="new-field-desc"
+						placeholder="案内文（任意）"
+						maxlength={500}
+						value={fieldDesc()}
+						onInput={(e) => setFieldDesc(e.currentTarget.value)}
+					/>
+					<select
+						class="creo-input hub-select-compact"
+						aria-label="Field 公開範囲"
+						data-testid="new-field-visibility"
+						value={fieldVisibility()}
+						onChange={(e) =>
+							setFieldVisibility(
+								e.currentTarget.value as "private" | "shared" | "public",
+							)
+						}
+					>
+						<option value="private">非公開</option>
+						<option value="shared">限定公開</option>
+						<option value="public">公開</option>
+					</select>
+					<select
+						class="creo-input hub-select-compact"
+						aria-label="関連 Channel"
+						data-testid="new-field-room"
+						value={fieldRoomId()}
+						onChange={(e) => setFieldRoomId(e.currentTarget.value)}
+					>
+						<option value="">関連 Channel なし</option>
+						<For each={rooms()}>
+							{(r) => (
+								<option value={r.roomId}>
+									#{r.slug ?? r.name}
+								</option>
+							)}
+						</For>
+					</select>
+					<button type="submit" class="creo-btn" data-variant="outline">
+						+ Field
+					</button>
+				</form>
+			</Show>
 
 			<Show when={message()} keyed>
 				{(m) => (

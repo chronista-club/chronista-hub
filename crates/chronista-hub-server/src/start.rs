@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 
 use crate::app::AppState;
 use crate::model::AppEntry;
-use crate::web::{Shell, escape, render};
+use crate::web::{Shell, WebFeatures, escape, render};
 
 #[derive(Debug, Deserialize)]
 pub struct StartQuery {
@@ -19,7 +19,11 @@ fn message(status: StatusCode, title: &str, body: &str) -> Shell {
     shell
 }
 
-pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> Response {
+pub async fn start(
+    State(st): State<AppState>,
+    features: WebFeatures,
+    Query(q): Query<StartQuery>,
+) -> Response {
     if let Some(iss) = q.iss.as_deref()
         && iss != st.issuer
     {
@@ -31,7 +35,8 @@ pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> R
                 StatusCode::BAD_REQUEST,
                 "ログインの発行元が違います",
                 "<p>このページは Creo ID からだけ使えます。お使いのアプリからログインし直してください。</p>",
-            ),
+            )
+            .with_features(features),
         )
         .await;
     }
@@ -41,7 +46,8 @@ pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> R
                 StatusCode::OK,
                 json!({ "page": "start" }),
                 "Creo ID でログイン",
-            );
+            )
+            .with_features(features);
             shell.path = Some("/start".into());
             shell.description = "Creo ID で使うアプリを選ぶ".into();
             shell.ssr = format!("<h1>Creo ID でログイン</h1>{}", app_list(&apps));
@@ -57,7 +63,8 @@ pub async fn start(State(st): State<AppState>, Query(q): Query<StartQuery>) -> R
                 StatusCode::SERVICE_UNAVAILABLE,
                 "アプリの一覧を読めませんでした",
                 "<p>お使いのアプリからログインし直してください。</p>",
-            );
+            )
+            .with_features(features);
             shell.extra.insert("apps".into(), json!([]));
             render(&st, shell).await
         }

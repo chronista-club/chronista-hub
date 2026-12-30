@@ -1,7 +1,7 @@
 # 07. Field（`@handle~slug` 永続台帳・LIVE セッション・入場認可 `join_token`）
 
 > **Status**: Active
-> **Related**: `mem_1CiTHRU7Krd5XcPKcF4Fhx`（Creo 正本 Spec `[[hub-addressing]]`）、`mem_1CiPkjSqK3g1rKMcNpmMw1`（Conception）、`mem_1CiSTxS2qWVVG9tfz8VdWR`（2026-12-28 裁定：案 B）、`mem_1CiPkzLnMFjtEA9YExBquk`（Action F1）、`mem_1CiPkzY3WARbhovkJQ3bUe`（Action F2）、`mem_1CiPkzbEzrsoKoV8eSGufr`（Action F3）、[spec 01](./01-presence-and-audience.md)、[spec 02](./02-rooms-and-mailbox.md)、[spec 06](./06-creo-persona.md)
+> **Related**: `mem_1CiTHRU7Krd5XcPKcF4Fhx`（Creo 正本 Spec `[[hub-addressing]]`）、`mem_1CiPkjSqK3g1rKMcNpmMw1`（Conception）、`mem_1CiSTxS2qWVVG9tfz8VdWR`（2026-12-28 裁定：案 B）、`mem_1CiPkzLnMFjtEA9YExBquk`（Action F1）、`mem_1CiPkzY3WARbhovkJQ3bUe`（Action F2）、`mem_1CiPkzbEzrsoKoV8eSGufr`（Action F3）、`mem_1CiXPBtgGanDF48EEtqdZ1`（初期公開向け UI フラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`）、[spec 01](./01-presence-and-audience.md)、[spec 02](./02-rooms-and-mailbox.md)、[spec 06](./06-creo-persona.md)
 > **How**: [design 09](../design/09-fields.md)、使い方は [guide 07](../guide/07-fields-sdk.md)
 
 ## Abstract
@@ -77,7 +77,14 @@ EdDSA（Ed25519）署名の短命 `join_token`（`role: performer | audience`）
 
 ### 5. Web 会場案内（`/@handle~slug`）と 3 面 GUI
 
-- **会場案内 URL（`GET /@<handle>~<slug>`）**:
+- **UI フィーチャーフラグ（`CHRONISTA_HUB_FIELDS_UI_ENABLED`、既定 `false`、`mem_1CiXPBtgGanDF48EEtqdZ1`）**:
+  - `FloorBurst` ストア公開前の初期公開段階では、環境変数 **`CHRONISTA_HUB_FIELDS_UI_ENABLED`**（`"true"` または `"1"`［大文字小文字・前後空白不問］のみ有効、未設定・その他は `false`）で 3 面 UI と Web 会場案内 URL の露出を制御する。
+  - **バックエンド常時稼働**: 既定 `false` の間も Unison `fields` チャネル、REST `/v1/fields*`、`GET /.well-known/hub-jwks.json`、および DB `field` / `hub_signing_key` テーブルは 100% 稼働したまま維持する。
+  - **既定 `false` 時の挙動**:
+    - Server / Web: `<script id="hub-cfg">` に `features: { fields: false }` を注入する。`GET /@<handle>~<slug>`（末尾 `/`・大文字・取り置き中の旧 `@old_handle~slug`・全角チルダ `〜` / `～` を含む）は `301` リダイレクトや会場 OGP を返さず即座に `404 Not Found` シェルを返す。`/@{handle}` 正面玄関では `fields.ListFields` 呼び出し・`Field` セクション・玄関エディタの Field 一覧と `+ Field` フォーム・オンライン状況内の `club-field` カード（および `showPresence` トグル説明文中の `"Field"` 表記）を出さない。
+    - Desktop / Apple ロビー: 左サイドバーの `Fields` セクション（および `+ Field`）を非表示にし、`People` → `Machines` → `Channels` → `Organizations` の 4 セクションを表示する。
+  - **`true` 時の挙動**: 以下の Web 会場案内 URL と 3 面 GUI（5 セクション構成）がすべて有効になる。
+- **会場案内 URL（`GET /@<handle>~<slug>`、`CHRONISTA_HUB_FIELDS_UI_ENABLED=true` 時）**:
   - 全角チルダ（`〜` / `～`）、大文字混じり、末尾 `/`、または取り置き期間中の旧 `@old_handle~slug` は正規 URL `/@<handle>~<slug>` へ `301`（`Cache-Control: no-store`）で案内する。名義自体が存在しない場合のみ `404` を返す。
   - **OGP 非漏洩（zero-existence-oracle）**: 実在かつ `visibility == public` の Field だけ SSR HTML・`<title>`・`og:title` / `og:description` に会場の `title` と `description` を載せる。`private` / `shared` の Field と未登録の `slug` はどちらも同一の最小シェル（見出し `@<handle>~<slug>`・説明 `"Chronista Hub"`）を `200 OK` で返し、未認証 HTTP / OGP クローラに対して非公開会場の存在有無を一切漏らさない。クライアント起動後は Unison `fields.GetField` で閲覧権のある会場情報と LIVE 状態を描画し、LIVE 中は `fields.Join` で入場チケットを発行できる。
 - **3 面 GUI（Web / Desktop / iOS・visionOS）**:

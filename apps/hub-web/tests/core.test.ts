@@ -50,9 +50,18 @@ describe("config", () => {
     const cfg = readConfig(doc);
     expect(cfg.route).toEqual({ page: "frontdoor", handle: "anycreative" });
     expect(cfg.auth).toBeNull();
+    expect(cfg.features?.fields).toBe(false);
+    const withFields = readConfig({
+      getElementById: (id: string) =>
+        id === "hub-cfg"
+          ? { textContent: '{"route":{"page":"top"},"auth":null,"unison":{"websocketPath":"/unison","webTransportUrl":null},"features":{"fields":true}}' }
+          : null,
+    } as unknown as Document);
+    expect(withFields.features?.fields).toBe(true);
     const empty = readConfig({ getElementById: () => null } as unknown as Document);
     expect(empty.route.page).toBe("notFound");
     expect(empty.unison.websocketPath).toBe("/unison");
+    expect(empty.features?.fields).toBe(false);
   });
 
   test("derives WebUI /remote endpoint for Creo Apps", () => {
