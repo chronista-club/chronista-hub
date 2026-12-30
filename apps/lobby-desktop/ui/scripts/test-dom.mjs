@@ -653,13 +653,27 @@ export async function runDomTests() {
         await tick();
         assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Outside pointerdown closes user-profile-popover");
 
-        // Verify 5 leading section icons (people, machines, fields, channels, organizations) and 14x14px size
+        // By default (features.fields = false), Fields section is hidden and 4 leading section icons render
+        const defaultSectionIcons = [...document.querySelectorAll<HTMLElement>("[data-section-icon]")].map((el) =>
+          el.getAttribute("data-section-icon"),
+        );
+        assert(
+          !document.querySelector('[data-testid="roster-fields"]') &&
+            !document.querySelector('[data-testid="toggle-new-field"]') &&
+            JSON.stringify(defaultSectionIcons) ===
+              JSON.stringify(["people", "machines", "channels", "organizations"]),
+          "Default features.fields=false hides Fields section and renders 4 sections: " +
+            JSON.stringify(defaultSectionIcons),
+        );
+
+        // Enabling features.fields=true reveals all 5 leading section icons (people, machines, fields, channels, organizations) and 14x14px size
+        await pushState({ features: { fields: true } } as any);
         const sectionIconEls = [...document.querySelectorAll<HTMLElement>("[data-section-icon]")];
         const sectionIconIds = sectionIconEls.map((el) => el.getAttribute("data-section-icon"));
         assert(
           JSON.stringify(sectionIconIds) ===
             JSON.stringify(["people", "machines", "fields", "channels", "organizations"]),
-          "All 5 sidebar sections render leading icons in order: " + JSON.stringify(sectionIconIds),
+          "All 5 sidebar sections render leading icons in order when features.fields=true: " + JSON.stringify(sectionIconIds),
         );
         assert(
           window.getComputedStyle(sectionIconEls[0]!).width === "14px" &&

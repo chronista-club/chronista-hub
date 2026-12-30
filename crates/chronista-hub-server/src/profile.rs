@@ -9,7 +9,7 @@ use serde_json::json;
 use crate::app::{AppError, AppState};
 use crate::fields::parse_field_address;
 use crate::model::{Visibility, canonical_handle, canonical_slug};
-use crate::web::{Shell, escape, render};
+use crate::web::{Shell, WebFeatures, escape, render};
 
 fn has_field_tilde(at: &str) -> bool {
     at.contains(['~', '〜', '～'])
@@ -38,32 +38,40 @@ fn canonical_path(at: &str, slug: Option<&str>) -> Option<String> {
     }
 }
 
-pub async fn profile_slash(State(st): State<AppState>, Path(at): Path<String>) -> Response {
+pub async fn profile_slash(
+    State(st): State<AppState>,
+    features: WebFeatures,
+    Path(at): Path<String>,
+) -> Response {
     if has_field_tilde(&at) {
+        if !features.fields {
+            return crate::web::not_found(&st, features).await;
+        }
         return match parse_field_address(&at) {
             Some((h, slug)) => moved(format!("/@{h}~{slug}")),
-            None => crate::web::not_found(&st).await,
+            None => crate::web::not_found(&st, features).await,
         };
     }
     match canonical_path(&at, None) {
         Some(p) => moved(p),
-        None => crate::web::not_found(&st).await,
+        None => crate::web::not_found(&st, features).await,
     }
 }
 
 pub async fn publication_slash(
     State(st): State<AppState>,
+    features: WebFeatures,
     Path((at, slug)): Path<(String, String)>,
 ) -> Response {
     match canonical_path(&at, Some(&slug)) {
         Some(p) => moved(p),
-        None => crate::web::not_found(&st).await,
+        None => crate::web::not_found(&st, features).await,
     }
 }
 
-async fn field_venue(st: &AppState, at: &str) -> Result<Response, AppError> {
+async fn field_venue(st: &AppState, features: WebFeatures, at: &str) -> Result<Response, AppError> {
     let Some((h, slug)) = parse_field_address(at) else {
-        return Ok(crate::web::not_found(st).await);
+        return Ok(crate::web::not_found(st, features).await);
     };
     let canonical = format!("/@{h}~{slug}");
     if canonical != format!("/{at}") {
@@ -78,12 +86,12 @@ async fn field_venue(st: &AppState, at: &str) -> Result<Response, AppError> {
                 .and_then(|u| u.handle)
             {
                 Some(new) => moved(format!("/@{new}~{slug}")),
-                None => crate::web::not_found(st).await,
+                None => crate::web::not_found(st, features).await,
             },
         );
     };
     let Some(p) = u.public() else {
-        return Ok(crate::web::not_found(st).await);
+        return Ok(crate::web::not_found(st, features).await);
     };
     let address = format!("@{}~{}", p.handle, slug);
     let public_field = st
@@ -125,7 +133,8 @@ async fn field_venue(st: &AppState, at: &str) -> Result<Response, AppError> {
         StatusCode::OK,
         json!({ "page": "field", "handle": p.handle, "slug": slug }),
         title,
-    );
+    )
+    .with_features(features);
     shell.description = description;
     shell.path = Some(format!("/@{}~{}", p.handle, slug));
     shell.ssr = ssr;
@@ -134,19 +143,23 @@ async fn field_venue(st: &AppState, at: &str) -> Result<Response, AppError> {
 
 pub async fn profile(
     State(st): State<AppState>,
+    features: WebFeatures,
     Path(at): Path<String>,
 ) -> Result<Response, AppError> {
     if has_field_tilde(&at) {
-        return field_venue(&st, &at).await;
+        if !features.fields {
+            return Ok(crate::web::not_found(&st, features).await);
+        }
+        return field_venue(&st, features, &at).await;
     }
     let Some(path) = canonical_path(&at, None) else {
-        return Ok(crate::web::not_found(&st).await);
+        return Ok(crate::web::not_found(&st, features).await);
     };
     if path != format!("/{at}") {
         return Ok(moved(path));
     }
     let Some(h) = handle_of(&at) else {
-        return Ok(crate::web::not_found(&st).await);
+        return Ok(crate::web::not_found(&st, features).await);
     };
     let Some(u) = st.storage.get_user_by_handle(&h).await? else {
         return Ok(
@@ -157,12 +170,12 @@ pub async fn profile(
                 .and_then(|u| u.handle)
             {
                 Some(new) => moved(format!("/@{new}")),
-                None => crate::web::not_found(&st).await,
+                None => crate::web::not_found(&st, features).await,
             },
         );
     };
     let Some(p) = u.public() else {
-        return Ok(crate::web::not_found(&st).await);
+        return Ok(crate::web::not_found(&st, features).await);
     };
     let kind = if u.is_organization() {
         "団体"
@@ -208,7 +221,8 @@ pub async fn profile(
         StatusCode::OK,
         json!({ "page": "frontdoor", "handle": p.handle }),
         title.clone(),
-    );
+    )
+    .with_features(features);
     shell.description = if bio.is_empty() {
         format!("@{} · {kind} — Chronista Hub", p.handle)
     } else {
@@ -237,16 +251,17 @@ pub async fn profile(
 // 公開 URL の案内先は登録で変わるため、302 を記憶させない。
 pub async fn publication(
     State(st): State<AppState>,
+    features: WebFeatures,
     Path((at, slug)): Path<(String, String)>,
 ) -> Result<Response, AppError> {
     let Some(path) = canonical_path(&at, Some(&slug)) else {
-        return Ok(crate::web::not_found(&st).await);
+        return Ok(crate::web::not_found(&st, features).await);
     };
     if path != format!("/{at}/{slug}") {
         return Ok(moved(path));
     }
     let (Some(h), Some(slug)) = (handle_of(&at), canonical_slug(&slug)) else {
-        return Ok(crate::web::not_found(&st).await);
+        return Ok(crate::web::not_found(&st, features).await);
     };
     let Some(u) = st.storage.get_user_by_handle(&h).await? else {
         return Ok(
@@ -257,12 +272,12 @@ pub async fn publication(
                 .and_then(|u| u.handle)
             {
                 Some(new) => moved(format!("/@{new}/{slug}")),
-                None => crate::web::not_found(&st).await,
+                None => crate::web::not_found(&st, features).await,
             },
         );
     };
     if u.public().is_none() {
-        return Ok(crate::web::not_found(&st).await);
+        return Ok(crate::web::not_found(&st, features).await);
     }
     match st.storage.get_publication(&u.usr_id, &slug).await? {
         Some(p) => Ok((
@@ -273,6 +288,6 @@ pub async fn publication(
             ],
         )
             .into_response()),
-        None => Ok(crate::web::not_found(&st).await),
+        None => Ok(crate::web::not_found(&st, features).await),
     }
 }

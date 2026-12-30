@@ -237,6 +237,7 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         insecure_local_tls: true,
         login_timeout_secs: 10,
         connect_timeout_secs: 3,
+        fields_ui_enabled: false,
     };
     let tokens_path = data_dir.join("tokens.json");
     let cursors_path = data_dir.join("cursors.json");
@@ -256,6 +257,7 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         })
         .await?;
     assert_eq!(st.theme, "oldschool-dark");
+    assert!(!st.hub.fields_ui_enabled);
 
     // 4. Theme switching across CreoUI light/dark presets
     let applied = controller.set_theme("sora-light".into()).await?;

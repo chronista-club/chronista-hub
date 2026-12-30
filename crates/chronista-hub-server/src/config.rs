@@ -14,6 +14,7 @@ pub struct Config {
     /// ブラウザ向け WebTransport の待ち受け（未設定なら WebSocket `/unison` だけ）。
     pub web_transport_addr: Option<String>,
     pub federation_auth_required: bool,
+    pub fields_ui_enabled: bool,
     pub auth: AuthConfig,
 }
 
@@ -117,6 +118,11 @@ impl Config {
                 .ok()
                 .as_deref(),
         );
+        let fields_ui_enabled = parse_fields_ui_enabled(
+            std::env::var("CHRONISTA_HUB_FIELDS_UI_ENABLED")
+                .ok()
+                .as_deref(),
+        );
 
         let db_url = resolve_db_url(
             std::env::var("CHRONISTA_HUB_DB_URL").ok().as_deref(),
@@ -153,6 +159,7 @@ impl Config {
                 .ok()
                 .filter(|s| !s.is_empty()),
             federation_auth_required,
+            fields_ui_enabled,
             auth: AuthConfig {
                 issuer,
                 jwks_url,
@@ -194,6 +201,13 @@ impl Config {
 // 設定漏れや誤記で匿名の登録・中継が開かないよう、緩和は明示の "permissive" だけにする。
 pub fn parse_federation_auth_required(value: Option<&str>) -> bool {
     value != Some("permissive")
+}
+
+/// Web 面での Field UI・`/@handle~slug` 会場案内ページ有効化フラグ（既定 `false`）。
+pub fn parse_fields_ui_enabled(value: Option<&str>) -> bool {
+    value
+        .map(str::trim)
+        .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
 }
 
 pub fn resolve_db_url(db_url: Option<&str>, db_path: Option<&str>) -> String {
@@ -337,5 +351,22 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(!format!("{auth:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn fields_ui_flag_defaults_to_false_and_accepts_true_or_one() {
+        for (raw, expected) in [
+            (None, false),
+            (Some(""), false),
+            (Some("   "), false),
+            (Some("false"), false),
+            (Some("0"), false),
+            (Some("yes"), false),
+            (Some("true"), true),
+            (Some("TRUE"), true),
+            (Some(" 1 "), true),
+        ] {
+            assert_eq!(parse_fields_ui_enabled(raw), expected, "raw={raw:?}");
+        }
     }
 }

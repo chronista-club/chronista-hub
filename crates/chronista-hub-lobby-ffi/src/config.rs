@@ -128,6 +128,7 @@ pub struct AppleHubConfig {
     pub insecure_local_tls: bool,
     pub login_timeout_secs: u64,
     pub connect_timeout_secs: u64,
+    pub fields_ui_enabled: bool,
 }
 
 impl AppleHubConfig {
@@ -144,6 +145,7 @@ impl AppleHubConfig {
             insecure_local_tls: false,
             login_timeout_secs: DEFAULT_LOGIN_TIMEOUT_SECS,
             connect_timeout_secs: DEFAULT_CONNECT_TIMEOUT_SECS,
+            fields_ui_enabled: false,
         }
     }
 }
@@ -162,6 +164,7 @@ pub(crate) struct ResolvedConfig {
     pub login_timeout: Duration,
     pub connect_timeout: Duration,
     pub reconnect: ReconnectPolicy,
+    pub fields_ui_enabled: bool,
 }
 
 impl ResolvedConfig {
@@ -251,6 +254,7 @@ impl ResolvedConfig {
             login_timeout,
             connect_timeout,
             reconnect,
+            fields_ui_enabled: raw.fields_ui_enabled,
         })
     }
 
@@ -433,5 +437,18 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn fields_ui_enabled_defaults_to_false_and_propagates_to_resolved_config() {
+        let mut cfg = AppleHubConfig::with_data_dir("/tmp/chronista-apple-fields-flag");
+        assert!(!cfg.fields_ui_enabled);
+        let resolved_off =
+            ResolvedConfig::from_ffi(cfg.clone(), ReconnectPolicy::default()).unwrap();
+        assert!(!resolved_off.fields_ui_enabled);
+
+        cfg.fields_ui_enabled = true;
+        let resolved_on = ResolvedConfig::from_ffi(cfg, ReconnectPolicy::default()).unwrap();
+        assert!(resolved_on.fields_ui_enabled);
     }
 }

@@ -6,6 +6,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 
+# 親シェルの環境変数に左右されず、既定（CHRONISTA_HUB_FIELDS_UI_ENABLED 未設定 = false）を検証する。
+unset CHRONISTA_HUB_FIELDS_UI_ENABLED
+
 PORT="${PORT:-3999}"
 UNISON_ADDR="${CHRONISTA_HUB_UNISON_ADDR:-[::1]:0}"
 DB_DIR="$(mktemp -d)/hub.rocksdb"
@@ -91,6 +94,8 @@ JWKS_AFTER=$(curl -fs "http://127.0.0.1:$PORT/.well-known/hub-jwks.json" | jq -e
 echo "==> Web 面: Creo UI シェルと同一オリジン資産"
 PAGE=$(curl -fs -H 'Accept: text/html' "http://127.0.0.1:$PORT/@anycreative")
 echo "$PAGE" | grep -q 'id="hub-cfg"' || { echo "FAIL: no hub-cfg on /@anycreative"; exit 1; }
+FIELD_WEB_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: text/html' "http://127.0.0.1:$PORT/@mailbox-e2e~studio")
+[[ "$FIELD_WEB_STATUS" == "404" ]] || { echo "FAIL: expected 404 for /@mailbox-e2e~studio when CHRONISTA_HUB_FIELDS_UI_ENABLED is unset, got $FIELD_WEB_STATUS"; exit 1; }
 JS=$(echo "$PAGE" | sed -n 's/.*<script type="module" src="\([^"]*\)".*/\1/p')
 curl -fs -o /dev/null "http://127.0.0.1:$PORT$JS" || { echo "FAIL: $JS"; exit 1; }
 curl -fs "http://127.0.0.1:$PORT/" | jq -e '.service == "chronista-hub"' >/dev/null

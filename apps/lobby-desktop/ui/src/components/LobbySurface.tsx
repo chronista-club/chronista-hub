@@ -1561,7 +1561,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
               </div>
             </section>
 
-            <section class="lobby-section" data-testid="roster-fields">
+            <Show when={hostState().features?.fields === true}>
+              <section class="lobby-section" data-testid="roster-fields">
               <div class="lobby-section-header">
                 <h2 class="lobby-section-title">
                   <SectionIcon kind="fields" />
@@ -1812,6 +1813,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 </Show>
               </div>
             </section>
+            </Show>
 
             {/* 4. Channels (@handle#slug / #channel) */}
             <section class="lobby-section" data-testid="channels-section">

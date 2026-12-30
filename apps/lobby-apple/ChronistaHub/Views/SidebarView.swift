@@ -31,24 +31,56 @@ public enum SidebarSection: String, CaseIterable, Equatable, Sendable {
     public func headerTitle(count: Int) -> String {
         "\(title) (\(count))"
     }
+
+    public static func visibleSections(fieldsEnabled: Bool) -> [SidebarSection] {
+        if fieldsEnabled {
+            return [.people, .machines, .fields, .channels, .organizations]
+        }
+        return [.people, .machines, .channels, .organizations]
+    }
 }
 
 struct SidebarView: View {
     @ObservedObject var store: HubStore
+    var scrollable: Bool = true
     @Environment(\.creoTheme) private var theme
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
-                peopleSection
-                machinesSection
-                fieldsSection
-                channelsSection
-                organizationsSection
+        Group {
+            if scrollable {
+                ScrollView {
+                    contentStack
+                }
+            } else {
+                contentStack
             }
-            .padding(CreoUITokens.spacingM)
         }
         .background(theme.surfaceBgSubtle.opacity(0.55))
+    }
+
+    private var contentStack: some View {
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingM) {
+            ForEach(store.visibleSidebarSections, id: \.self) { section in
+                sectionView(for: section)
+            }
+        }
+        .padding(CreoUITokens.spacingM)
+    }
+
+    @ViewBuilder
+    private func sectionView(for section: SidebarSection) -> some View {
+        switch section {
+        case .people:
+            peopleSection
+        case .machines:
+            machinesSection
+        case .fields:
+            fieldsSection
+        case .channels:
+            channelsSection
+        case .organizations:
+            organizationsSection
+        }
     }
 
     private func sectionHeaderLabel(_ section: SidebarSection, count: Int) -> some View {

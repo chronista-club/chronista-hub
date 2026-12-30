@@ -20,6 +20,7 @@ use crate::presence::{
 };
 use crate::product_token::ProductTokenStore;
 use crate::storage::{Storage, TreeReadOptions};
+pub use crate::web::WebFeatures;
 
 #[derive(Clone)]
 pub struct AppState {
@@ -120,6 +121,14 @@ pub fn build_router(state: AppState) -> Router {
 }
 
 pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Router {
+    build_router_with_features(state, presence, WebFeatures::default())
+}
+
+pub fn build_router_with_features(
+    state: AppState,
+    presence: PresenceHub,
+    features: WebFeatures,
+) -> Router {
     let presence_routes = Router::new()
         .route("/v1/presence", get(list_presence).put(put_presence))
         .route("/v1/presence/events", get(presence_events))
@@ -173,6 +182,7 @@ pub fn build_router_with_presence(state: AppState, presence: PresenceHub) -> Rou
         .merge(crate::rooms::router(state.clone(), presence.clone()))
         .merge(crate::fields::router(state.clone(), presence))
         .merge(crate::front_door::router(state.clone()))
+        .layer(axum::Extension(features))
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             guard_db,

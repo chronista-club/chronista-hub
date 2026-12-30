@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+初期公開向けに 3 面（Web・Desktop・iOS/visionOS）共通の `Fields` UI フィーチャーフラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`（既定 `false`）を導入し、`hub_protocol.kdl` の `rooms.GetRoom` 応答スキーマ（`slug` / `isPublic` / `kind`）を実装に合わせて明文化（[spec 07](./07-fields.md)、`mem_1CiXPBtgGanDF48EEtqdZ1`、`mem_1CiXPBZtAuLH714xSMb839`）。Unison ワイヤ動作・REST・DB は不変。
+
+### Changed
+
+- 環境変数 `CHRONISTA_HUB_FIELDS_UI_ENABLED`（`"true"` または `"1"` で有効化、既定 `false`）を Server / Web（`hub-cfg` の `features.fields`）、Desktop（`DesktopConfig.fields_ui_enabled` → `LobbyHostState.features.fields`）、Apple（`AppleHubConfig.fields_ui_enabled` → `AppleHubInfo.fields_ui_enabled`）に追加。既定 `false` 時は 3 面の `Fields` UI・`+ Field`・正面玄関の `club-field` 気配カードを非表示（ロビー左サイドバーは `People` → `Machines` → `Channels` → `Organizations` の 4 セクション表示）とし、Web `GET /@<handle>~<slug>`（末尾 `/`・大文字・旧 handle・全角チルダを含む）は `301` や会場 OGP を出さず即 `404 Not Found` を返す。Unison `fields` チャネル・REST `/v1/fields*`・`GET /.well-known/hub-jwks.json`・DB `field` テーブルは常時稼働のまま維持。
+- `crates/chronista-hub-server/src/hub_protocol.kdl` の `rooms.GetRoom`（`returns "RoomDetail"`）に、実装（`rooms::ops::room_detail`）が既に返している `slug`・`isPublic`・`kind` フィールドを明記。
+
 デスクトップ（`apps/lobby-desktop`）および iPhone / iPad / visionOS（`apps/lobby-apple`）ロビーのヘッダ統合ステータス・ブランドアイコン・共通骨格プロフィール Popover / シートに対応（[spec 03](./03-unison-lobby.md)、[spec 07](./07-fields.md)、`mem_1CiW4meQG11hKzDyVMjumu`、`mem_1CiWLgmjGDS2FqzRZmqXz2`）。Unison protocol・REST・DB は不変。
 
 ### Changed

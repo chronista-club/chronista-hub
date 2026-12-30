@@ -229,9 +229,14 @@ export interface RoomProgress {
   readSeq: number;
 }
 
+export interface LobbyFeatures {
+  fields: boolean;
+}
+
 export interface LobbyHostState {
   auth: AuthView;
   hub: HubInfo;
+  features?: LobbyFeatures;
   theme: LobbyThemeId | string;
   snapshot: LobbySnapshot;
   activeRoomDetail: RoomDetail | null;
@@ -993,6 +998,7 @@ export function createEmptyHostState(): LobbyHostState {
       unisonEndpoint: "hub.chronista.club:12879",
       publicWebUrl: "https://hub.chronista.club",
     },
+    features: { fields: false },
     theme: DEFAULT_LOBBY_THEME,
     snapshot: createEmptySnapshot(),
     activeRoomDetail: null,

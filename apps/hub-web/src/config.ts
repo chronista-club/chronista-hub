@@ -31,10 +31,15 @@ export interface AppEntry {
   loginUrl: string;
 }
 
+export interface HubFeatures {
+  fields: boolean;
+}
+
 export interface HubConfig {
   route: { page: RoutePage; handle?: string; slug?: string };
   auth: AuthConfig | null;
   unison: UnisonConfig;
+  features?: HubFeatures;
   apps?: AppEntry[];
   version?: string;
 }
@@ -54,6 +59,7 @@ const FALLBACK: HubConfig = {
   route: { page: "notFound" },
   auth: null,
   unison: { websocketPath: "/unison", webTransportUrl: null },
+  features: { fields: false },
 };
 
 export function readConfig(doc: Document): HubConfig {
@@ -61,11 +67,16 @@ export function readConfig(doc: Document): HubConfig {
   if (!raw) return FALLBACK;
   try {
     const v = JSON.parse(raw) as Partial<HubConfig>;
+    const rawFeatures =
+      v.features && typeof v.features === "object" ? v.features : null;
     return {
       ...FALLBACK,
       ...v,
       unison: { ...FALLBACK.unison, ...(v.unison ?? {}) },
       route: v.route ?? FALLBACK.route,
+      features: {
+        fields: (rawFeatures as { fields?: unknown } | null)?.fields === true,
+      },
     };
   } catch {
     return FALLBACK;

@@ -229,6 +229,9 @@ protocol "chronista-hub" version="0.18.0" {
                 field "orgUser" type="json"
                 field "createdBy" type="string" required=#true
                 field "createdAt" type="string" required=#true
+                field "slug" type="json"
+                field "isPublic" type="json" required=#true
+                field "kind" type="string" required=#true
                 field "members" type="json" required=#true
                 field "invites" type="json" required=#true
                 field "machines" type="json" required=#true

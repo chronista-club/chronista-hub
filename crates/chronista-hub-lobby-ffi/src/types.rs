@@ -51,6 +51,7 @@ pub struct AppleLoginStart {
 pub struct AppleHubInfo {
     pub unison_endpoint: String,
     pub public_web_url: String,
+    pub fields_ui_enabled: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]

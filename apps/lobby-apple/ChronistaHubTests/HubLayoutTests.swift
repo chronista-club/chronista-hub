@@ -87,6 +87,136 @@ final class HubLayoutTests: XCTestCase {
                 "SF Symbol '\(section.systemImage)' must exist on iOS runtime"
             )
         }
+        XCTAssertEqual(
+            SidebarSection.visibleSections(fieldsEnabled: false),
+            [.people, .machines, .channels, .organizations]
+        )
+        XCTAssertEqual(
+            SidebarSection.visibleSections(fieldsEnabled: true),
+            [.people, .machines, .fields, .channels, .organizations]
+        )
+    }
+
+    func testSidebarViewHidesFieldsByDefaultAndRendersWhenEnabled() async throws {
+        let dirOff = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        let dirOn = FileManager.default.temporaryDirectory
+            .appendingPathComponent(UUID().uuidString)
+        defer {
+            try? FileManager.default.removeItem(at: dirOff)
+            try? FileManager.default.removeItem(at: dirOn)
+        }
+
+        func measureIntrinsicSidebar(_ store: HubStore) -> CGSize {
+            let controller = UIHostingController(rootView:
+                SidebarView(store: store, scrollable: false).creoTheme(.oldschoolDark)
+            )
+            return controller.sizeThatFits(in: CGSize(width: 320, height: 4000))
+        }
+
+        let sampleFields: [AppleFieldRecord] = [
+            AppleFieldRecord(
+                fieldId: "fld_1",
+                ownerUser: "usr_mako",
+                ownerHandle: "mako",
+                slug: "studio",
+                canonicalAddress: "@mako~studio",
+                title: "Mako Studio",
+                description: nil,
+                visibility: .public,
+                roomId: nil,
+                liveness: .connected,
+                graceUntil: nil,
+                occupancy: 8,
+                performer: "DJ Mako",
+                createdBy: "usr_mako",
+                createdAt: "2026-12-30T00:00:00Z",
+                updatedAt: "2026-12-30T00:00:00Z",
+                audience: nil,
+                performerUsers: nil
+            ),
+            AppleFieldRecord(
+                fieldId: "fld_2",
+                ownerUser: "usr_mako",
+                ownerHandle: "mako",
+                slug: "afterhours",
+                canonicalAddress: "@mako~afterhours",
+                title: "Afterhours Lounge",
+                description: nil,
+                visibility: .private,
+                roomId: nil,
+                liveness: .offline,
+                graceUntil: nil,
+                occupancy: nil,
+                performer: nil,
+                createdBy: "usr_mako",
+                createdAt: "2026-12-30T00:00:00Z",
+                updatedAt: "2026-12-30T00:00:00Z",
+                audience: nil,
+                performerUsers: nil
+            ),
+        ]
+        let sampleMe = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+
+        let storeOff = try HubStore(config: defaultAppleHubConfig(dataDir: dirOff.path))
+        XCTAssertFalse(storeOff.isFieldsUiEnabled)
+        XCTAssertEqual(storeOff.visibleSidebarSections, [.people, .machines, .channels, .organizations])
+        var offState = storeOff.hostState
+        offState.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        offState.snapshot.me = sampleMe
+        storeOff.applyHostState(offState)
+        let offEmptySize = measureIntrinsicSidebar(storeOff)
+        XCTAssertLessThanOrEqual(offEmptySize.width, 321)
+
+        // Populating fieldRecords + toggling showNewField must NOT render anything when fieldsUiEnabled == false
+        offState.snapshot.fieldRecords = sampleFields
+        storeOff.applyHostState(offState)
+        storeOff.showNewField = true
+        let offPopulatedSize = measureIntrinsicSidebar(storeOff)
+        XCTAssertEqual(
+            offPopulatedSize.height,
+            offEmptySize.height,
+            accuracy: 0.5,
+            "Fields section, + Field form, and field rows must not render when fieldsUiEnabled is false"
+        )
+
+        var cfgOn = defaultAppleHubConfig(dataDir: dirOn.path)
+        cfgOn.fieldsUiEnabled = true
+        let storeOn = try HubStore(config: cfgOn)
+        XCTAssertTrue(storeOn.isFieldsUiEnabled)
+        XCTAssertEqual(storeOn.visibleSidebarSections, [.people, .machines, .fields, .channels, .organizations])
+        var onState = storeOn.hostState
+        onState.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        onState.snapshot.me = sampleMe
+        storeOn.applyHostState(onState)
+        let onEmptySize = measureIntrinsicSidebar(storeOn)
+        XCTAssertLessThanOrEqual(onEmptySize.width, 321)
+        XCTAssertGreaterThan(
+            onEmptySize.height,
+            offEmptySize.height + 25,
+            "Enabling fieldsUiEnabled must render the Fields section header and empty state"
+        )
+
+        onState.snapshot.fieldRecords = sampleFields
+        storeOn.applyHostState(onState)
+        storeOn.showNewField = true
+        let onPopulatedSize = measureIntrinsicSidebar(storeOn)
+        XCTAssertGreaterThan(
+            onPopulatedSize.height,
+            onEmptySize.height + 80,
+            "Enabling fieldsUiEnabled must render populated Field rows and the + Field creation card"
+        )
+
+        await storeOff.shutdown()
+        await storeOn.shutdown()
     }
 
     func testBrandIconAndHeaderStatusPillMeetMinimumTapTargetAndFitNarrowHeader() async throws {

@@ -273,6 +273,10 @@ public final class HubStore: ObservableObject {
            insecure.caseInsensitiveCompare("true") == .orderedSame || insecure == "1" {
             cfg.insecureLocalTls = true
         }
+        if let fieldsEnabled = nonEmpty("CHRONISTA_HUB_FIELDS_UI_ENABLED"),
+           fieldsEnabled.caseInsensitiveCompare("true") == .orderedSame || fieldsEnabled == "1" {
+            cfg.fieldsUiEnabled = true
+        }
         return cfg
     }
 
@@ -588,6 +592,14 @@ public final class HubStore: ObservableObject {
 
     public var totalFieldsCount: Int {
         snapshot.fieldRecords.count + unmatchedLiveFields.count
+    }
+
+    public var isFieldsUiEnabled: Bool {
+        hostState.hub.fieldsUiEnabled
+    }
+
+    public var visibleSidebarSections: [SidebarSection] {
+        SidebarSection.visibleSections(fieldsEnabled: isFieldsUiEnabled)
     }
 
     public func canManageField(_ field: AppleFieldRecord) -> Bool {

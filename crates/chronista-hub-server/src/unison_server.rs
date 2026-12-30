@@ -1809,6 +1809,34 @@ mod tests {
     use unison::network::context::ConnectionContext;
 
     #[tokio::test]
+    async fn get_room_contract_in_hub_protocol_kdl_declares_slug_is_public_and_kind() {
+        let server = ProtocolServer::new();
+        server
+            .enable_discovery(HUB_PROTOCOL_KDL)
+            .await
+            .expect("hub_protocol.kdl must parse");
+        let start = HUB_PROTOCOL_KDL
+            .find("request \"GetRoom\"")
+            .expect("GetRoom request block");
+        let rest = &HUB_PROTOCOL_KDL[start..];
+        let end = rest[1..]
+            .find("request \"")
+            .map(|i| i + 1)
+            .unwrap_or(rest.len());
+        let block = &rest[..end];
+        for expected in [
+            "field \"slug\" type=\"json\"",
+            "field \"isPublic\" type=\"json\" required=#true",
+            "field \"kind\" type=\"string\" required=#true",
+        ] {
+            assert!(
+                block.contains(expected),
+                "GetRoom RoomDetail schema missing `{expected}`:\n{block}"
+            );
+        }
+    }
+
+    #[tokio::test]
     async fn relay_registry_register_skip_unregister() {
         let registry: RelayRegistry = Arc::new(RwLock::new(HashMap::new()));
         let ctx = Arc::new(ConnectionContext::new());
