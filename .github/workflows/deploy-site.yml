@@ -1,0 +1,45 @@
+# hub.anycreative.tech 製品ポータル (apps/site) を Cloudflare Workers へ deploy する CD。
+#
+# trigger = release cut: nightly → main のリリース合流時、または手動実行。
+# 前提 secrets (repo settings で登録):
+#   CLOUDFLARE_API_TOKEN  — Workers deploy 権限トークン (1Password `CreoMemories/shared-cloudflare` の `cfworker_token`)
+#   CLOUDFLARE_ACCOUNT_ID — 同 item の `account_id`
+
+name: Deploy site (hub.anycreative.tech)
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'apps/site/**'
+      - 'scripts/site-check.sh'
+      - 'scripts/site-deploy.sh'
+      - '.github/workflows/deploy-site.yml'
+  workflow_dispatch: {}
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CF_SEND_TELEMETRY: 'false'
+    steps:
+      - name: Checkout chronista-hub
+        uses: actions/checkout@v4
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install, Test, Typecheck, Build & Dry-Run Deploy
+        run: bash scripts/site-check.sh
+
+      - name: Deploy to Cloudflare Workers
+        working-directory: apps/site
+        run: bunx cf deploy --message "release ${GITHUB_SHA::7}"
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}

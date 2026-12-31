@@ -209,6 +209,8 @@ def generate():
         f'{DESKTOP}/AppIcon.icns': icns,
         f'{DESKTOP}/icon.ico': ico,
         f'{DESKTOP}/icon-window-64.png': app[64],
+        'apps/site/public/favicon-64.png': app[64],
+        'apps/site/public/icon-256.png': app[256],
     }
     manifest = {
         'version': 1,
