@@ -42,6 +42,7 @@ import {
   generateHandlePhrase,
   inviteeLabel,
   inviteLabel,
+  isStrictCanonicalHandle,
   isValidCanonicalHandle,
   knownHandleForUser,
   memberLabel,
@@ -442,6 +443,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
   // Track last sent markRead per room to avoid duplicate commands
   let lastMarkedRoom = "";
   let lastMarkedSeq = 0;
+  // Invalidates in-flight onboarding claims when leaving the loggedIn state
+  let claimSessionGen = 0;
+  // Synchronous double-submit guard (SolidJS 2 may defer signal reads until flush)
+  let claimInFlight = false;
 
   const isProfileOpen = createMemo(
     () => showSelfProfile() || activeOtherProfile() !== null,
@@ -540,6 +545,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
     () => hostState().auth.status,
     (status) => {
       if (status !== "loggedIn") {
+        claimSessionGen += 1;
+        claimInFlight = false;
         setHandleDraft("");
         setSuggestedHandle((prev) => generateHandlePhrase(prev));
         setOnboardingDisplayNameDraft("");
@@ -969,6 +976,16 @@ export function LobbySurface(props: LobbySurfaceProps) {
       Boolean(me()) &&
       !me()!.handle,
   );
+  createEffect(
+    () => needsHandleOnboarding(),
+    (onboarding) => {
+      if (onboarding) {
+        setTopOverlay({ kind: "none" });
+        lastProfileTriggerEl = null;
+        lastProfileTriggerTestId = null;
+      }
+    },
+  );
   const showsEndpointOnLogin = createMemo(
     () =>
       hostState().hub.unisonEndpoint.trim() !==
@@ -978,7 +995,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
     normalizeHandleDraft(handleDraft()),
   );
   const isHandleDraftValid = createMemo(() =>
-    isValidCanonicalHandle(normalizedHandleDraft()),
+    isStrictCanonicalHandle(normalizedHandleDraft()),
   );
   const handlePreviewState = createMemo<"empty" | "ok" | "invalid">(() => {
     const clean = normalizedHandleDraft();
@@ -989,8 +1006,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const submitClaimHandle = async (ev: Event) => {
     ev.preventDefault();
     const clean = normalizedHandleDraft();
-    if (!isValidCanonicalHandle(clean) || isClaimingHandle()) return;
+    if (!isStrictCanonicalHandle(clean) || claimInFlight || isClaimingHandle()) return;
     const displayName = onboardingDisplayNameDraft().trim();
+    const gen = claimSessionGen;
+    claimInFlight = true;
     setIsClaimingHandle(true);
     setNotice(null);
     try {
@@ -998,6 +1017,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
         cmd: "claimInitialHandle",
         handle: clean,
       });
+      if (gen !== claimSessionGen || hostState().auth.status !== "loggedIn") {
+        return;
+      }
       if (res.ok) {
         setHandleDraft("");
         if (displayName.length > 0) {
@@ -1005,13 +1027,20 @@ export function LobbySurface(props: LobbySurfaceProps) {
             cmd: "updateDisplayName",
             displayName,
           });
-          if (nameRes.ok) {
+          if (
+            gen === claimSessionGen &&
+            hostState().auth.status === "loggedIn" &&
+            nameRes.ok
+          ) {
             setOnboardingDisplayNameDraft("");
           }
         }
       }
     } finally {
-      setIsClaimingHandle(false);
+      if (gen === claimSessionGen) {
+        claimInFlight = false;
+        setIsClaimingHandle(false);
+      }
     }
   };
 
@@ -1257,7 +1286,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
           class="lobby-topbar"
           inert={isModalProfileSheet() ? true : undefined}
         >
-          <div class="lobby-brand">
+          <div class="lobby-brand lobby-brand-lockup">
             <HubBrandIcon />
             <span class="lobby-brand-word" aria-hidden="true">
               Hub
@@ -1265,7 +1294,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
           </div>
 
           <div class="lobby-topbar-actions">
-            <Show when={hostState().auth.status === "loggedIn"}>
             <button
               type="button"
               class="lobby-status-pill"
@@ -1381,8 +1409,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 </div>
               </Show>
             </div>
-          </Show>
-        </div>
+          </div>
         </header>
       </Show>
 

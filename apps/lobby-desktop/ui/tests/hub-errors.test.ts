@@ -7,9 +7,12 @@ import {
   describeHubError,
   describePresenceExposure,
   errorContextFor,
+  generateHandlePhrase,
   inviteeLabel,
+  isStrictCanonicalHandle,
   isValidCanonicalHandle,
   knownHandleForUser,
+  normalizeHandleDraft,
   type Invite,
 } from "../src/bridge";
 
@@ -75,6 +78,15 @@ describe("describeHubError — メンバー管理・文脈外", () => {
     expect(describeHubError("hub: database unavailable", "invite")).toBe(
       "hub: database unavailable",
     );
+  });
+
+  test("handle claim 関連エラーを日本語案内へ変換する", () => {
+    expect(describeHubError("hub: handle is taken or reserved", "general")).toBe(
+      "この @handle はすでに使われているか予約されています。別の候補をお試しください。",
+    );
+    expect(
+      describeHubError("hub: handle already set; use /settings to rename", "general"),
+    ).toBe("@handle はすでに設定されています。変更は設定画面（/settings）から行えます。");
   });
 });
 
@@ -228,6 +240,27 @@ describe("describeHeaderStatusPill & profile helpers", () => {
     expect(isValidCanonicalHandle("K")).toBe(false);
     expect(isValidCanonicalHandle("\uFEFFmito")).toBe(false);
     expect(isValidCanonicalHandle("\u00A0mito")).toBe(false);
+
+    // Post-normalization strict check prevents double-trim / double-@ stripping
+    expect(normalizeHandleDraft("  @Mako  ")).toBe("mako");
+    expect(isStrictCanonicalHandle(normalizeHandleDraft("  @Mako  "))).toBe(true);
+    expect(normalizeHandleDraft("@@mako")).toBe("mako");
+    expect(isStrictCanonicalHandle(normalizeHandleDraft("@@mako"))).toBe(true);
+    expect(normalizeHandleDraft("@ foo")).toBe(" foo");
+    expect(isStrictCanonicalHandle(normalizeHandleDraft("@ foo"))).toBe(false);
+    expect(normalizeHandleDraft("@ @foo")).toBe(" @foo");
+    expect(isStrictCanonicalHandle(normalizeHandleDraft("@ @foo"))).toBe(false);
+    expect(isStrictCanonicalHandle("")).toBe(false);
+    expect(isStrictCanonicalHandle("-bad")).toBe(false);
+    expect(isStrictCanonicalHandle("a".repeat(32))).toBe(false);
+
+    // Phrase generator always produces valid canonical handles <= 20 chars
+    for (let i = 0; i < 64; i++) {
+      const phrase = generateHandlePhrase();
+      expect(phrase.length).toBeLessThanOrEqual(20);
+      expect(phrase.split("-").length).toBe(3);
+      expect(isStrictCanonicalHandle(phrase)).toBe(true);
+    }
 
     expect(
       knownHandleForUser("usr_bob", {

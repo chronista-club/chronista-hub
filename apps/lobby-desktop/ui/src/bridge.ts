@@ -547,6 +547,10 @@ export function describeHubError(
       return context === "invite"
         ? "指定したユーザーが見つかりません（@handle を確認してください）"
         : trimmed;
+    case "handle is taken or reserved":
+      return "この @handle はすでに使われているか予約されています。別の候補をお試しください。";
+    case "handle already set; use /settings to rename":
+      return "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。";
     default:
       return trimmed;
   }
@@ -724,12 +728,18 @@ export function generateHandlePhrase(excluding?: string): string {
 }
 
 const CANONICAL_ASCII_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/;
+const STRICT_CANONICAL_HANDLE_RE = /^[a-z0-9][a-z0-9-]{0,30}$/;
 
 /** サーバー正本 `canonical_handle`（ASCII `^[a-z0-9][a-z0-9-]{0,30}$`）と同一の検証。 */
 export function isValidCanonicalHandle(raw: string): boolean {
   const trimmed = raw.replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/g, "");
   const clean = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
   return CANONICAL_ASCII_HANDLE_RE.test(clean);
+}
+
+/** 正規化済み `@handle` 文字列を厳密検証する（再 trim・再 `@` 除去を行わない）。 */
+export function isStrictCanonicalHandle(normalized: string): boolean {
+  return STRICT_CANONICAL_HANDLE_RE.test(normalized);
 }
 
 export function connectionLabel(conn: ConnectionStatus): string {

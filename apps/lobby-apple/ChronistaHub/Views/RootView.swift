@@ -93,20 +93,17 @@ struct RootView: View {
         CreoHeader {
             HubBrandLockupView()
         } actions: {
-            // テーマ切替は downEdge へ移したので、未ログイン時はメニュー・ステータスピル自体を出さない。
-            if store.hostState.auth.status == .loggedIn {
-                HeaderStatusPillButton(store: store)
-                CreoMenu {
-                    Image(systemName: "ellipsis.circle")
-                        .creoText(.titleCard)
-                        .foregroundStyle(theme.brandPrimary)
-                        .frame(minWidth: CreoUITokens.layoutTargetTap,
-                               minHeight: CreoUITokens.layoutTargetTap)
-                        .accessibilityLabel("Hub メニュー")
-                } content: {
-                    CreoMenuItem("更新") { store.refresh() }
-                    CreoMenuItem("ログアウト", variant: .destructive) { store.logout() }
-                }
+            HeaderStatusPillButton(store: store)
+            CreoMenu {
+                Image(systemName: "ellipsis.circle")
+                    .creoText(.titleCard)
+                    .foregroundStyle(theme.brandPrimary)
+                    .frame(minWidth: CreoUITokens.layoutTargetTap,
+                           minHeight: CreoUITokens.layoutTargetTap)
+                    .accessibilityLabel("Hub メニュー")
+            } content: {
+                CreoMenuItem("更新") { store.refresh() }
+                CreoMenuItem("ログアウト", variant: .destructive) { store.logout() }
             }
         }
     }

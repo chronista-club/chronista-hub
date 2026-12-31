@@ -47,7 +47,7 @@ flowchart LR
 Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge`（一覧）、`center`（ログイン・会話）、`downEdge`（テーマ切替）で構成する。これは Web の `CUEdgeShell`、Rust / GPUI の `CreoEdgeShell` と同じ役割分担とする。端末ごとに独自の領域名や色体系を増やさない。
 
 - iPhone の compact 幅では一覧と会話を `center` で切り替える。iPad / visionOS では一覧を `leftEdge` に置く。
-- `upEdge` の `CreoHeader` はログイン済みかつ `@handle` 設定済み時のみ表示する。左端には角丸座布団なしの純ベクター透過ブランドアイコン `HubBrandIconView`（案 M3、`28×28pt`、メタボール外枠は `theme.textPrimary` で全 12 テーマ対応）と `Hub` ワードマークを組んだ `HubBrandLockupView`（`accessibilityLabel("Chronista Hub")`、案 A）を配置し、右端には統合ステータスピル `HeaderStatusPillButton` と `CreoMenu`（更新・ログアウト）を並べる。
+- `upEdge` の `CreoHeader` はログイン済みかつ Step 2 オンボーディング外（`loggedIn && !needsHandleOnboarding`。未ログイン時と `me != nil && me.handle == nil` の間は非表示、初期 `me == nil` 同期中および通常ロビーで表示）のみ表示する。左端には角丸座布団なしの純ベクター透過ブランドアイコン `HubBrandIconView`（案 M3、`28×28pt`、メタボール外枠は `theme.textPrimary` で全 12 テーマ対応）と `Hub` ワードマークを組んだ `HubBrandLockupView`（`accessibilityLabel("Chronista Hub")`、案 A）を配置し、右端には統合ステータスピル `HeaderStatusPillButton` と `CreoMenu`（更新・ログアウト）を並べる。
 - **2 ステップ導入（`LoginView` / `OnboardingHandleView`）**:
   - `LoginView`（未ログイン時）は `upEdge` を隠し、透過ブランドマーク（`64×64pt`）＋`Chronista Hub`＋「人とマシンと場の、息遣いのインデックス。」＋`People` / `Machines` / `Channels` の 3 項目カード（非表示中の Fields は出さない）＋Creo ID の共通アカウント説明＋単一ボタン「Creo ID で続ける」を表示する。既定の本番エンドポイント（`hub.chronista.club:12879`）は通常非表示とし、カスタム／ローカル接続時のみ表示する。
   - `OnboardingHandleView`（`loggedIn && me != nil && me.handle == nil`）は `upEdge`・`leftEdge` を隠し、スキップなしの専用全画面を表示する。3 単語フレーズ候補（例: `amber-cedar-fox`）を空欄 placeholder と「`@<候補>` を使う」「別の候補」チップで提示し、ライブ URL プレビュー（`hub.chronista.club/@<value>`）と形式検証・任意表示名入力・「この `@handle` で Hub をはじめる」・誤アカウント時の「別のアカウントでやり直す」（`logout`）を備える。
@@ -68,7 +68,7 @@ Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge
 ## やってはいけない
 
 - **`Assets.xcassets` だけに共通画像を追加しない**: `project.yml` で `ChronistaHubVision` は `Assets.xcassets` を除外して `AssetsVision.xcassets` を使うため、iOS 側カタログだけに画像を置くと visionOS で欠落する。ブランドマークのような共通図案は `HubBrandIconView` のような純ベクター SwiftUI 部品にするか、`make-appicons.swift` で両ターゲット分を生成する。
-- **モーダルシート / Popover で `.hubTheme(...)` と `notice` 表示を省かない**: ハーフシート表示中は背面 `RootView` の通知バナーが隠れるため、シート内の操作（`@handle` 取得や表示名保存など）のエラーが伝わるよう `UserProfileSheet` / `RoomDetailSheet` 内にも `notice` バナーと `.hubTheme(store.currentThemeSelection)` を適用する。
+- **モーダルシート / Popover で `.hubTheme(...)` と `notice` 表示を省かない**: ハーフシート表示中は背面 `RootView` の通知バナーが隠れるため、シート内の操作（表示名保存やステータス更新など）のエラーが伝わるよう `UserProfileSheet` / `RoomDetailSheet` 内にも `notice` バナーと `.hubTheme(store.currentThemeSelection)` を適用する。
 
 ## Status log
 

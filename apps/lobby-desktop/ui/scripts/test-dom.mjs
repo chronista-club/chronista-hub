@@ -58,6 +58,15 @@ export async function runDomTests() {
       "src/index.css @container (max-width: 680px) must adapt .lobby-profile-popover into a bottom half-sheet with grabber",
     );
   }
+  for (const selector of [
+    ".lobby-chip.lobby-chip-accent",
+    ".lobby-btn.lobby-btn-lg",
+    ".lobby-input.lobby-onboarding-text-input",
+  ]) {
+    if (!cssSource.includes(selector)) {
+      throw new Error(`src/index.css must define compound modifier selector ${selector}`);
+    }
+  }
 
   const bundle = await build({
   stdin: {
@@ -108,7 +117,13 @@ export async function runDomTests() {
           await tick();
         };
 
+        const pushCommandResult = async (cmd: string, ok: boolean, error: string | null) => {
+          for (const fn of listeners) fn({ kind: "commandResult", cmd, ok, error });
+          await tick();
+        };
+
         let nextSendOutcome: { ok: boolean; error: string | null } | null = null;
+        let sendHandler: ((cmd: any) => Promise<{ ok: boolean; error: string | null }>) | null = null;
         const bridge = {
           getState: () => state,
           subscribe: (fn: (push: any) => void) => {
@@ -117,6 +132,9 @@ export async function runDomTests() {
           },
           send: async (cmd: any) => {
             commands.push(cmd);
+            if (sendHandler) {
+              return await sendHandler(cmd);
+            }
             if (nextSendOutcome) {
               const out = nextSendOutcome;
               nextSendOutcome = null;
@@ -307,7 +325,22 @@ export async function runDomTests() {
 
         await pushState({ theme: "sora-dark" });
 
-        // 2. Logged in without @handle -> dedicated Step 2 mandatory @handle onboarding stage
+        // 2. Logged in during transient me=null sync -> opening profile popover must close when entering Step 2
+        await pushState({
+          auth: { status: "loggedIn", error: null },
+          snapshot: {
+            ...state.snapshot,
+            connection: { state: "connected" },
+            me: null,
+          },
+        });
+        assert(!!document.querySelector(".lobby-topbar"), "Top bar shown during transient me=null sync");
+        assert(!!document.querySelector(".lobby-brand-lockup"), "Header renders .lobby-brand-lockup");
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
+        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Profile popover opened during me=null sync");
+
+        // Logged in without @handle -> dedicated Step 2 mandatory @handle onboarding stage
         await pushState({
           auth: { status: "loggedIn", error: null },
           snapshot: {
@@ -368,6 +401,141 @@ export async function runDomTests() {
         await tick();
         assert(commands.at(-1)?.cmd === "logout", "onboarding-logout sends logout");
 
+        // Regression: double-normalization must not mark "@ foo" or "@ @foo" valid
+        for (const badHandle of ["@ foo", "@ @foo"]) {
+          setInput(
+            document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement,
+            badHandle,
+          );
+          await tick();
+          const previewText = document.querySelector('[data-testid="onboarding-handle-preview"]')?.textContent ?? "";
+          assert(
+            previewText.includes("形式エラー") && !previewText.includes("形式 OK"),
+            "Invalid handle " + JSON.stringify(badHandle) + " must render 形式エラー, got: " + previewText,
+          );
+          assert(
+            (document.querySelector('[data-testid="claim-handle-submit"]') as HTMLButtonElement).disabled,
+            "Invalid handle " + JSON.stringify(badHandle) + " must keep submit disabled",
+          );
+        }
+
+        // Regression: deferred claimInitialHandle — double submit, claim failure, display-name-only failure, logout-mid-flight
+        const submitForm = () =>
+          document
+            .querySelector('[data-testid="claim-handle-form"]')!
+            .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        const defer = () => {
+          let resolve!: (v: { ok: boolean; error: string | null }) => void;
+          const promise = new Promise<{ ok: boolean; error: string | null }>((r) => {
+            resolve = r;
+          });
+          return { promise, resolve };
+        };
+
+        // 2a. Double-submit sends only 1 claimInitialHandle while in-flight
+        commands.length = 0;
+        let firstClaim = defer();
+        sendHandler = (cmd) => (cmd.cmd === "claimInitialHandle" ? firstClaim.promise : Promise.resolve({ ok: true, error: null }));
+        setInput(document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement, "taken-name");
+        setInput(document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement, "Mito");
+        await tick();
+        submitForm();
+        submitForm();
+        await tick();
+        const claimCalls = commands.filter((c) => c.cmd === "claimInitialHandle");
+        assert(
+          claimCalls.length === 1,
+          "Double submit during pending claim sends only 1 command, got " + claimCalls.length,
+        );
+        // 2b. Claim failure shows Japanese error notice, preserves handleDraft, and re-enables submit
+        await pushCommandResult("claimInitialHandle", false, "hub: handle is taken or reserved");
+        firstClaim.resolve({ ok: false, error: "hub: handle is taken or reserved" });
+        await tick();
+        assert(
+          document.querySelector('[data-testid="lobby-notice"]')?.textContent?.includes("すでに使われているか予約されています"),
+          "Taken handle error shows friendly Japanese message",
+        );
+        assert(
+          (document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement).value === "taken-name",
+          "Failed claim keeps handleDraft",
+        );
+        assert(
+          !(document.querySelector('[data-testid="claim-handle-submit"]') as HTMLButtonElement).disabled,
+          "Failed claim re-enables submit",
+        );
+
+        // 2c. Display-name-only failure after handle claim clears handleDraft, keeps display name draft, does not stick
+        commands.length = 0;
+        sendHandler = async (cmd) => {
+          if (cmd.cmd === "updateDisplayName") {
+            await pushCommandResult("updateDisplayName", false, "hub: forbidden");
+            return { ok: false, error: "hub: forbidden" };
+          }
+          return { ok: true, error: null };
+        };
+        setInput(document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement, "fresh-name");
+        setInput(document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement, "DisplayKeep");
+        await tick();
+        submitForm();
+        await tick();
+        await tick();
+        assert(
+          (document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement).value === "",
+          "Display-name-only failure still clears claimed handleDraft",
+        );
+        assert(
+          (document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement).value === "DisplayKeep",
+          "Display-name-only failure preserves onboardingDisplayNameDraft",
+        );
+        assert(
+          !document.querySelector('[data-testid="claim-handle-submit"]')?.hasAttribute("aria-busy"),
+          "Display-name-only failure does not stick claiming state",
+        );
+
+        // 2d. Logout while claimInitialHandle is in-flight leaves no error notice and skips updateDisplayName
+        commands.length = 0;
+        const flightClaim = defer();
+        sendHandler = (cmd) => (cmd.cmd === "claimInitialHandle" ? flightClaim.promise : Promise.resolve({ ok: true, error: null }));
+        setInput(document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement, "flight-name");
+        setInput(document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement, "ShouldSkip");
+        await tick();
+        submitForm();
+        await tick();
+        await pushState({
+          auth: { status: "loggedOut", error: null },
+          snapshot: { ...state.snapshot, me: null },
+        });
+        flightClaim.resolve({ ok: true, error: null });
+        await tick();
+        await tick();
+        assert(
+          !commands.some((c) => c.cmd === "updateDisplayName"),
+          "Logout mid-flight must skip updateDisplayName when claim resolves late",
+        );
+        assert(
+          !document.querySelector('[data-testid="lobby-notice"]'),
+          "Logout mid-flight must not show error notice",
+        );
+        sendHandler = null;
+
+        // Re-enter Step 2 for the main flow submission
+        await pushState({
+          auth: { status: "loggedIn", error: null },
+          snapshot: {
+            ...state.snapshot,
+            connection: { state: "connected" },
+            me: {
+              usrId: "usr_alice",
+              handle: null,
+              displayName: null,
+              canonicalPath: null,
+              creoSub: "auth0|alice",
+              handleChangedAt: null,
+              reservedHandle: null,
+            },
+          },
+        });
+
         setInput(
           document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement,
           "@mito",
@@ -385,9 +553,7 @@ export async function runDomTests() {
           document.querySelector('[data-testid="onboarding-handle-preview"]')?.textContent?.includes("hub.chronista.club/@mito"),
           "Live URL preview shows normalized @mito",
         );
-        document
-          .querySelector('[data-testid="claim-handle-form"]')!
-          .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
+        submitForm();
         await tick();
         assert(
           commands.some((c) => c.cmd === "claimInitialHandle" && c.handle === "mito"),
@@ -572,6 +738,14 @@ export async function runDomTests() {
             pillOffDotStyle.opacity +
             " border=" +
             pillOffDotStyle.borderTopStyle,
+        );
+        assert(
+          !document.querySelector('[data-testid="user-profile-popover"]'),
+          "Profile popover opened during me=null sync stays closed after onboarding completes",
+        );
+        assert(
+          !!document.querySelector(".lobby-brand-lockup"),
+          "Post-login topbar includes .lobby-brand-lockup",
         );
         assert(
           document.querySelector('[data-testid="status-pill-trigger"]')?.textContent?.includes("@mito") &&

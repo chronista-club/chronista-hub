@@ -40,11 +40,11 @@ bash scripts/build-apple-app.sh
    - **iPhone / iPad**: スキーム **`ChronistaHubIOS`** を選び、接続した実機（または Simulator）を Destination に選ぶ。
    - **Apple Vision Pro**: スキーム **`ChronistaHubVision`** を選び、ペアリング済みの Apple Vision Pro（または Apple Vision Pro Simulator）を Destination に選ぶ。
 3. Signing & Capabilities は `project.yml` により Team `3EQKG4B352`（Automatic Signing）・Bundle ID `tech.anycreative.hub` が設定済みのため、そのまま **Run (`Cmd+R`)** で実機へ署名・転送・起動できる。
-4. 初回起動後に「**Creo ID でログイン**」をタップすると、`ASWebAuthenticationSession` シートが開く。認証が完了するとシートは自動的に閉じ、Unison（QUIC）で `hub.chronista.club:12879` へ接続される。
+4. 初回起動後に「**Creo ID で続ける**」をタップすると、`ASWebAuthenticationSession` シートが開く。認証が完了するとシートは自動的に閉じ、Unison（QUIC）で `hub.chronista.club:12879` へ接続される。初回ログインで `@handle` が未設定の場合は、Step 2 の専用全画面オンボーディングで `@handle`（3 単語フレーズ候補の利用も可）と任意の表示名を設定してからロビーへ進む。
 
 ## 画面の操作
 
-ヘッダー左上には Chronista Hub のブランドアイコンが並び、ログイン後の右上には自分の接続状態と `@handle`（および一言ステータス）を統合したステータスピルと「Hub メニュー」（丸い三点アイコン：更新・ログアウト）が現れる。右上のステータスピルをタップすると、iPhone ではハーフシート、iPad / visionOS では吹き出し（Popover）としてプロフィール・ステータスシートが開き、公開範囲 4 択・公開先チップ・一言ステータス（「いま何してる？」＋「更新」）・表示名編集・Web `/settings` 起動を操作できる（初回ログインで `@handle` が未取得のときは自動で一度開く）。一覧の `People` 行をタップした場合も、同じシート骨格で自分または他ユーザーの在席状況・`/@handle` 公開プロフィールへの導線を確認できる。
+ヘッダー左上には透過のブランドアイコンと `Hub` のロックアップが並び、ログイン後の右上には自分の接続状態と `@handle`（および一言ステータス）を統合したステータスピルと「Hub メニュー」（丸い三点アイコン：更新・ログアウト）が現れる。右上のステータスピルをタップすると、iPhone ではハーフシート、iPad / visionOS では吹き出し（Popover）としてプロフィール・ステータスシートが開き、公開範囲 4 択・公開先チップ・一言ステータス（「いま何してる？」＋「更新」）・表示名編集・Web `/settings` 起動を操作できる。一覧の `People` 行をタップした場合も、同じシート骨格で自分または他ユーザーの在席状況・`/@handle` 公開プロフィールへの導線を確認できる。
 
 ロビー一覧は既定で `People`・`Machines`・`Channels`・`Organizations` の 4 セクションで構成される（スキームの Run 環境変数等で `CHRONISTA_HUB_FIELDS_UI_ENABLED=true` を設定して起動した場合は `Machines` と `Channels` の間に `Fields` が加わる）。画面右下のパレットアイコン（例「Old School · System」）をタップすると、外観モード（システム / ライト / ダーク）とテーマ（6 スタイル）を切り替えられる。「システム」は端末の外観設定に合わせて自動でライト / ダークが切り替わる。iPhone で Channel の会話を開いている間は入力欄を優先して下バーを畳む。iPhone では一覧から Channel や Machine を開き、「閉じる」で一覧に戻る。iPad / visionOS の広い画面では左に一覧、中央に会話または Machine 詳細を表示する。ログイン画面は文字を大きくした場合もスクロールして操作できる。
 

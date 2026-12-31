@@ -238,6 +238,9 @@ public final class HubStore: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
+    private var authSessionGen: UInt64 = 0
+    internal var claimInitialHandleOverride: ((String) async throws -> Void)?
+    internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
 
     public init(
         config: AppleHubConfig? = nil,
@@ -1063,6 +1066,11 @@ public final class HubStore: ObservableObject {
             }
         }
 
+        if needsHandleOnboarding {
+            showSelfProfile = false
+            activeOtherProfile = nil
+        }
+
         if let currentOther = activeOtherProfile {
             activeOtherProfile = newState.snapshot.humans.first(where: { $0.id == currentOther.id })
         }
@@ -1105,6 +1113,7 @@ public final class HubStore: ObservableObject {
     }
 
     private func resetDrafts() {
+        authSessionGen &+= 1
         handleDraft = ""
         suggestedHandle = Self.generateHandlePhrase(excluding: suggestedHandle)
         onboardingDisplayNameDraft = ""
@@ -1403,23 +1412,42 @@ public final class HubStore: ObservableObject {
         let clean = Self.normalizeHandleDraft(handleDraft)
         guard Self.isValidCanonicalHandle(clean), !isClaimingHandle else { return }
         let displayName = onboardingDisplayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let gen = authSessionGen
         isClaimingHandle = true
         notice = nil
         Task {
-            defer { isClaimingHandle = false }
+            defer {
+                if authSessionGen == gen {
+                    isClaimingHandle = false
+                }
+            }
             do {
-                try await controller.claimInitialHandle(handle: clean)
+                if let override = claimInitialHandleOverride {
+                    try await override(clean)
+                } else {
+                    try await controller.claimInitialHandle(handle: clean)
+                }
+                guard authSessionGen == gen, hostState.auth.status == .loggedIn else { return }
                 handleDraft = ""
                 if !displayName.isEmpty {
                     do {
-                        try await controller.updateDisplayName(displayName: displayName)
+                        if let override = updateDisplayNameOverride {
+                            try await override(displayName)
+                        } else {
+                            try await controller.updateDisplayName(displayName: displayName)
+                        }
+                        guard authSessionGen == gen, hostState.auth.status == .loggedIn else { return }
                         onboardingDisplayNameDraft = ""
                     } catch {
-                        reportError(error)
+                        if authSessionGen == gen && hostState.auth.status == .loggedIn {
+                            reportError(error)
+                        }
                     }
                 }
             } catch {
-                reportError(error)
+                if authSessionGen == gen && hostState.auth.status == .loggedIn {
+                    reportError(error)
+                }
             }
         }
     }
