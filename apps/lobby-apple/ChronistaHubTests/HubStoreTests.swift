@@ -788,7 +788,7 @@ final class HubStoreTests: XCTestCase {
         store.statusEdited = false
         store.statusDraft = ""
 
-        // Reset handle claim auto-presentation on a fresh store for first-time user without @handle
+        // First-time user without @handle routes to dedicated Step 2 onboarding instead of opening profile sheet
         let newUserStore = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.appendingPathComponent("new-user").path))
         var newUserState = newUserStore.hostState
         newUserState.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
@@ -803,14 +803,35 @@ final class HubStoreTests: XCTestCase {
             reservedHandle: nil
         )
         newUserStore.applyHostState(newUserState)
-        XCTAssertEqual(newUserStore.headerStatusPill.leadText, "@handle 未設定")
-        XCTAssertTrue(newUserStore.headerStatusPill.isWarning)
-        XCTAssertTrue(newUserStore.showSelfProfile, "initial @handle claim should auto-present once")
+        XCTAssertTrue(newUserStore.needsHandleOnboarding, "logged-in user without @handle must enter Step 2 onboarding")
+        XCTAssertFalse(newUserStore.showSelfProfile, "initial @handle onboarding must not auto-open profile sheet")
 
-        // Dismissing does not nag-reopen on subsequent state pushes
-        newUserStore.showSelfProfile = false
+        // Phrase generator produces valid 3-word canonical handles <= 31 chars
+        let firstPhrase = newUserStore.suggestedHandle
+        XCTAssertTrue(HubStore.isValidCanonicalHandle(firstPhrase))
+        XCTAssertLessThanOrEqual(firstPhrase.count, 31)
+        XCTAssertEqual(firstPhrase.split(separator: "-").count, 3)
+        newUserStore.rerollSuggestedHandle()
+        XCTAssertNotEqual(newUserStore.suggestedHandle, firstPhrase)
+        XCTAssertTrue(HubStore.isValidCanonicalHandle(newUserStore.suggestedHandle))
+        newUserStore.applySuggestedHandle()
+        XCTAssertEqual(newUserStore.handleDraft, newUserStore.suggestedHandle)
+
+        // Default production endpoint stays hidden on LoginView; custom endpoint is shown
+        XCTAssertFalse(newUserStore.showsEndpointOnLogin)
+        var customEndpointState = newUserState
+        customEndpointState.hub = AppleHubInfo(
+            unisonEndpoint: "127.0.0.1:12879",
+            publicWebUrl: "http://127.0.0.1:3000",
+            fieldsUiEnabled: false
+        )
+        newUserStore.applyHostState(customEndpointState)
+        XCTAssertTrue(newUserStore.showsEndpointOnLogin)
+
+        // Once handle is claimed, onboarding completes automatically
+        newUserState.snapshot.me?.handle = "amber-cedar-fox"
         newUserStore.applyHostState(newUserState)
-        XCTAssertFalse(newUserStore.showSelfProfile)
+        XCTAssertFalse(newUserStore.needsHandleOnboarding)
         await newUserStore.shutdown()
 
         // Claimed @handle in shared visibility omits '指定公開' from visible pill text while keeping VoiceOver

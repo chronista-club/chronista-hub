@@ -145,30 +145,47 @@ export async function runDomTests() {
         const dispose = render(() => <LobbySurface bridge={bridge} />, root);
         await tick();
 
-        // 1. Unauthenticated view: brand icon in header (no "Chronista Hub" text title), login start & cancel & error
-        const brandIcon = document.querySelector('[data-testid="hub-brand-icon"]') as HTMLElement | null;
+        // 1. Unauthenticated view (Step 1): topbar hidden, hero mark + 3 pillars (no Fields) + Creo ID copy + single button
+        assert(!document.querySelector(".lobby-topbar"), "Top bar hidden while logged out");
         assert(
-          !!brandIcon && brandIcon.getAttribute("aria-label") === "Chronista Hub",
-          "Brand icon rendered with aria-label Chronista Hub",
+          !!document.querySelector('[data-testid="hub-brand-hero"]'),
+          "Hero bare brand icon rendered on Step 1 login view",
+        );
+        const pillarText = document.querySelector(".lobby-auth-pillars")?.textContent ?? "";
+        assert(
+          pillarText.includes("People") &&
+            pillarText.includes("Machines") &&
+            pillarText.includes("Channels") &&
+            !pillarText.includes("Fields"),
+          "Login pillars show People, Machines, Channels and omit hidden Fields",
         );
         assert(
-          window.getComputedStyle(brandIcon).width === "32px" &&
-            window.getComputedStyle(brandIcon).height === "32px",
-          "Brand icon renders at exact 32x32px regardless of 14px root font-size: " +
-            window.getComputedStyle(brandIcon).width,
+          document.querySelector(".lobby-auth-creo-box")?.textContent?.includes("Google・Apple・Discord"),
+          "Creo ID explanation copy visible on Step 1",
         );
         assert(
-          !document.querySelector(".lobby-brand-title"),
-          "Old text brand title removed from header",
+          document.querySelector('[data-testid="login-start"]')?.textContent?.trim() === "Creo ID で続ける",
+          "Primary button reads Creo ID で続ける",
         );
         assert(
           !document.querySelector('[data-testid="status-pill-trigger"]'),
           "Status pill hidden while logged out",
         );
         assert(
-          document.querySelector('[data-testid="hub-endpoint"]')?.textContent?.includes("hub.chronista.club:12879"),
-          "Hub endpoint displayed on welcome card",
+          !document.querySelector('[data-testid="hub-endpoint"]'),
+          "Default production endpoint hidden on Step 1 login view",
         );
+        await pushState({
+          hub: { ...state.hub, unisonEndpoint: "127.0.0.1:12879" },
+        });
+        assert(
+          document.querySelector('[data-testid="hub-endpoint"]')?.textContent?.includes("127.0.0.1:12879"),
+          "Custom/local endpoint shown on Step 1 login view",
+        );
+        await pushState({
+          hub: { ...state.hub, unisonEndpoint: "hub.chronista.club:12879" },
+        });
+        assert(!document.querySelector("#root [style]"), "No inline style attributes on Step 1");
         click('[data-testid="login-start"]');
         await tick();
         assert(commands.at(-1)?.cmd === "startLogin", "startLogin sent");
@@ -290,7 +307,7 @@ export async function runDomTests() {
 
         await pushState({ theme: "sora-dark" });
 
-        // 2. Logged in without @handle -> claimInitialHandle
+        // 2. Logged in without @handle -> dedicated Step 2 mandatory @handle onboarding stage
         await pushState({
           auth: { status: "loggedIn", error: null },
           snapshot: {
@@ -308,65 +325,30 @@ export async function runDomTests() {
           },
         });
 
-        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Initial handle claim auto-opens profile popover once");
         assert(
-          document.activeElement === document.querySelector('[data-testid="claim-handle-input"]'),
-          "Initial handle claim auto-focuses claim-handle-input inside dialog",
+          !!document.querySelector('[data-testid="handle-onboarding-stage"]'),
+          "Step 2 onboarding stage shown when logged in without @handle",
         );
-        const profileLayerStyle = window.getComputedStyle(
-          document.querySelector(".lobby-profile-layer") as HTMLElement,
-        );
-        assert(
-          profileLayerStyle.top === "0px" && profileLayerStyle.bottom === "0px",
-          "Wide profile layer spans definite top=0/bottom=0 height so popover max-height bounds scrolling",
-        );
-        const pillOffDot = document.querySelector(
-          '[data-testid="status-pill-trigger"] .presence-ring-dot',
-        ) as HTMLElement;
-        const pillOffDotStyle = window.getComputedStyle(pillOffDot);
-        assert(
-          pillOffDotStyle.width === "20px" &&
-            pillOffDotStyle.height === "20px" &&
-            pillOffDotStyle.opacity === "1" &&
-            pillOffDotStyle.borderTopStyle === "none",
-          "Off-state PresenceRingDot is 20x20px without legacy double-border cascade override: width=" +
-            pillOffDotStyle.width +
-            " opacity=" +
-            pillOffDotStyle.opacity +
-            " border=" +
-            pillOffDotStyle.borderTopStyle,
-        );
-        assert(
-          document.querySelector('[data-testid="status-pill-trigger"]')?.textContent?.includes("@handle 未設定"),
-          "Header status pill displays @handle 未設定 warning",
-        );
-        assert(!document.querySelector('[data-testid="my-door-card"]'), "Always-open sidebar status card removed");
-        assert(!document.querySelector('[data-testid="presence-app-input"]'), "Manual app text input removed");
-        assert(!!document.querySelector('[data-testid="claim-handle-form"]'), "Initial handle claim form shown");
-        assert(!document.querySelector('[data-testid="open-settings"]'), "Settings hidden before handle exists");
-        assert(!document.querySelector('[data-testid="toggle-new-org"]'), "+ Org hidden before handle exists");
+        assert(!document.querySelector(".lobby-topbar"), "Top bar hidden during Step 2 onboarding");
+        assert(!document.querySelector(".lobby-workspace"), "Workspace hidden during Step 2 onboarding");
+        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Profile popover does not auto-open during Step 2");
+        assert(!!document.querySelector('[data-testid="claim-handle-form"]'), "Initial handle claim form shown on Step 2");
+        assert(!document.querySelector("#root [style]"), "No inline style attributes on Step 2");
 
-        // Regression: closing auto-opened handle claim popover must NOT re-open on subsequent handle-less state push
-        click('[data-testid="close-profile-popover"]');
+        // Phrase suggestion chips populate a valid 3-word phrase and reroll produces another
+        const useSuggestedBtn = document.querySelector('[data-testid="use-suggested-handle"]') as HTMLButtonElement;
+        const initialChipText = useSuggestedBtn.textContent ?? "";
+        click('[data-testid="reroll-suggested-handle"]');
         await tick();
-        assert(!document.querySelector('[data-testid="user-profile-popover"]'), "Handle-less user can close auto-opened popover");
-        assert(
-          document.activeElement === document.querySelector('[data-testid="status-pill-trigger"]'),
-          "Closing self profile popover restores focus to status-pill-trigger",
-        );
-        await pushState({
-          snapshot: {
-            ...state.snapshot,
-            me: { ...state.snapshot.me! },
-          },
-        });
-        assert(
-          !document.querySelector('[data-testid="user-profile-popover"]'),
-          "Subsequent handle-less state push does not re-auto-open closed profile popover",
-        );
-        click('[data-testid="status-pill-trigger"]');
+        const nextChipText = (document.querySelector('[data-testid="use-suggested-handle"]') as HTMLButtonElement).textContent ?? "";
+        assert(nextChipText !== initialChipText, "reroll-suggested-handle changes suggestion");
+        click('[data-testid="use-suggested-handle"]');
         await tick();
-        assert(!!document.querySelector('[data-testid="user-profile-popover"]'), "Status pill reopens handle-claim popover");
+        const claimedPhrase = (document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement).value;
+        assert(
+          /^[a-z0-9][a-z0-9-]{0,30}$/.test(claimedPhrase) && claimedPhrase.split("-").length === 3,
+          "use-suggested-handle populates valid 3-word phrase: " + claimedPhrase,
+        );
 
         // Regression: freshly deserialized me object on HostPush::State must not remount claim-handle-input
         const claimInputBefore = document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement;
@@ -381,17 +363,40 @@ export async function runDomTests() {
           "claim-handle-input DOM node preserved across state push",
         );
 
+        // Account switching link on Step 2 sends logout
+        click('[data-testid="onboarding-logout"]');
+        await tick();
+        assert(commands.at(-1)?.cmd === "logout", "onboarding-logout sends logout");
+
         setInput(
           document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement,
           "@mito",
+        );
+        setInput(
+          document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement,
+          "Mito",
+        );
+        await tick();
+        assert(
+          !(document.querySelector('[data-testid="claim-handle-submit"]') as HTMLButtonElement).disabled,
+          "Valid handle enables onboarding submit button",
+        );
+        assert(
+          document.querySelector('[data-testid="onboarding-handle-preview"]')?.textContent?.includes("hub.chronista.club/@mito"),
+          "Live URL preview shows normalized @mito",
         );
         document
           .querySelector('[data-testid="claim-handle-form"]')!
           .dispatchEvent(new Event("submit", { bubbles: true, cancelable: true }));
         await tick();
         assert(
-          commands.at(-1)?.cmd === "claimInitialHandle" && commands.at(-1)?.handle === "mito",
+          commands.some((c) => c.cmd === "claimInitialHandle" && c.handle === "mito"),
           "claimInitialHandle strips leading @ and sends handle",
+        );
+        await tick();
+        assert(
+          commands.some((c) => c.cmd === "updateDisplayName" && c.displayName === "Mito"),
+          "Optional display name saved after claimInitialHandle succeeds",
         );
 
         // Push updated MeProfile + Orgs + Rooms + Invites + 3-section Presence
@@ -528,15 +533,69 @@ export async function runDomTests() {
           },
         });
 
+        // 3. Logged-in lobby renders bare 28x28px brand icon + "Hub" wordmark, and popover has no initial claim form
+        const brandIcon = document.querySelector('[data-testid="hub-brand-icon"]') as HTMLElement | null;
+        assert(
+          !!brandIcon && brandIcon.getAttribute("aria-label") === "Chronista Hub",
+          "Brand icon rendered with aria-label Chronista Hub",
+        );
+        const brandIconStyle = window.getComputedStyle(brandIcon);
+        assert(
+          brandIconStyle.width === "28px" &&
+            brandIconStyle.height === "28px" &&
+            (brandIconStyle.backgroundColor === "rgba(0, 0, 0, 0)" ||
+              brandIconStyle.backgroundColor === "transparent"),
+          "Brand icon renders bare transparent at 28x28px: " +
+            brandIconStyle.width +
+            " bg=" +
+            brandIconStyle.backgroundColor,
+        );
+        assert(
+          document.querySelector(".lobby-brand-word")?.textContent?.trim() === "Hub",
+          "Header brand lockup displays Hub wordmark",
+        );
+        assert(!document.querySelector(".lobby-brand-title"), "Old text brand title removed from header");
+        assert(!document.querySelector('[data-testid="my-door-card"]'), "Always-open sidebar status card removed");
+        assert(!document.querySelector('[data-testid="presence-app-input"]'), "Manual app text input removed");
+        const pillOffDot = document.querySelector(
+          '[data-testid="status-pill-trigger"] .presence-ring-dot',
+        ) as HTMLElement;
+        const pillOffDotStyle = window.getComputedStyle(pillOffDot);
+        assert(
+          pillOffDotStyle.width === "20px" &&
+            pillOffDotStyle.height === "20px" &&
+            pillOffDotStyle.opacity === "1" &&
+            pillOffDotStyle.borderTopStyle === "none",
+          "Off-state PresenceRingDot is 20x20px without legacy double-border cascade override: width=" +
+            pillOffDotStyle.width +
+            " opacity=" +
+            pillOffDotStyle.opacity +
+            " border=" +
+            pillOffDotStyle.borderTopStyle,
+        );
         assert(
           document.querySelector('[data-testid="status-pill-trigger"]')?.textContent?.includes("@mito") &&
             !document.querySelector('[data-testid="status-pill-trigger"]')?.textContent?.includes("指定公開"),
           "Header status pill shows @mito without visibility text label",
         );
+        click('[data-testid="status-pill-trigger"]');
+        await tick();
+        const profileLayerStyle = window.getComputedStyle(
+          document.querySelector(".lobby-profile-layer") as HTMLElement,
+        );
+        assert(
+          profileLayerStyle.top === "0px" && profileLayerStyle.bottom === "0px",
+          "Wide profile layer spans definite top=0/bottom=0 height so popover max-height bounds scrolling",
+        );
+        assert(
+          !document.querySelector('[data-testid="claim-handle-form"]'),
+          "Initial handle claim form removed from UserProfilePopover",
+        );
         assert(
           document.querySelector('[data-testid="my-handle-display"]')?.textContent?.includes("@mito"),
           "Claimed @mito handle displayed in open profile popover",
         );
+        assert(!document.querySelector("#root [style]"), "No inline style attributes in lobby + popover");
         click('[data-testid="open-settings"]');
         await tick();
         assert(commands.at(-1)?.cmd === "openSettings", "openSettings triggered");

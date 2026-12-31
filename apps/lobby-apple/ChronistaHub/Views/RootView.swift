@@ -10,6 +10,8 @@ struct RootView: View {
         CUEdgeShell(upEdgeSpan: .full, downEdgeSpan: .full) {
             if store.hostState.auth.status != .loggedIn {
                 LoginView(store: store)
+            } else if store.needsHandleOnboarding {
+                OnboardingHandleView(store: store)
             } else if store.activeMachineView != nil {
                 MachineDetailView(store: store)
             } else if usesWideLayout || store.activeRoom != nil {
@@ -19,13 +21,15 @@ struct RootView: View {
             }
         } upEdge: {
             VStack(spacing: 0) {
-                appHeader
+                if store.hostState.auth.status == .loggedIn && !store.needsHandleOnboarding {
+                    appHeader
+                }
                 if let notice = store.notice {
                     noticeBanner(notice)
                 }
             }
         } leftEdge: {
-            if usesWideLayout && store.hostState.auth.status == .loggedIn {
+            if usesWideLayout && store.hostState.auth.status == .loggedIn && !store.needsHandleOnboarding {
                 HStack(spacing: 0) {
                     SidebarView(store: store)
                         .frame(width: 350)
@@ -87,7 +91,7 @@ struct RootView: View {
 
     private var appHeader: some View {
         CreoHeader {
-            HubBrandIconView()
+            HubBrandLockupView()
         } actions: {
             // テーマ切替は downEdge へ移したので、未ログイン時はメニュー・ステータスピル自体を出さない。
             if store.hostState.auth.status == .loggedIn {

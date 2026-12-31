@@ -340,6 +340,17 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         })
         .await?;
     assert!(tokens_path.is_file(), "tokens.json persisted after login");
+    {
+        let opened = browser.opened.lock().unwrap();
+        let first_auth = opened
+            .iter()
+            .find(|u| u.contains("/authorize"))
+            .expect("initial authorize URL opened");
+        assert!(
+            !first_auth.contains("prompt="),
+            "initial login must not include prompt=login: {first_auth}"
+        );
+    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -746,6 +757,27 @@ async fn bridge_host_drives_pkce_login_unison_lobby_and_logout() -> Result<()> {
         .await?;
     assert!(st.snapshot.me.is_none());
     assert!(!tokens_path.exists(), "tokens.json removed on logout");
+    // After explicit logout, the next StartLogin must pass prompt=login to allow switching accounts.
+    let opened_before_relogin = browser.opened.lock().unwrap().len();
+    browser.auto_complete.store(false, Ordering::SeqCst);
+    drain_restored
+        .send_cmd(&bridge_restored, "r14b", UiCommand::StartLogin)
+        .await?;
+    {
+        let opened = browser.opened.lock().unwrap();
+        let relogin_url = opened
+            .get(opened_before_relogin)
+            .expect("re-login authorize URL opened");
+        assert!(
+            reqwest::Url::parse(relogin_url)?
+                .query_pairs()
+                .any(|(k, v)| k == "prompt" && v == "login"),
+            "authorize_url after explicit logout must contain prompt=login: {relogin_url}"
+        );
+    }
+    drain_restored
+        .send_cmd(&bridge_restored, "r14c", UiCommand::CancelLogin)
+        .await?;
     bridge_restored.shutdown().await;
 
     // Write an expired token with a revoked refresh token; spawn() returns immediately and demotes to LoggedOut

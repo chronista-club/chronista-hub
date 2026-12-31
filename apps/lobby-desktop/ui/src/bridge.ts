@@ -684,6 +684,45 @@ export function describePresenceExposure(input: {
   };
 }
 
+export const DEFAULT_PRODUCTION_UNISON_ENDPOINT = "hub.chronista.club:12879";
+
+const HANDLE_ADJECTIVES = [
+  "amber", "quiet", "warm", "misty", "clear", "soft",
+  "crisp", "calm", "bright", "deep", "still", "gold",
+  "silver", "blue", "green", "pale", "mild", "fresh",
+  "cool", "wild", "pure", "swift", "gentle", "light",
+] as const;
+
+const HANDLE_SCENES = [
+  "cedar", "tide", "moss", "meadow", "creek", "pine",
+  "cloud", "harbor", "ridge", "grove", "shore", "breeze",
+  "lantern", "reed", "stone", "river", "valley", "forest",
+  "garden", "cove", "brook", "drift", "dawn", "glade",
+] as const;
+
+const HANDLE_CREATURES = [
+  "fox", "owl", "lark", "wren", "deer", "crane",
+  "robin", "swan", "heron", "otter", "finch", "hare",
+  "moth", "seal", "dove", "lynx", "carp", "bear",
+  "jay", "tern", "kite", "newt", "vole", "hawk",
+] as const;
+
+/** Normalize a raw `@handle` input draft (trim, strip leading `@`, lowercase). */
+export function normalizeHandleDraft(raw: string): string {
+  return raw.trim().replace(/^@+/, "").toLowerCase();
+}
+
+/** Generate a random 3-word Chronista phrase suitable as a canonical `@handle` (<= 20 ASCII chars). */
+export function generateHandlePhrase(excluding?: string): string {
+  const pick = (list: readonly string[]) =>
+    list[Math.floor(Math.random() * list.length)] ?? list[0]!;
+  for (let i = 0; i < 8; i++) {
+    const phrase = `${pick(HANDLE_ADJECTIVES)}-${pick(HANDLE_SCENES)}-${pick(HANDLE_CREATURES)}`;
+    if (phrase !== excluding) return phrase;
+  }
+  return "amber-cedar-fox";
+}
+
 const CANONICAL_ASCII_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/;
 
 /** サーバー正本 `canonical_handle`（ASCII `^[a-z0-9][a-z0-9-]{0,30}$`）と同一の検証。 */
