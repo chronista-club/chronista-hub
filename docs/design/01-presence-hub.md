@@ -49,6 +49,8 @@ flowchart LR
 | `liveness` | `"connected"` / `"grace"` | offline は一覧に出ない |
 | `graceUntil` | ms（epoch） | `grace` のときだけ |
 | `updatedAt` | ms（epoch） | 最後の Upsert |
+| `handle` | string | `human` だけ。本人の `@handle`（`@` なし）。未取得ならキーごと無い |
+| `displayName` | string | `human` だけ。本人の表示名。未設定ならキーごと無い |
 
 | 種別 | `summary` |
 |---|---|
@@ -57,6 +59,8 @@ flowchart LR
 | `club-field` | `title`, `occupancy`, `performer`, `endpoint` |
 
 未知の field は 400。文字列 256 文字・配列 32 要素まで。
+
+`handle` / `displayName` は表示専用で、`resolve_caller` が読んだ `user` 行から Hub が詰める。クライアントが書ける `summary` に置くと他人の名前を名乗れてしまうため、カードのトップレベルに分けている。同一性と認可は `id` / `owner` で判定する。
 
 ### `Audience` の正規化
 
@@ -110,6 +114,12 @@ now < end + grace                                → Grace { until: end + grace 
 - 既にアクティブ（connected / grace）なエントリのオーナーが違えば、Upsert も退出も 403。期限切れエントリは無いものとして扱う。
 - `nodes.Register` の成功（DB のオーナー条件を通った）は正なので、Hub に別オーナーの古いエントリがあっても置き換える（`upsert_authoritative`）。
 
+### 名前の反映（`update_human_identity`）
+
+表示名・`@handle` の変更（HTTP `PATCH /v1/me`・`PUT /v1/me/handle`、Unison `account.UpdateDisplayName` / `ClaimInitialHandle` / `ChangeHandle`）が DB で成功したら、同じ Hub の `human` カード（connected / grace）を書き換える。値が変わったときだけ版を上げ、購読者には通常の差分として `upserted` が届く。在席の更新ではないので `updatedAt` と lease は動かさない。在席していなければ何もせず、次の Upsert が `user` 行から詰め直す。
+
+`user` 行の読み取りからカードへの書き込みまでは `PresenceHub::identity_gate`（`RwLock`）で順序づける。在席の Upsert は read、名前の変更は write を、行を読む前に取る。取らないと、変更前に行を読んだ Upsert や別の変更が後から古い名前を書き戻す。
+
 ### 購読（`PresenceSubscription`）
 
 - Hub は変更ごとに `watch` の版を上げる。購読側は「版の変化」か「次の期限（lease 切れ・猶予切れ）」で起き、現在の可視カード一覧を作り直して、前回との差分を `upserted`（内容が変わった・新たに見えた）と `removed`（見えなくなった・消えた）で送る。
@@ -148,3 +158,4 @@ now < end + grace                                → Grace { until: end + grace 
 - 2026-12-09: Draft（PR 1-1: formal + docs + サーバー実装）
 - 2026-12-09: Active（PR #83 nightly マージ・PR 1-2 `chronista-hub-sdk` 追加）
 - 2026-12-09: spec 02 の Room group と membership 世代による購読再評価を追加。送信済みイベントだけを可視状態に反映し、再評価中の未送信撤回を保持する。
+- 2026-12-31 (`mem_1CiZJgGtSbVuYhRyCm7mrj`): `human` カードに `handle` / `displayName` を追加（protocol 0.19.0）し、在席中の変更を `update_human_identity` で反映。

@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.18.0" {
+protocol "chronista-hub" version="0.19.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -51,7 +51,7 @@ protocol "chronista-hub" version="0.18.0" {
     }
 
     channel "presence" from="client" lifetime="persistent" {
-        request "Upsert" description="Create or update a presence card bound to this channel. kind: human | machine | club-field. When the channel closes without Leave, the card stays in grace (default 60s). Errors come back as { error }." {
+        request "Upsert" description="Create or update a presence card bound to this channel. kind: human | machine | club-field. When the channel closes without Leave, the card stays in grace (default 60s). Human cards (here, in List and in Subscribe) carry display-only handle / displayName (0.19.0) taken from the user row, never from the request; keys are absent when unset, and id / owner stay the identity. Errors come back as { error }." {
             field "kind" type="string" required=#true
             field "id" type="string"
             field "owner" type="string"
@@ -68,6 +68,8 @@ protocol "chronista-hub" version="0.18.0" {
                 field "liveness" type="string" required=#true
                 field "graceUntil" type="json"
                 field "updatedAt" type="json" required=#true
+                field "handle" type="string"
+                field "displayName" type="string"
             }
         }
 

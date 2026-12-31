@@ -762,6 +762,8 @@ pub mod ops {
             sub: caller.sub.clone(),
             memberships,
             rooms,
+            handle: caller.handle.clone(),
+            display_name: caller.display_name.clone(),
         })
     }
 
@@ -1627,6 +1629,8 @@ pub mod ops {
                 visibility: p_vis,
                 audience: p_aud,
                 summary,
+                handle: None,
+                display_name: None,
             },
             session,
         );

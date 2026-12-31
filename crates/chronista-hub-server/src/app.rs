@@ -136,6 +136,9 @@ pub fn build_router_with_features(
             "/v1/presence/{kind}/{id}",
             axum::routing::delete(delete_presence),
         )
+        // 本人の名前の変更は在席中の human カードにも反映するため、Hub を持つ側に置く。
+        .route("/v1/me", axum::routing::patch(patch_me))
+        .route("/v1/me/handle", axum::routing::put(claim_handle))
         .with_state(PresenceState {
             app: state.clone(),
             hub: presence.clone(),
@@ -153,8 +156,7 @@ pub fn build_router_with_features(
         .route("/v1/tree/{handle}/{*path}", get(tree_by_path))
         .route("/v1/resources/{id}", get(resource_by_id))
         .route("/v1/apps", get(list_apps))
-        .route("/v1/me", get(me).patch(patch_me))
-        .route("/v1/me/handle", axum::routing::put(claim_handle))
+        .route("/v1/me", get(me))
         .route("/v1/users/{handle}", get(user_by_handle))
         .route("/v1/me/publishers", get(my_publishers))
         .route("/v1/users/{handle}/publications", get(publications_of))
@@ -626,11 +628,12 @@ where
 }
 
 async fn patch_me(
-    State(st): State<AppState>,
+    State(ps): State<PresenceState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let sub = match require_user(&st, &headers).await {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
         Ok(s) => s,
         Err(resp) => return Ok(*resp),
     };
@@ -640,12 +643,17 @@ async fn patch_me(
         Ok(r) => r,
         Err(_) => return bad("invalid JSON (only displayName is accepted)"),
     };
+    let _identity = ps.hub.identity_gate().write().await;
     let u = st.storage.ensure_user(&sub).await?;
     let Some(display_name) = req.display_name else {
-        return Ok(Json(me_json(&st, &u).await?).into_response());
+        return Ok(Json(me_json(st, &u).await?).into_response());
     };
     match crate::account::update_display_name(&st.storage, &u, display_name.as_deref()).await {
-        Ok(u) => Ok(Json(me_json(&st, &u).await?).into_response()),
+        Ok(u) => {
+            ps.hub
+                .update_human_identity(&u.usr_id, u.handle.clone(), u.display_name.clone());
+            Ok(Json(me_json(st, &u).await?).into_response())
+        }
         Err(e) if e.is::<crate::account::DisplayNameTooLong>() => bad(&e.to_string()),
         Err(e) => Err(e.into()),
     }
@@ -658,11 +666,12 @@ struct ClaimRequest {
 }
 
 async fn claim_handle(
-    State(st): State<AppState>,
+    State(ps): State<PresenceState>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, AppError> {
-    let sub = match require_user(&st, &headers).await {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
         Ok(s) => s,
         Err(resp) => return Ok(*resp),
     };
@@ -685,17 +694,20 @@ async fn claim_handle(
     };
     // 規則（初回 claim・改名・30 日固定・取り置き）は account::change_handle 一箇所。ここは HTTP の status に写すだけ。
     use crate::account::HandleChange;
+    let _identity = ps.hub.identity_gate().write().await;
     let mine = st.storage.ensure_user(&sub).await?;
     let first_claim = mine.handle.is_none();
     match crate::account::change_handle(&st.storage, mine, Some(&handle)).await? {
         HandleChange::Changed(u) => {
+            ps.hub
+                .update_human_identity(&u.usr_id, u.handle.clone(), u.display_name.clone());
             let status = if first_claim {
                 tracing::info!(handle, usr_id = %u.usr_id, "handle claimed");
                 StatusCode::CREATED
             } else {
                 StatusCode::OK
             };
-            Ok((status, Json(me_json(&st, &u).await?)).into_response())
+            Ok((status, Json(me_json(st, &u).await?)).into_response())
         }
         HandleChange::Taken => Ok((
             StatusCode::CONFLICT,
@@ -1163,6 +1175,7 @@ async fn put_presence(
             ))));
         }
     };
+    let _identity = ps.hub.identity_gate().read().await;
     let caller = resolve_caller(&st.storage, &sub).await?;
     let input = match resolve_upsert(
         &st.storage,

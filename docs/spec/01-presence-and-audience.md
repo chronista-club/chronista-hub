@@ -58,6 +58,7 @@ Hub が「いま誰が・どの VP machine が・どの Club field が居るか�
 ### REQ-PRESENCE-005: オーナー主権
 
 - `human` のカードは呼び出し本人のものだけ。`machine` / `club-field` のオーナーは本人、または本人が membership（`owner` / `admin` / `member`）を持つ団体。
+- `human` のカードには、Hub が本人の `@handle` と表示名（`handle` / `displayName`、未設定なら省略）を添える。表示専用で、クライアントは指定できない。在席中に変えると購読者へ届く。
 - 別オーナーのアクティブなカードや、別オーナーが登録済みの `vp-node` の `node_id` への上書き・退出は拒否する。
 
 ### REQ-PRESENCE-006: 入力の上限

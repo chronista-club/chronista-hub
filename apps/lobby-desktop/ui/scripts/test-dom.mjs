@@ -1374,6 +1374,77 @@ export async function runDomTests() {
           },
         });
 
+        // Room / Org で引けない他人も、カードの displayName / handle だけで名乗れる（mem_1CiZJgGtSbVuYhRyCm7mrj）
+        const strangers = [
+          { id: "usr_XSPboth", displayName: " Carol Doe ", handle: "carol", label: "Carol Doe (@carol)", name: "Carol Doe", initials: "CD" },
+          { id: "usr_XSPhandle", displayName: "  ", handle: "dave", label: "@dave", name: "@dave", initials: "DA" },
+          { id: "usr_XSPname", displayName: "Erin", handle: null, label: "Erin", name: "Erin", initials: "ER" },
+          { id: "usr_XSPnone", label: "名前未設定", name: "名前未設定", initials: "?" },
+        ];
+        await pushState({
+          snapshot: {
+            ...state.snapshot,
+            humans: [
+              ...savedHumansWithBob,
+              ...strangers.map(({ id, displayName, handle }) => ({
+                id,
+                owner: id,
+                visibility: "public",
+                audience: null,
+                liveness: "connected",
+                graceUntil: null,
+                updatedAt: 100,
+                summary: {},
+                ...(displayName === undefined ? {} : { displayName }),
+                ...(handle === undefined ? {} : { handle }),
+              })),
+            ],
+          },
+        });
+        for (const s of strangers) {
+          const row = document.querySelector('[data-testid="human-' + s.id + '"]');
+          assert(
+            row?.querySelector(".lobby-roster-primary")?.textContent?.trim() === s.label,
+            "People row label for " + s.id + ": " + row?.textContent,
+          );
+          click('[data-testid="human-' + s.id + '"]');
+          await tick();
+          const popover = document.querySelector('[data-testid="user-profile-popover"]');
+          const text = popover?.textContent ?? "";
+          assert(
+            popover?.querySelector(".lobby-profile-name")?.textContent?.trim() === s.name,
+            "Profile name for " + s.id + ": " + text,
+          );
+          assert(
+            (popover?.querySelector('[data-testid="other-profile-handle"]')?.textContent?.trim() ?? null) ===
+              (s.id === "usr_XSPboth" ? "@carol" : null),
+            "Profile shows @handle on its own line only next to a display name: " + text,
+          );
+          assert(
+            popover?.querySelector('[data-testid="profile-avatar"]')?.textContent?.trim() === s.initials,
+            "Profile initials for " + s.id + ": " + text,
+          );
+          assert(text.includes("オンライン"), "Profile keeps the liveness line: " + text);
+          assert(
+            !(row?.textContent + text + popover?.getAttribute("aria-label")).includes("XSP"),
+            "Raw usr_ id never reaches the screen or the dialog label: " + text,
+          );
+          const door = popover?.querySelector('[data-testid="open-front-door-full-btn"]');
+          assert(!!door === !!s.handle, "Front door button follows the handle for " + s.id);
+          if (s.handle) {
+            assert(door?.textContent?.includes("/@" + s.handle), "Front door label: " + door?.textContent);
+            click('[data-testid="open-front-door-full-btn"]');
+            await tick();
+            assert(
+              commands.at(-1)?.cmd === "openFrontDoorWeb" && commands.at(-1)?.handle === s.handle,
+              "Front door opens /@" + s.handle,
+            );
+          }
+          click('[data-testid="close-profile-popover"]');
+          await tick();
+        }
+        await pushState({ snapshot: { ...state.snapshot, humans: savedHumansWithBob } });
+
         // 発言者は senderHandle → 自分 → メンバー → ID の順（usr_XXX を生で出さない）
         const senderOf = (seq: number) =>
           document.querySelector('[data-testid="msg-sender-' + seq + '"]')?.textContent?.trim();

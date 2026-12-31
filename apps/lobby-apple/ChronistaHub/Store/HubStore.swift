@@ -851,6 +851,11 @@ public final class HubStore: ObservableObject {
            let handle = profile.handle, !handle.isEmpty {
             return handle
         }
+        if let handle = HubDisplayNames.trimmed(
+            snapshot.humans.first(where: { $0.id == usrId })?.handle
+        ) {
+            return handle
+        }
         if let detail = hostState.activeRoomDetail {
             if let handle = detail.members.first(where: { $0.memberUser == usrId })?.memberHandle,
                !handle.isEmpty {
@@ -882,6 +887,14 @@ public final class HubStore: ObservableObject {
         return nil
     }
 
+    func humanIdentity(_ entry: AppleHumanEntry) -> HumanIdentity {
+        HumanIdentity(
+            displayName: entry.displayName,
+            handle: entry.handle,
+            fallbackHandle: knownHandle(forUsrId: entry.id)
+        )
+    }
+
     public func humanLabel(_ entry: AppleHumanEntry) -> String {
         if let profile = me, entry.id == profile.usrId {
             if let name = profile.displayName, !name.isEmpty, let handle = profile.handle, !handle.isEmpty {
@@ -891,10 +904,7 @@ public final class HubStore: ObservableObject {
             if let name = profile.displayName, !name.isEmpty { return name }
             return "自分"
         }
-        if let handle = knownHandle(forUsrId: entry.id) {
-            return "@\(handle)"
-        }
-        return entry.id
+        return humanIdentity(entry).label
     }
 
     public func openHumanProfile(_ entry: AppleHumanEntry) {

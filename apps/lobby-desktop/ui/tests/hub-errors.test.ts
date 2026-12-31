@@ -246,5 +246,20 @@ describe("describeHeaderStatusPill & profile helpers", () => {
         activeRoom: null,
       }),
     ).toBe("bob");
+    const none = { me: null, activeRoomDetail: null, orgDetails: {}, activeRoom: null };
+    const card = {
+      id: "usr_carol",
+      owner: "usr_carol",
+      visibility: "public" as const,
+      audience: null,
+      liveness: "connected" as const,
+      graceUntil: null,
+      updatedAt: 1,
+      summary: {},
+    };
+    expect(
+      knownHandleForUser("usr_carol", { ...none, humans: [{ ...card, handle: " carol " }] }),
+    ).toBe("carol");
+    expect(knownHandleForUser("usr_carol", { ...none, humans: [card] })).toBeNull();
   });
 });
