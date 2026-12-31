@@ -275,6 +275,9 @@ pub struct PresenceUpsert {
     pub visibility: Visibility,
     pub audience: Audience,
     pub summary: PresenceSummary,
+    // human だけが持つ表示名。呼び出し手の user 行から詰め、クライアントの申告は受け取らない。
+    pub handle: Option<String>,
+    pub display_name: Option<String>,
 }
 
 // 認証済みの呼び出し手。JWT の sub は creo_sub であり、Hub の owner / audience は usr_id で持つ。
@@ -284,6 +287,8 @@ pub struct Caller {
     pub sub: String,
     pub memberships: Vec<(String, String)>,
     pub rooms: BTreeSet<String>,
+    pub handle: Option<String>,
+    pub display_name: Option<String>,
 }
 
 impl Caller {
@@ -295,6 +300,8 @@ impl Caller {
             sub: String::new(),
             memberships: Vec::new(),
             rooms: BTreeSet::new(),
+            handle: None,
+            display_name: None,
         }
     }
 
@@ -349,6 +356,8 @@ pub async fn resolve_caller(storage: &Storage, sub: &str) -> anyhow::Result<Call
         usr_id: me.usr_id,
         sub: sub.to_string(),
         memberships,
+        handle: me.handle,
+        display_name: me.display_name,
     })
 }
 
@@ -560,6 +569,10 @@ pub async fn resolve_upsert(
         Ok(s) => s,
         Err(e) => return Ok(Err(e)),
     };
+    let (handle, display_name) = match kind {
+        PresenceKind::Human => (caller.handle.clone(), caller.display_name.clone()),
+        PresenceKind::Machine | PresenceKind::ClubField => (None, None),
+    };
     Ok(Ok(PresenceUpsert {
         kind,
         id,
@@ -567,6 +580,8 @@ pub async fn resolve_upsert(
         visibility,
         audience,
         summary,
+        handle,
+        display_name,
     }))
 }
 
@@ -637,6 +652,8 @@ struct Entry {
     visibility: Visibility,
     audience: Audience,
     summary: PresenceSummary,
+    handle: Option<String>,
+    display_name: Option<String>,
     streams: HashSet<SessionId>,
     lease_until: Option<Instant>,
     last_end: Option<Instant>,
@@ -821,6 +838,8 @@ impl PresenceHub {
             visibility: input.visibility,
             audience: Audience::default(),
             summary: input.summary.clone(),
+            handle: None,
+            display_name: None,
             streams: HashSet::new(),
             lease_until: None,
             last_end: None,
@@ -830,6 +849,8 @@ impl PresenceHub {
         entry.visibility = input.visibility;
         entry.audience = audience;
         entry.summary = input.summary;
+        entry.handle = input.handle;
+        entry.display_name = input.display_name;
         entry.updated_at = now;
         match session {
             Session::Lease => entry.lease_until = Some(now + self.inner.cfg.lease),
@@ -841,6 +862,30 @@ impl PresenceHub {
             .liveness_at(now, self.inner.cfg.grace)
             .unwrap_or(Liveness::Connected);
         self.card_json(&key, entry, liveness, true)
+    }
+
+    /// 本人の改名・表示名変更を、在席中（猶予を含む）の human カードへ反映する。
+    /// 在席の更新ではないので `updatedAt` と lease は動かさない。
+    pub fn update_human_identity(
+        &self,
+        usr_id: &str,
+        handle: Option<String>,
+        display_name: Option<String>,
+    ) {
+        let now = Instant::now();
+        let mut map = self.lock();
+        let mut changed = sweep(&mut map, now, self.inner.cfg.grace);
+        if let Some(e) = map.get_mut(&(PresenceKind::Human, usr_id.to_string()))
+            && (e.handle != handle || e.display_name != display_name)
+        {
+            e.handle = handle;
+            e.display_name = display_name;
+            changed = true;
+        }
+        drop(map);
+        if changed {
+            self.bump();
+        }
     }
 
     pub fn leave(
@@ -964,6 +1009,13 @@ impl PresenceHub {
         });
         if let Liveness::Grace { until } = liveness {
             card["graceUntil"] = json!(self.ms(until));
+        }
+        if key.0 == PresenceKind::Human {
+            for (field, value) in [("handle", &e.handle), ("displayName", &e.display_name)] {
+                if let Some(v) = value.as_deref().filter(|v| !v.trim().is_empty()) {
+                    card[field] = json!(v);
+                }
+            }
         }
         // 共有相手の一覧は第三者に見せない。
         if is_owner {
@@ -1162,6 +1214,8 @@ mod tests {
             visibility: vis,
             audience: aud,
             summary,
+            handle: None,
+            display_name: None,
         }
     }
 
@@ -1293,6 +1347,8 @@ mod tests {
             visibility: Visibility::Public,
             audience: Audience::default(),
             summary: PresenceSummary::Human(HumanSummary::default()),
+            handle: None,
+            display_name: None,
             streams: HashSet::from([1]),
             lease_until: None,
             last_end: None,
@@ -1474,6 +1530,55 @@ mod tests {
             hub.owner_of(PresenceKind::Machine, "nd_a").as_deref(),
             Some(ALICE)
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn identity_updates_reach_connected_and_grace_cards_only_when_changed() {
+        let hub = hub();
+        let anon = ViewerContext::anonymous();
+        let some = |s: &str| Some(s.to_string());
+        let s = hub.new_session();
+        let mut input = card(
+            PresenceKind::Human,
+            ALICE,
+            ALICE,
+            Visibility::Public,
+            Audience::default(),
+        );
+        input.handle = some("alice");
+        input.display_name = some("  ");
+        hub.upsert(input, Session::Stream(s)).unwrap();
+        hub.upsert(machine("nd_a", ALICE, Visibility::Public), Session::Lease)
+            .unwrap();
+
+        let mut sub = hub.subscribe(None);
+        let first = sub.snapshot(&anon);
+        assert_eq!(first[0]["handle"], "alice");
+        assert!(
+            first[0].get("displayName").is_none(),
+            "blank names are omitted"
+        );
+
+        hub.update_human_identity(ALICE, some("alice"), some("Alice"));
+        let events = sub.reconcile(&anon);
+        assert_eq!(events.len(), 1, "the machine card is untouched: {events:?}");
+        let PresenceEvent::Upserted(named) = &events[0] else {
+            panic!("expected upserted: {events:?}");
+        };
+        assert_eq!(named["displayName"], "Alice");
+        assert_eq!(named["updatedAt"], first[0]["updatedAt"]);
+
+        let version = *hub.mailbox_watch().borrow();
+        hub.update_human_identity(ALICE, some("alice"), some("Alice"));
+        hub.update_human_identity(BOB, some("bob"), None);
+        assert_eq!(*hub.mailbox_watch().borrow(), version, "no-ops do not wake");
+
+        hub.end_session(s);
+        hub.update_human_identity(ALICE, some("alice2"), None);
+        let list = hub.list_visible(&anon, Some(PresenceKind::Human));
+        assert_eq!(list[0]["liveness"], "grace");
+        assert_eq!(list[0]["handle"], "alice2");
+        assert!(list[0].get("displayName").is_none());
     }
 
     #[tokio::test(start_paused = true)]

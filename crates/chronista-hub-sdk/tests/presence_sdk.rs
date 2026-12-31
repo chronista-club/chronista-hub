@@ -8,8 +8,8 @@ use anyhow::Result;
 use base64::Engine;
 use chronista_hub_sdk::{
     Audience, ClubFieldSummary, HttpPresenceClient, HumanSummary, Liveness, MachineSummary,
-    PresenceDelta, PresenceKind, PresenceStreamEvent, PresenceSummary, PresenceUpsertRequest,
-    UnisonPresenceSession, UnisonPresenceSubscription, Visibility,
+    PresenceCard, PresenceDelta, PresenceKind, PresenceStreamEvent, PresenceSummary,
+    PresenceUpsertRequest, UnisonPresenceSession, UnisonPresenceSubscription, Visibility,
 };
 use chronista_hub_server::app::{AppState, build_router_with_presence};
 use chronista_hub_server::auth::StubVerifier;
@@ -102,6 +102,21 @@ impl LiveHub {
         self.unison_handle.shutdown().await?;
         Ok(())
     }
+}
+
+#[test]
+fn presence_card_reads_the_identity_and_accepts_older_hubs() {
+    let mut raw = json!({
+        "kind": "human", "id": "usr_a", "owner": "usr_a", "visibility": "public",
+        "summary": {}, "liveness": "connected", "updatedAt": 1,
+    });
+    let old = PresenceCard::from_value(raw.clone()).unwrap();
+    assert_eq!((old.handle, old.display_name), (None, None));
+    raw["handle"] = json!("alice");
+    raw["displayName"] = json!("Alice");
+    let card = PresenceCard::from_value(raw).unwrap();
+    assert_eq!(card.handle.as_deref(), Some("alice"));
+    assert_eq!(card.display_name.as_deref(), Some("Alice"));
 }
 
 #[tokio::test]

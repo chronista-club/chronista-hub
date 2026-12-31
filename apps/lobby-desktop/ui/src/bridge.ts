@@ -53,7 +53,11 @@ export interface RosterEntry<TSummary> {
   summary: TSummary;
 }
 
-export type HumanEntry = RosterEntry<HumanSummary>;
+export interface HumanEntry extends RosterEntry<HumanSummary> {
+  // 表示専用（protocol 0.19.0）。未設定・旧 Hub ではキーごと無い。同一性は id で判定する。
+  handle?: string | null;
+  displayName?: string | null;
+}
 export type MachineEntry = RosterEntry<MachineSummary>;
 export type FieldEntry = RosterEntry<ClubFieldSummary>;
 
@@ -731,10 +735,34 @@ export function avatarInitials(
     : "?";
 }
 
+export interface HumanIdentity {
+  displayName: string | null;
+  handle: string | null;
+}
+
+/** カードの名前を正とし、handle が無いとき（旧 Hub）だけ `fallbackHandle` で補う。 */
+export function humanIdentity(
+  entry: HumanEntry,
+  fallbackHandle: string | null,
+): HumanIdentity {
+  return {
+    displayName: entry.displayName?.trim() || null,
+    handle: entry.handle?.trim() || fallbackHandle,
+  };
+}
+
+/** 他人の 1 行表示。名前が分からなくても生の `usr_...` は出さない。 */
+export function humanIdentityLabel({ displayName, handle }: HumanIdentity): string {
+  if (displayName && handle) return `${displayName} (@${handle})`;
+  if (handle) return `@${handle}`;
+  return displayName ?? "名前未設定";
+}
+
 export function knownHandleForUser(
   usrId: string,
   ctx: {
     me: MeProfile | null;
+    humans?: readonly HumanEntry[];
     activeRoomDetail: RoomDetail | null;
     orgDetails: Readonly<Record<string, OrganizationDetail>>;
     activeRoom: ActiveRoom | null;
@@ -744,6 +772,8 @@ export function knownHandleForUser(
   if (ctx.me && ctx.me.usrId === usrId && ctx.me.handle) {
     return ctx.me.handle;
   }
+  const online = ctx.humans?.find((h) => h.id === usrId)?.handle?.trim();
+  if (online) return online;
   if (ctx.activeRoomDetail) {
     const m = ctx.activeRoomDetail.members.find((x) => x.memberUser === usrId);
     if (m?.memberHandle) return m.memberHandle;

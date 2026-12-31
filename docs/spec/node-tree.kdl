@@ -883,6 +883,9 @@ presence {
         field "liveness"   enum-ref="presence.liveness"
         field "graceUntil" int
         field "updatedAt"  int
+        // 0.19.0 (additive): 表示専用。 user 行から Hub が添え、 要求の値は受け取らない。 未設定はキーごと省く
+        field "handle"      string only-kind="human" from="user.handle"
+        field "displayName" string only-kind="human" from="user.display_name"
     }
     summary kind="human" {
         field "app"        string max-length=256
@@ -902,7 +905,7 @@ presence {
         field "endpoint"  string max-length=256
     }
     // 0.15.0 (breaking、 migration 019): Machine 語彙へ統一 — kind "machine"、 summary hasMachineAgent、 audience.machines (CHANGELOG 参照)
-    unison-channel "presence" protocol-version="0.15.0" {
+    unison-channel "presence" protocol-version="0.19.0" {
         request "Upsert"
         request "Leave"
         request "List"

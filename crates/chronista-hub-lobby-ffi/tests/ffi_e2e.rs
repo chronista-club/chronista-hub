@@ -409,10 +409,12 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         .await?;
     drain
         .wait_state("own presence visible in humans roster", |s| {
-            s.snapshot
-                .humans
-                .iter()
-                .any(|h| h.id == usr_id && h.status_text.as_deref() == Some("Vision Pro で開発中"))
+            s.snapshot.humans.iter().any(|h| {
+                h.id == usr_id
+                    && h.status_text.as_deref() == Some("Vision Pro で開発中")
+                    && h.handle.as_deref() == Some("vision-mito")
+                    && h.display_name.as_deref() == Some("Mito Spatial")
+            })
         })
         .await?;
 

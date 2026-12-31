@@ -26,6 +26,8 @@ import type {
 import {
   atHandle,
   avatarInitials,
+  humanIdentity,
+  humanIdentityLabel,
   canManageField,
   canManageOrg,
   defaultPresenceGroups,
@@ -783,6 +785,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const knownHandle = (usrId: string): string | null =>
     knownHandleForUser(usrId, {
       me: me(),
+      humans: snapshot().humans,
       activeRoomDetail: hostState().activeRoomDetail,
       orgDetails: hostState().orgDetails,
       activeRoom: snapshot().activeRoom,
@@ -798,8 +801,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
       if (profile.displayName) return profile.displayName;
       return "自分";
     }
-    const handle = knownHandle(entry.id);
-    return handle ? `@${handle}` : entry.id;
+    return humanIdentityLabel(humanIdentity(entry, knownHandle(entry.id)));
   };
 
   const openHumanProfile = (
@@ -3086,9 +3088,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 fallback={
                   <Show when={activeOtherProfile()}>
                     {(entry) => {
-                      const handle = () => knownHandle(entry().id);
+                      const identity = () =>
+                        humanIdentity(entry(), knownHandle(entry().id));
                       const validHandle = () => {
-                        const h = handle();
+                        const h = identity().handle;
                         return h && isValidCanonicalHandle(h) ? h : null;
                       };
                       const statusSummary = () =>
@@ -3104,12 +3107,32 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                 class="lobby-avatar"
                                 data-testid="profile-avatar"
                               >
-                                {avatarInitials(null, handle(), entry().id)}
+                                {avatarInitials(
+                                  identity().displayName,
+                                  identity().handle,
+                                  "",
+                                )}
                               </span>
                               <div class="lobby-profile-who">
                                 <span class="lobby-profile-name">
-                                  {handle() ? `@${handle()}` : entry().id}
+                                  {identity().displayName ??
+                                    humanIdentityLabel(identity())}
                                 </span>
+                                <Show
+                                  when={
+                                    identity().displayName && identity().handle
+                                  }
+                                  keyed
+                                >
+                                  {(h) => (
+                                    <span
+                                      class="lobby-profile-handle"
+                                      data-testid="other-profile-handle"
+                                    >
+                                      @{h}
+                                    </span>
+                                  )}
+                                </Show>
                                 <span class="lobby-profile-handle">
                                   {entry().liveness === "connected"
                                     ? "オンライン"

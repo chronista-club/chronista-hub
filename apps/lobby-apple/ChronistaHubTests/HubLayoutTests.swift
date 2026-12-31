@@ -307,14 +307,27 @@ final class HubLayoutTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "サウンド調整中"
+            statusText: "サウンド調整中",
+            handle: nil,
+            displayName: nil
         )
-        let otherSheet = UIHostingController(rootView:
-            UserProfileSheet(store: store, subject: .other(otherEntry))
-                .creoTheme(.oldschoolDark)
-        )
-        let otherSize = otherSheet.sizeThatFits(in: CGSize(width: 375, height: 420))
-        XCTAssertLessThanOrEqual(otherSize.width, 376)
+        let longName = String(repeating: "長い表示名", count: 16)
+        for (displayName, handle) in [
+            (longName, String(repeating: "a", count: 31)),
+            (nil, "mito"),
+            ("みと", nil),
+            (nil, nil)
+        ] as [(String?, String?)] {
+            var entry = otherEntry
+            entry.displayName = displayName
+            entry.handle = handle
+            let otherSheet = UIHostingController(rootView:
+                UserProfileSheet(store: store, subject: .other(entry))
+                    .creoTheme(.oldschoolDark)
+            )
+            let otherSize = otherSheet.sizeThatFits(in: CGSize(width: 375, height: 420))
+            XCTAssertLessThanOrEqual(otherSize.width, 376)
+        }
 
         await store.shutdown()
     }

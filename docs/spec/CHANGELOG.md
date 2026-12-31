@@ -4,6 +4,18 @@
 
 ## [Unreleased]
 
+在席カードに本人の表示名を添え、`People` 一覧と別ユーザープロフィールで生の `usr_...` が出る不具合を修正（[spec 01](./01-presence-and-audience.md)、`mem_1CiZJgGtSbVuYhRyCm7mrj`）。REST・Unison とも additive、DB migration なし。
+
+### Added
+
+- Unison protocol **`0.19.0`**（additive・後方互換）: `human` の Presence カードのトップレベルに表示専用の `handle` / `displayName` を追加（`presence.Upsert` / `List` / `Subscribe`、`GET /v1/presence`、`GET /v1/presence/events`、FrontDoor の `presence`）。Hub が `user` 行から添え、クライアントは指定できない（`summary` を含め 400）。未設定ならキーごと省き、`machine` / `club-field` には載せない。`id` / `owner`（`usr_id`）は同一性・認可の正本のまま。
+- 在席中（猶予を含む）に表示名・`@handle` を変えると（`PATCH /v1/me`、`PUT /v1/me/handle`、`account.UpdateDisplayName` / `ClaimInitialHandle` / `ChangeHandle`）、購読者へ `upserted` を送る。
+- SDK `PresenceCard`、lobby core `HumanEntry`、lobby FFI `AppleHumanEntry` に `handle` / `display_name`（旧 Hub では `None`）。
+
+### Fixed
+
+- Desktop・iPhone / iPad / visionOS の `People` 一覧と別ユーザープロフィールは、Channel / Organization を開いていなくても `表示名 (@handle)` → `@handle` → `表示名` → `名前未設定` の順で名前を出し、`/@<handle>` 玄関ボタンも表示する。
+
 ### 0.21.0 — 2026-12-30
 
 初期公開向けに 3 面（Web・Desktop・iOS/visionOS）共通の `Fields` UI フィーチャーフラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`（既定 `false`）を導入し、`hub_protocol.kdl` の `rooms.GetRoom` 応答スキーマ（`slug` / `isPublic` / `kind`）を実装に合わせて明文化（[spec 07](./07-fields.md)、`mem_1CiXPBtgGanDF48EEtqdZ1`、`mem_1CiXPBZtAuLH714xSMb839`）。Unison ワイヤ動作・REST・DB は不変。

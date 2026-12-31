@@ -441,6 +441,88 @@ mod http {
         assert_eq!(mine[0]["id"], alice);
     }
 
+    // mem_1CiZJgGtSbVuYhRyCm7mrj: 名前はサーバーが本人の行から添える。クライアントの申告は使わない。
+    #[tokio::test]
+    async fn human_cards_carry_the_server_side_identity_and_follow_changes() {
+        let h = hub().await;
+        let public = |kind: &str| json!({ "kind": kind, "visibility": "public" });
+        let (status, card) = h.put("sub|alice", public("human")).await;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        for key in ["handle", "displayName"] {
+            assert!(card.get(key).is_none(), "unset {key} is omitted: {card}");
+        }
+
+        let mut bob = h.sse(Some("sub|bob")).await;
+        assert_eq!(bob.next().await.0, "snapshot");
+
+        let steps = [
+            (
+                "PATCH",
+                "/v1/me",
+                json!({ "displayName": "Alice" }),
+                json!([null, "Alice"]),
+            ),
+            (
+                "PUT",
+                "/v1/me/handle",
+                json!({ "handle": "alice" }),
+                json!(["alice", "Alice"]),
+            ),
+            (
+                "PUT",
+                "/v1/me/handle",
+                json!({ "handle": "alice2" }),
+                json!(["alice2", "Alice"]),
+            ),
+            (
+                "PATCH",
+                "/v1/me",
+                json!({ "displayName": null }),
+                json!(["alice2", null]),
+            ),
+        ];
+        for (method, uri, body, want) in steps {
+            let (status, v) = h.call(method, uri, Some("sub|alice"), Some(body)).await;
+            assert!(status.is_success(), "{status} {v}");
+            let (event, card) = bob.next().await;
+            assert_eq!(event, "upserted");
+            assert_eq!(json!([card["handle"], card["displayName"]]), want, "{card}");
+            assert_eq!(card["id"], card["owner"], "usr_id stays the identity");
+        }
+
+        let mut machine = public("machine");
+        machine["id"] = json!("nd_a");
+        h.put("sub|alice", machine).await;
+        let cards = h.list(None).await;
+        assert_eq!(cards.len(), 2);
+        for card in cards {
+            if card["kind"] == "human" {
+                assert_eq!(card["handle"], "alice2");
+                assert!(card.get("displayName").is_none(), "{card}");
+            } else {
+                assert!(card.get("handle").is_none() && card.get("displayName").is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_client_cannot_supply_the_identity_of_a_human_card() {
+        let h = hub().await;
+        for key in ["handle", "displayName"] {
+            let (status, v) = h
+                .put(
+                    "sub|alice",
+                    json!({ "kind": "human", "summary": { key: "mallory" } }),
+                )
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "summary.{key}: {v}");
+            let (status, v) = h
+                .put("sub|alice", json!({ "kind": "human", key: "mallory" }))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {v}");
+        }
+    }
+
     #[tokio::test]
     async fn a_human_presence_describes_only_the_caller() {
         let h = hub().await;
@@ -973,6 +1055,61 @@ mod unison_surface {
         );
         alice.disconnect().await?;
         carol.disconnect().await?;
+        handle.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_changes_reach_presence_subscribers() -> Result<()> {
+        let (handle, addr, _st) = spawn(PresenceConfig::default()).await?;
+        let alice = client(&addr, Some("sub|alice")).await?;
+        let a: UnisonChannel = alice.open_channel("presence").await?;
+        let account: UnisonChannel = alice.open_channel("account").await?;
+        let card = req(
+            &a,
+            "Upsert",
+            json!({ "kind": "human", "visibility": "public" }),
+        )
+        .await?;
+        assert!(card.get("handle").is_none() && card.get("displayName").is_none());
+
+        let bob = client(&addr, Some("sub|bob")).await?;
+        let b: UnisonChannel = bob.open_channel("presence").await?;
+        req(&b, "Subscribe", json!({ "kind": "human" })).await?;
+
+        for (method, body, want) in [
+            (
+                "UpdateDisplayName",
+                json!({ "display_name": "Alice" }),
+                json!([null, "Alice"]),
+            ),
+            (
+                "ClaimInitialHandle",
+                json!({ "handle": "alice" }),
+                json!(["alice", "Alice"]),
+            ),
+            (
+                "ChangeHandle",
+                json!({ "handle": "alice2" }),
+                json!(["alice2", "Alice"]),
+            ),
+        ] {
+            let me = req(&account, method, body).await?;
+            assert!(me.get("error").is_none(), "{method}: {me}");
+            let ev = timeout(WAIT, b.recv()).await??;
+            assert_eq!(ev.method, "upserted", "{method}");
+            let card = ev.payload_as_value()?;
+            assert_eq!(json!([card["handle"], card["displayName"]]), want, "{card}");
+        }
+
+        let listed = list(&b).await?;
+        assert_eq!(listed[0]["handle"], "alice2");
+        assert_eq!(listed[0]["displayName"], "Alice");
+        let snap = req(&b, "Subscribe", json!({ "kind": "human" })).await?;
+        assert_eq!(snap["presence"], json!(listed));
+
+        alice.disconnect().await?;
+        bob.disconnect().await?;
         handle.shutdown().await?;
         Ok(())
     }

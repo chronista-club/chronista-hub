@@ -877,7 +877,9 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "オンライン"
+            statusText: "オンライン",
+            handle: nil,
+            displayName: nil
         )
         store.openHumanProfile(otherBeforeLogout)
         XCTAssertNotNil(store.activeOtherProfile)
@@ -985,7 +987,9 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "作業中"
+            statusText: "作業中",
+            handle: nil,
+            displayName: nil
         )
         let mitoEntry = AppleHumanEntry(
             id: "usr_mito",
@@ -996,7 +1000,9 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "サウンド調整中"
+            statusText: "サウンド調整中",
+            handle: nil,
+            displayName: nil
         )
         let unknownEntry = AppleHumanEntry(
             id: "usr_guest",
@@ -1007,14 +1013,16 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: nil
+            statusText: nil,
+            handle: nil,
+            displayName: nil
         )
 
         XCTAssertEqual(store.knownHandle(forUsrId: "usr_mito"), "mito")
         XCTAssertNil(store.knownHandle(forUsrId: "usr_guest"))
         XCTAssertEqual(store.humanLabel(selfEntry), "Mako (@mako)")
         XCTAssertEqual(store.humanLabel(mitoEntry), "@mito")
-        XCTAssertEqual(store.humanLabel(unknownEntry), "usr_guest")
+        XCTAssertEqual(store.humanLabel(unknownEntry), "名前未設定")
 
         store.openHumanProfile(mitoEntry)
         XCTAssertEqual(store.activeOtherProfile?.id, "usr_mito")
@@ -1034,6 +1042,56 @@ final class HubStoreTests: XCTestCase {
         store.openHumanProfile(selfEntry)
         XCTAssertTrue(store.showSelfProfile)
         XCTAssertNil(store.activeOtherProfile)
+
+        await store.shutdown()
+    }
+
+    // mem_1CiZJgGtSbVuYhRyCm7mrj: Room / Org を開いていなくても、カードの名前だけで他人が名乗れる。
+    func testOtherHumanIdentityComesFromThePresenceCardWithoutRoomOrOrgDetails() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+
+        func entry(_ id: String, displayName: String?, handle: String?) -> AppleHumanEntry {
+            AppleHumanEntry(
+                id: id,
+                owner: id,
+                visibility: .public,
+                audience: nil,
+                liveness: .connected,
+                graceUntil: nil,
+                updatedAt: 1,
+                app: nil,
+                statusText: nil,
+                handle: handle,
+                displayName: displayName
+            )
+        }
+        let both = entry("usr_XSP1", displayName: " Carol Doe ", handle: "carol")
+        let handleOnly = entry("usr_XSP2", displayName: "  ", handle: " dave ")
+        let nameOnly = entry("usr_XSP3", displayName: "Erin", handle: nil)
+        let neither = entry("usr_XSP4", displayName: nil, handle: "")
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.humans = [both, handleOnly, nameOnly, neither]
+        store.applyHostState(state)
+
+        let expected: [(AppleHumanEntry, String, String, String?, String, String?)] = [
+            (both, "Carol Doe (@carol)", "Carol Doe", "@carol", "CD", "carol"),
+            (handleOnly, "@dave", "@dave", nil, "DA", "dave"),
+            (nameOnly, "Erin", "Erin", nil, "ER", nil),
+            (neither, "名前未設定", "名前未設定", nil, "?", nil)
+        ]
+        for (entry, label, primary, secondary, initials, handle) in expected {
+            let identity = store.humanIdentity(entry)
+            XCTAssertEqual(store.humanLabel(entry), label)
+            XCTAssertEqual(identity.primary, primary)
+            XCTAssertEqual(identity.secondary, secondary)
+            XCTAssertEqual(identity.initials, initials)
+            XCTAssertEqual(identity.handle, handle)
+            XCTAssertEqual(store.knownHandle(forUsrId: entry.id), handle)
+        }
 
         await store.shutdown()
     }

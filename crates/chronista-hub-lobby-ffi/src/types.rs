@@ -202,6 +202,8 @@ pub struct AppleHumanEntry {
     pub updated_at: i64,
     pub app: Option<String>,
     pub status_text: Option<String>,
+    pub handle: Option<String>,
+    pub display_name: Option<String>,
 }
 
 impl From<HumanEntry> for AppleHumanEntry {
@@ -216,6 +218,8 @@ impl From<HumanEntry> for AppleHumanEntry {
             updated_at: v.updated_at,
             app: v.summary.app,
             status_text: v.summary.status_text,
+            handle: v.handle,
+            display_name: v.display_name,
         }
     }
 }
