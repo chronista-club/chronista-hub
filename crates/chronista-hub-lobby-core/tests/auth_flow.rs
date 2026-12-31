@@ -101,7 +101,70 @@ async fn loopback_login_exchanges_refreshes_and_requires_login_after_revocation(
     ))
     .await?;
     assert_eq!(page.status(), 200);
+    assert_eq!(
+        page.headers()
+            .get("referrer-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-referrer")
+    );
+    assert_eq!(
+        page.headers()
+            .get("cache-control")
+            .and_then(|v| v.to_str().ok()),
+        Some("no-store")
+    );
+    assert_eq!(
+        page.headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    assert_eq!(
+        page.headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok()),
+        Some(
+            "default-src 'none'; style-src 'unsafe-inline'; img-src data:; frame-ancestors 'none'"
+        )
+    );
+    let page_len: usize = page
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let page_body = page.text().await?;
+    assert_eq!(page_len, page_body.len());
+    assert!(page_body.contains("Chronista Hub にログインしました"));
+    assert!(!page_body.contains("c0de"));
     let callback = waiting.await??;
+
+    // An error callback renders the error page without echoing query parameters.
+    let err_cb = LoopbackCallback::bind(0).await?;
+    let err_redirect = err_cb.redirect_uri().to_string();
+    let err_waiter = tokio::spawn(err_cb.wait(Duration::from_secs(5)));
+    let err_page = reqwest::get(format!("{err_redirect}?error=access_denied")).await?;
+    assert_eq!(err_page.status(), 200);
+    assert_eq!(
+        err_page
+            .headers()
+            .get("x-content-type-options")
+            .and_then(|v| v.to_str().ok()),
+        Some("nosniff")
+    );
+    let err_len: usize = err_page
+        .headers()
+        .get("content-length")
+        .and_then(|v| v.to_str().ok())
+        .unwrap()
+        .parse()
+        .unwrap();
+    let err_body = err_page.text().await?;
+    assert_eq!(err_len, err_body.len());
+    assert!(err_body.contains("ログインが完了しませんでした"));
+    assert!(!err_body.contains("access_denied"));
+    let _ = err_waiter.await??;
 
     let tokens = auth.complete_login(&flow, &callback).await?;
     assert_eq!(tokens.access_token, "at-1");
