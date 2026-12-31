@@ -1046,10 +1046,6 @@ body,
   white-space: nowrap;
 }
 
-.lobby-profile-name[data-warn="true"] {
-  color: var(--color-semantic-warning);
-}
-
 .lobby-profile-handle {
   font-size: 0.75rem;
   color: var(--color-text-secondary);

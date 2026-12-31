@@ -239,8 +239,10 @@ public final class HubStore: ObservableObject {
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
     private var authSessionGen: UInt64 = 0
+    private var isLoggingOut: Bool = false
     internal var claimInitialHandleOverride: ((String) async throws -> Void)?
     internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
+    internal var logoutOverride: (() async throws -> Void)?
 
     public init(
         config: AppleHubConfig? = nil,
@@ -1114,6 +1116,7 @@ public final class HubStore: ObservableObject {
 
     private func resetDrafts() {
         authSessionGen &+= 1
+        isLoggingOut = false
         handleDraft = ""
         suggestedHandle = Self.generateHandlePhrase(excluding: suggestedHandle)
         onboardingDisplayNameDraft = ""
@@ -1385,11 +1388,20 @@ public final class HubStore: ObservableObject {
     }
 
     public func logout() {
+        authSessionGen &+= 1
+        isLoggingOut = true
+        isClaimingHandle = false
+        notice = nil
         activeStartingCallId = nil
         dismissWebAuthSession()
         Task {
+            defer { isLoggingOut = false }
             do {
-                try await controller.logout()
+                if let override = logoutOverride {
+                    try await override()
+                } else {
+                    try await controller.logout()
+                }
             } catch {
                 reportError(error)
             }
@@ -1410,7 +1422,7 @@ public final class HubStore: ObservableObject {
 
     public func claimInitialHandle() {
         let clean = Self.normalizeHandleDraft(handleDraft)
-        guard Self.isValidCanonicalHandle(clean), !isClaimingHandle else { return }
+        guard Self.isValidCanonicalHandle(clean), !isClaimingHandle, !isLoggingOut else { return }
         let displayName = onboardingDisplayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let gen = authSessionGen
         isClaimingHandle = true
@@ -1427,7 +1439,7 @@ public final class HubStore: ObservableObject {
                 } else {
                     try await controller.claimInitialHandle(handle: clean)
                 }
-                guard authSessionGen == gen, hostState.auth.status == .loggedIn else { return }
+                guard authSessionGen == gen, hostState.auth.status == .loggedIn, !isLoggingOut else { return }
                 handleDraft = ""
                 if !displayName.isEmpty {
                     do {
@@ -1436,16 +1448,16 @@ public final class HubStore: ObservableObject {
                         } else {
                             try await controller.updateDisplayName(displayName: displayName)
                         }
-                        guard authSessionGen == gen, hostState.auth.status == .loggedIn else { return }
+                        guard authSessionGen == gen, hostState.auth.status == .loggedIn, !isLoggingOut else { return }
                         onboardingDisplayNameDraft = ""
                     } catch {
-                        if authSessionGen == gen && hostState.auth.status == .loggedIn {
+                        if authSessionGen == gen && hostState.auth.status == .loggedIn && !isLoggingOut {
                             reportError(error)
                         }
                     }
                 }
             } catch {
-                if authSessionGen == gen && hostState.auth.status == .loggedIn {
+                if authSessionGen == gen && hostState.auth.status == .loggedIn && !isLoggingOut {
                     reportError(error)
                 }
             }

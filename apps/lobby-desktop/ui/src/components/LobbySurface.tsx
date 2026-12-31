@@ -1400,6 +1400,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     class="lobby-hub-menu-item lobby-hub-menu-item-danger"
                     data-testid="logout-btn"
                     onClick={() => {
+                      claimSessionGen += 1;
+                      claimInFlight = false;
+                      setIsClaimingHandle(false);
+                      setNotice(null);
                       setTopOverlay({ kind: "none" });
                       void props.bridge.send({ cmd: "logout" });
                     }}
@@ -1707,7 +1711,13 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     type="button"
                     class="lobby-btn lobby-btn-quiet"
                     data-testid="onboarding-logout"
-                    onClick={() => void props.bridge.send({ cmd: "logout" })}
+                    onClick={() => {
+                      claimSessionGen += 1;
+                      claimInFlight = false;
+                      setIsClaimingHandle(false);
+                      setNotice(null);
+                      void props.bridge.send({ cmd: "logout" });
+                    }}
                   >
                     別のアカウントでやり直す
                   </button>

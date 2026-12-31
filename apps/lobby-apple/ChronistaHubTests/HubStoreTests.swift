@@ -1273,31 +1273,88 @@ final class HubStoreTests: XCTestCase {
         XCTAssertFalse(store.isClaimingHandle)
         XCTAssertEqual(store.notice?.text, HubErrorText.forbidden)
 
-        // 5. Logout during in-flight claim throwing "session stopped" leaves notice == nil and skips updateDisplayName
+        // 5. Logout during in-flight claim using real controller ordering:
+        //    logout() starts -> claim throws "session stopped" BEFORE loggedOut is pushed -> loggedOut arrives.
         updatedNames.removeAll()
         var resumeLogoutClaim: CheckedContinuation<Void, any Error>?
+        var resumeLogout: CheckedContinuation<Void, any Error>?
         store.claimInitialHandleOverride = { _ in
             try await withCheckedThrowingContinuation { cont in
                 resumeLogoutClaim = cont
             }
         }
         store.updateDisplayNameOverride = { name in updatedNames.append(name) }
+        store.logoutOverride = {
+            try await withCheckedThrowingContinuation { cont in
+                resumeLogout = cont
+            }
+        }
         store.handleDraft = "clear-brook-hare"
         store.onboardingDisplayNameDraft = "SkipMe"
         store.claimInitialHandle()
         for _ in 0..<10 where resumeLogoutClaim == nil {
             await Task.yield()
         }
-        var loggedOutState = store.hostState
-        loggedOutState.auth = AppleAuthView(status: .loggedOut, attemptId: 2, error: nil)
-        loggedOutState.snapshot.me = nil
-        store.applyHostState(loggedOutState)
+        store.logout()
+        for _ in 0..<10 where resumeLogout == nil {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.hostState.auth.status, .loggedIn, "loggedOut push has not arrived yet")
         XCTAssertFalse(store.isClaimingHandle)
         resumeLogoutClaim?.resume(throwing: AppleFfiError.InvalidState(message: "session stopped"))
         resumeLogoutClaim = nil
         await settle()
+        XCTAssertNil(store.notice, "session stopped before loggedOut push must not set error notice")
+        XCTAssertTrue(updatedNames.isEmpty)
+        var loggedOutState = store.hostState
+        loggedOutState.auth = AppleAuthView(status: .loggedOut, attemptId: 2, error: nil)
+        loggedOutState.snapshot.me = nil
+        store.applyHostState(loggedOutState)
+        resumeLogout?.resume()
+        resumeLogout = nil
+        await settle()
         XCTAssertNil(store.notice, "logout-induced session stopped must not flash an error on LoginView")
         XCTAssertTrue(updatedNames.isEmpty)
+        XCTAssertFalse(store.isClaimingHandle)
+
+        // 6. Same real ordering when logout() starts while updateDisplayName is in-flight
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 3, error: nil)
+        store.applyHostState(state)
+        var resumeLogoutName: CheckedContinuation<Void, any Error>?
+        var resumeLogout2: CheckedContinuation<Void, any Error>?
+        store.claimInitialHandleOverride = { _ in }
+        store.updateDisplayNameOverride = { _ in
+            try await withCheckedThrowingContinuation { cont in
+                resumeLogoutName = cont
+            }
+        }
+        store.logoutOverride = {
+            try await withCheckedThrowingContinuation { cont in
+                resumeLogout2 = cont
+            }
+        }
+        store.handleDraft = "soft-cove-wren"
+        store.onboardingDisplayNameDraft = "MidName"
+        store.claimInitialHandle()
+        for _ in 0..<20 where resumeLogoutName == nil {
+            await Task.yield()
+        }
+        XCTAssertNotNil(resumeLogoutName)
+        store.logout()
+        for _ in 0..<10 where resumeLogout2 == nil {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.hostState.auth.status, .loggedIn)
+        resumeLogoutName?.resume(throwing: AppleFfiError.InvalidState(message: "session stopped"))
+        resumeLogoutName = nil
+        await settle()
+        XCTAssertNil(store.notice, "display-name session stopped before loggedOut push must not set error notice")
+        loggedOutState.auth = AppleAuthView(status: .loggedOut, attemptId: 3, error: nil)
+        store.applyHostState(loggedOutState)
+        resumeLogout2?.resume()
+        resumeLogout2 = nil
+        await settle()
+        XCTAssertNil(store.notice)
         XCTAssertFalse(store.isClaimingHandle)
 
         await store.shutdown()

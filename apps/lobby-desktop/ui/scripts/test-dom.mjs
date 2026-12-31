@@ -58,6 +58,9 @@ export async function runDomTests() {
       "src/index.css @container (max-width: 680px) must adapt .lobby-profile-popover into a bottom half-sheet with grabber",
     );
   }
+  if (cssSource.includes('.lobby-profile-name[data-warn="true"]')) {
+    throw new Error("src/index.css must not keep dead selector .lobby-profile-name[data-warn=\"true\"]");
+  }
   for (const selector of [
     ".lobby-chip.lobby-chip-accent",
     ".lobby-btn.lobby-btn-lg",
@@ -487,35 +490,70 @@ export async function runDomTests() {
           (document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement).value === "DisplayKeep",
           "Display-name-only failure preserves onboardingDisplayNameDraft",
         );
-        assert(
-          !document.querySelector('[data-testid="claim-handle-submit"]')?.hasAttribute("aria-busy"),
-          "Display-name-only failure does not stick claiming state",
-        );
-
-        // 2d. Logout while claimInitialHandle is in-flight leaves no error notice and skips updateDisplayName
         commands.length = 0;
-        const flightClaim = defer();
-        sendHandler = (cmd) => (cmd.cmd === "claimInitialHandle" ? flightClaim.promise : Promise.resolve({ ok: true, error: null }));
-        setInput(document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement, "flight-name");
-        setInput(document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement, "ShouldSkip");
+        setInput(document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement, "retry-name");
         await tick();
+        assert(
+          !(document.querySelector('[data-testid="claim-handle-submit"]') as HTMLButtonElement).disabled,
+          "Display-name-only failure unlocks submit button once a valid handle is entered",
+        );
         submitForm();
         await tick();
-        await pushState({
-          auth: { status: "loggedOut", error: null },
-          snapshot: { ...state.snapshot, me: null },
-        });
-        flightClaim.resolve({ ok: true, error: null });
-        await tick();
-        await tick();
         assert(
-          !commands.some((c) => c.cmd === "updateDisplayName"),
-          "Logout mid-flight must skip updateDisplayName when claim resolves late",
+          commands.some((c) => c.cmd === "claimInitialHandle" && c.handle === "retry-name"),
+          "Display-name-only failure clears claiming guard so subsequent submit sends",
         );
-        assert(
-          !document.querySelector('[data-testid="lobby-notice"]'),
-          "Logout mid-flight must not show error notice",
-        );
+
+        // 2d. Logout while claimInitialHandle is in-flight (real bridge ordering: click logout -> claim settles BEFORE loggedOut push)
+        for (const earlyOutcome of [
+          { ok: false, error: null },
+          { ok: true, error: null },
+        ]) {
+          await pushState({
+            auth: { status: "loggedIn", error: null },
+            snapshot: {
+              ...state.snapshot,
+              connection: { state: "connected" },
+              me: {
+                usrId: "usr_alice",
+                handle: null,
+                displayName: null,
+                canonicalPath: null,
+                creoSub: "auth0|alice",
+                handleChangedAt: null,
+                reservedHandle: null,
+              },
+            },
+          });
+          commands.length = 0;
+          const flightClaim = defer();
+          sendHandler = (cmd) => (cmd.cmd === "claimInitialHandle" ? flightClaim.promise : Promise.resolve({ ok: true, error: null }));
+          setInput(document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement, "flight-name");
+          setInput(document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement, "ShouldSkip");
+          await tick();
+          submitForm();
+          await tick();
+          click('[data-testid="onboarding-logout"]');
+          flightClaim.resolve(earlyOutcome);
+          await tick();
+          await tick();
+          assert(
+            !commands.some((c) => c.cmd === "updateDisplayName"),
+            "Logout mid-flight must skip updateDisplayName even before loggedOut push",
+          );
+          assert(
+            !document.querySelector('[data-testid="lobby-notice"]'),
+            "Logout mid-flight must not show error notice before loggedOut push",
+          );
+          await pushState({
+            auth: { status: "loggedOut", error: null },
+            snapshot: { ...state.snapshot, me: null },
+          });
+          assert(
+            !document.querySelector('[data-testid="lobby-notice"]'),
+            "Logout mid-flight must not show error notice after loggedOut push",
+          );
+        }
         sendHandler = null;
 
         // Re-enter Step 2 for the main flow submission
