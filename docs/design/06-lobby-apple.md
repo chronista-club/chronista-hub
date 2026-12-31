@@ -17,17 +17,17 @@ iOS（iPhone / iPad Universal）および visionOS（Apple Vision Pro）向け�
 flowchart LR
     UI["SwiftUI + CreoUI (iOS / visionOS)"] -- "async UniFFI calls" --> FFI["AppleHubController (chronista-hub-lobby-ffi)"]
     FFI -- "AppleHubListener -> AsyncStream -> @MainActor" --> UI
-    FFI -- "ASWebAuthenticationSession + LoopbackCallback" --> Auth["Authenticator + FileTokenStore (0600)"]
+    FFI -- "ASWebAuthenticationSession (custom scheme / loopback)" --> Auth["Authenticator + FileTokenStore (0600)"]
     FFI -- "Unison QUIC 1 本" --> Engine["LobbyEngine + FileCursorStore"]
 ```
 
 ## Rust FFI ブリッジ（`AppleHubController`）
 
 - **独立 Tokio ランタイムと Swift Concurrency の分離**: `AppleHubController` は内部に専用の `tokio::runtime::Runtime` を保持し、公開 `async fn` は actor チャネルへの送信と `oneshot::Receiver` の待機だけを行う。Swift の協調スレッドプール上で Tokio I/O やタイマーを直接実行しないため、executor 間の結合問題を生じない。`Drop` 時は既存の Tokio コンテキスト内から呼ばれた場合でも別 OS スレッドへ逃がして `shutdown_timeout` を実行し、ランタイム破棄パニックを防ぐ。
-- **`ASWebAuthenticationSession` とフォアグラウンド Loopback PKCE 認証**:
-  - 既定動作では `start_login()` がアプリプロセス内の `127.0.0.1:32800`（設定で変更可、テスト時は `0`）に `LoopbackCallback` を bind し、Creo ID に登録済みの `http://127.0.0.1:32800/callback` を `redirect_uri` とする認可 URL を返す（明示ログアウト後の次回ログイン時のみ `authorize_url_with_prompt(Some("login"))` を付与し、別アカウントへ切り替えられるようにする）。
-  - Swift 側の `HubStore` は `ASWebAuthenticationSession`（`prefersEphemeralWebBrowserSession = false`）をモーダル表示して Safari の既存セッション・Passkey・Sign in with Apple を共有する。認可完了後にシート内ブラウザが `http://127.0.0.1:32800/callback` へリダイレクトすると、同一プロセス内で待機中の `LoopbackCallback` が即座に認可コードを受け取ってトークン交換と `LobbyEngine` 起動を完了する。`HubStore` は試行 ID（`attempt_id`）一致のもとで `auth.status != .loggingIn` への遷移を検知した瞬間に `ASWebAuthenticationSession.cancel()` を呼んでシートを自動的に閉じる。利用者がシートのキャンセルボタンを押した場合は `cancel_login_attempt(attempt_id)`（ログイン画面のキャンセル操作時は `cancel_login()`）を呼んで待受ポートを即時解放する。
-  - 将来のカスタム URL スキーム登録にも備え、`custom_redirect_uri`（例: `tech.anycreative.hub://callback`）設定時は `ASWebAuthenticationSession(callbackURLScheme:)` の完了ハンドラを単一の受け口として `complete_callback_url(url)` へ渡す。
+- **`ASWebAuthenticationSession` とカスタム URL スキーム PKCE 認証（loopback 退避可）**:
+  - 既定動作では `Chronista Hub` 専用 Auth0 Native クライアント（`mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7`、PKCE S256、refresh token `rotating` + `expiring`、`leeway: 30`、idle 30 日 / 最大 180 日）を使い、`custom_redirect_uri` の既定値 `tech.anycreative.hub://callback` を `redirect_uri` とする認可 URL を返す（明示ログアウト後の次回ログイン時のみ `authorize_url_with_prompt(Some("login"))` を付与し、別アカウントへ切り替えられるようにする）。
+  - Swift 側の `HubStore` は `ASWebAuthenticationSession(callbackURLScheme:)`（`prefersEphemeralWebBrowserSession = false`）をモーダル表示して Safari の既存セッション・Passkey・Sign in with Apple を共有し、完了ハンドラを単一の受け口として `matchesCustomRedirectEndpoint` 検証後に `complete_callback_url(url)` へ渡す。`HubStore` は試行 ID（`attempt_id`）一致のもとで `auth.status != .loggingIn` への遷移を検知した瞬間に `ASWebAuthenticationSession.cancel()` を呼んでシートを自動的に閉じる。利用者がシートのキャンセルボタンを押した場合は `cancel_login_attempt(attempt_id)`（ログイン画面のキャンセル操作時は `cancel_login()`）を呼ぶ。
+  - ローカル開発やテスト向けに `CHRONISTA_HUB_REDIRECT_URI=loopback`（または `none`、大小文字不問）を指定したとき、または `custom_redirect_uri: None` を渡したときは、従来どおり `127.0.0.1:32800`（テスト時は `0`）に `LoopbackCallback` を bind して認可コードを受け取る。
 - **デスクトップブリッジと同等の安全不変条件**:
   - **世代別トークン書き込みフェンス（`RevocableTokenStore`）**: `logout()` 実行時に当該エンジン世代の `RevocableTokenStore` を即座に失効させてから `tokens.json` を削除するため、進行中の OIDC トークン更新レスポンスが遅延到着しても `tokens.json` が再生成されることはない。
   - **単発・キャンセル安全なログイン**: ログインタスク内では一時的な `MemoryTokenStore` を使い、actor ループ上で `active_login` の `attempt_id` 一致を確認した後にのみ `FileTokenStore`（Unix permission `0600`）へ永続化する。トークン交換の通信途中に `cancel_login()` が呼ばれた場合もディスクにトークンを残さない。
@@ -78,3 +78,4 @@ Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge
 - 2026-12-31 (`mem_1CiZJgGtSbVuYhRyCm7mrj`): `People` と `UserProfileSheet(.other)` の名前を在席カードの `displayName` / `handle` から解決し、生の `usr_...` を出さないようにした。
 - 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `upEdge` 左端を座布団なしの透過ブランドマーク `HubBrandIconView`（`28×28pt`, `theme.textPrimary`）＋ `Hub`（`HubBrandLockupView`, 案 A）へ変更。`LoginView`（3 機能紹介・Creo ID 説明・単一ボタン「Creo ID で続ける」・既定本番エンドポイント非表示）と `OnboardingHandleView`（初回 `@handle` 必須・3 単語フレーズ候補・ライブ URL プレビュー・任意表示名・`prompt=login` 対応アカウント切替）を追加し、`UserProfileSheet` から初回 claim フォームと `hasAutoPresentedHandleClaim` を撤去。
 - 2026-12-31: `v0.22.0` としてリリース出荷。
+- 2026-12-31 (`mem_1CiZdqVaergxZd4fhnGRR6`): 既定 OIDC `client_id` を `Chronista Hub` 専用 Auth0 Native クライアント（`mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7`、`rotating` + `expiring` refresh token）へ分離し、iOS / visionOS の既定 `custom_redirect_uri` を `tech.anycreative.hub://callback` へ切替（`CHRONISTA_HUB_REDIRECT_URI=loopback` / `none` で loopback 退避可）。

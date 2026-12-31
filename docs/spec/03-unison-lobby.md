@@ -53,9 +53,8 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 
 - **認証**: Creo ID（既定 issuer `https://id.creo-memories.in/`、audience `https://hub.chronista.club`、
   scope `openid profile email offline_access`）に対し S256 の PKCE を使う。callback は redirect_uri と
-  scheme・host・port・path が一致し、`state` が一致したときだけ受け付ける。デスクトップおよび Apple（`ASWebAuthenticationSession` 併用）は `127.0.0.1` の単発
-  loopback を既定とし、Apple では custom scheme URL による callback 完了にも対応する。期限の手前（既定 60 秒）で refresh し、IdP が拒否したら
-  保存トークンを消してログインからやり直す。ファイル保存は Unix で 0600、一時ファイル + rename で置き換える。
+  scheme・host・port・path が一致し、`state` が一致したときだけ受け付ける。デスクトップは `127.0.0.1` の単発
+  loopback を既定とし、Apple（iOS / visionOS、`ASWebAuthenticationSession` 併用）は custom scheme URL（`tech.anycreative.hub://callback`）を既定として、開発・テスト時は `CHRONISTA_HUB_REDIRECT_URI=loopback`（または `none`）で loopback へ退避できる。期限の手前（既定 60 秒）で refresh し、IdP が拒否したら（一時的な HTTP 408 / 429 を除く 4xx）保存トークンを消してログインからやり直す。ファイル保存は Unix で 0600、一時ファイル + rename で置き換える。
 - **既読カーソル**: `(usr_id, room_id)` ごとの `last_read_seq` は後退しない。Room の権限を失ったら消す。
 - **接続**: 切断を検知したら jitter 付き指数バックオフで再接続する。状態は
   `Disconnected` / `Connecting` / `Connected` / `Reconnecting { attempt }`。一時停止（`suspend`）と即時再開

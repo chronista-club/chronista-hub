@@ -600,7 +600,9 @@ impl Authenticator {
                 self.store.save(&fresh)?;
                 Ok(fresh)
             }
-            Err(AuthError::Http { status, .. }) if (400..500).contains(&status) => {
+            Err(AuthError::Http { status, .. })
+                if (400..500).contains(&status) && !matches!(status, 408 | 429) =>
+            {
                 self.store.clear()?;
                 Err(AuthError::LoginRequired)
             }

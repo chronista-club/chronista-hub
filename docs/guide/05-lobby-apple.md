@@ -60,9 +60,9 @@ bash scripts/build-apple-app.sh
 | `CHRONISTA_HUB_PUBLIC_URL` | `https://hub.chronista.club` | `/settings` をブラウザで開く際の基底 URL |
 | `CREO_ID_ISSUER` | `https://id.creo-memories.in/` | Creo ID の OIDC issuer |
 | `CREO_ID_AUDIENCE` | `https://hub.chronista.club` | OAuth2 `audience` |
-| `CHRONISTA_HUB_CLIENT_ID` | `KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm` | PKCE 用の公開ネイティブ `client_id` |
-| `CHRONISTA_HUB_CALLBACK_PORT` | `32800` | PKCE loopback callback の待受ポート |
-| `CHRONISTA_HUB_REDIRECT_URI` | 未設定（loopback 使用） | Auth0 側にカスタムスキームを登録した場合の明示 `redirect_uri`（例: `tech.anycreative.hub://callback`） |
+| `CHRONISTA_HUB_CLIENT_ID` | `mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7` | PKCE 用の `Chronista Hub` 専用公開ネイティブ `client_id` |
+| `CHRONISTA_HUB_CALLBACK_PORT` | `32800` | loopback 退避時の PKCE callback 待受ポート |
+| `CHRONISTA_HUB_REDIRECT_URI` | `tech.anycreative.hub://callback` | カスタムスキーム `redirect_uri`。`loopback` または `none`（大小文字不問）を指定するとローカル loopback callback に切り替える（別の `CHRONISTA_HUB_CLIENT_ID` / `CREO_ID_ISSUER` を使う場合で `tech.anycreative.hub://callback` 未登録なら `loopback` を併用） |
 | `CHRONISTA_LOBBY_DATA_DIR` | `<Application Support>/ChronistaHub` | `tokens.json`・`cursors.json`・`ui-prefs.json` の保存先上書き |
 | `CHRONISTA_HUB_FIELDS_UI_ENABLED` | `false` | `true` または `1` で `SidebarView` の `Fields` セクションと `+ Field` 操作を表示 |
 | `CHRONISTA_HUB_INSECURE_LOCAL_TLS` | `false` | `127.0.0.1` / `localhost` / `[::1]` 接続時のみ自己署名証明書検証を省略 |

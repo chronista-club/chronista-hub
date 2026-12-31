@@ -4,6 +4,10 @@
 
 ## [Unreleased]
 
+### Changed
+
+- Desktop・iPhone / iPad / visionOS の既定 OIDC `client_id` を `Vantage Point CLI`（`KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm`）から `Chronista Hub` 専用 Auth0 Native クライアント（`mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7`、PKCE S256、`rotating` + `expiring` refresh token、`leeway: 30`、idle 30 日 / 最大 180 日）へ分離し、iOS / visionOS の既定 `custom_redirect_uri` を `tech.anycreative.hub://callback` へ切替（`CHRONISTA_HUB_REDIRECT_URI=loopback` / `none` で loopback 退避可、[spec 03](./03-unison-lobby.md)、`mem_1CiZdqVaergxZd4fhnGRR6`）。既存端末の `tokens.json` は接続・再接続時に旧 access token の残存時間が 60 秒以内になったタイミングで refresh を試み、新 `client_id` で拒否された（HTTP 408 / 429 を除く 4xx）際に保存内容を消去して一度だけ再ログインが必要になる。あわせて refresh 時の一時的な HTTP 408 / 429 では保存トークンを消去せず保持して再試行する。Unison protocol・REST・DB は不変。
+
 ### 0.22.0 — 2026-12-31
 
 デスクトップ・iPhone / iPad / visionOS ロビーの初回ログイン導線とブランドロックアップを更新（`mem_1CiZMNgYqNjtvgYQAQDibo`）。Unison protocol・REST・DB は不変。

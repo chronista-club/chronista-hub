@@ -10,8 +10,8 @@ use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_UNISON_ENDPOINT: &str = "hub.chronista.club:12879";
 pub const DEFAULT_PUBLIC_WEB_URL: &str = "https://hub.chronista.club";
-/// Public native OIDC client ID registered with Creo ID (no client secret; PKCE S256).
-pub const DEFAULT_OIDC_CLIENT_ID: &str = "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm";
+/// Dedicated public native OIDC client ID for Chronista Hub registered with Creo ID (no client secret; PKCE S256).
+pub const DEFAULT_OIDC_CLIENT_ID: &str = "mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7";
 /// Registered loopback port for native PKCE callback (`http://127.0.0.1:32800/callback`).
 pub const DEFAULT_CALLBACK_PORT: u16 = 32800;
 pub const DEFAULT_THEME: &str = "oldschool-dark";
@@ -256,7 +256,7 @@ mod tests {
         assert_eq!(cfg.public_web_url, "https://hub.chronista.club");
         assert_eq!(cfg.oidc_issuer, DEFAULT_ISSUER);
         assert_eq!(cfg.oidc_audience, DEFAULT_AUDIENCE);
-        assert_eq!(cfg.oidc_client_id, "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm");
+        assert_eq!(cfg.oidc_client_id, "mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7");
         assert_eq!(cfg.callback_port, 32800);
         assert_eq!(cfg.settings_url(), "https://hub.chronista.club/settings");
         assert!(!cfg.fields_ui_enabled);

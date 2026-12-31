@@ -98,7 +98,7 @@ flowchart LR
 issuer 相対の `authorize` / `oauth/token`。`authorize_url_with_prompt(prompt)` は明示ログアウト後のアカウント切替（`prompt=login`）で使い、空文字・`None` のときは `prompt` を付けない。`parse_callback` は純粋関数で、`error` を先に見てから `state`・`code` を確かめる。
 `LoopbackCallback` は `127.0.0.1` に bind し、`/callback` 以外には 404 を返して待ち続ける。要求ヘッダは 8 KiB、
 1 接続 5 秒で打ち切る。`wait` を drop すると listener も閉じる。`Authenticator` は refresh を Mutex で直列化し、
-IdP の 4xx 応答では保存トークンを消して `LoginRequired` を返す。
+IdP の 4xx 応答（一時的な HTTP 408 / 429 を除く）では保存トークンを消して `LoginRequired` を返し、408 / 429 では保存トークンを保持したままエラーを返す。
 
 ## 信頼境界と非対象
 
@@ -112,3 +112,4 @@ IdP の 4xx 応答では保存トークンを消して `LoginRequired` を返す
 
 - 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `PkceFlow::authorize_url_with_prompt` を追加し、明示ログアウト後の次回ログイン時のみ `prompt=login` を付与して別アカウント切替ができるようにした（`chronista-hub-lobby-ffi` / `chronista-hub-lobby-desktop` 両対応）。また `LobbyEngine::claim_initial_handle` が `"handle already set"` または同時競合時の `"handle is taken or reserved"` を受けた際に `get_me` で取得済みの `me` を検出して更新し、別端末で取得済みの古いクライアントが Step 2 に固定されないようにした。
 - 2026-12-31: `v0.22.0` としてリリース出荷。
+- 2026-12-31 (`mem_1CiZdqVaergxZd4fhnGRR6`): `Authenticator::valid_tokens` が一時的な HTTP 408 / 429 で `tokens.json` を消去せず保持して再試行できるよう更新（rotating refresh token + 408/429 回帰テスト追加）。

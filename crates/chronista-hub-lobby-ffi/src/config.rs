@@ -12,9 +12,11 @@ use crate::types::AppleFfiError;
 
 pub const DEFAULT_UNISON_ENDPOINT: &str = "hub.chronista.club:12879";
 pub const DEFAULT_PUBLIC_WEB_URL: &str = "https://hub.chronista.club";
-/// Public native OIDC client ID registered with Creo ID (no client secret; PKCE S256).
-pub const DEFAULT_OIDC_CLIENT_ID: &str = "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm";
-/// Registered loopback port for native PKCE callback (`http://127.0.0.1:32800/callback`).
+/// Dedicated public native OIDC client ID for Chronista Hub registered with Creo ID (no client secret; PKCE S256).
+pub const DEFAULT_OIDC_CLIENT_ID: &str = "mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7";
+/// Default custom-scheme PKCE callback registered for the iOS / visionOS app.
+pub const DEFAULT_CUSTOM_REDIRECT_URI: &str = "tech.anycreative.hub://callback";
+/// Fallback loopback port for local native PKCE callback (`http://127.0.0.1:32800/callback`).
 pub const DEFAULT_CALLBACK_PORT: u16 = 32800;
 pub const DEFAULT_THEME: &str = "oldschool-dark";
 pub const DEFAULT_LOGIN_TIMEOUT_SECS: u64 = 300;
@@ -140,7 +142,7 @@ impl AppleHubConfig {
             oidc_audience: DEFAULT_AUDIENCE.to_string(),
             oidc_client_id: DEFAULT_OIDC_CLIENT_ID.to_string(),
             callback_port: DEFAULT_CALLBACK_PORT,
-            custom_redirect_uri: None,
+            custom_redirect_uri: Some(DEFAULT_CUSTOM_REDIRECT_URI.to_string()),
             data_dir: data_dir.into(),
             insecure_local_tls: false,
             login_timeout_secs: DEFAULT_LOGIN_TIMEOUT_SECS,
@@ -437,6 +439,22 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn defaults_use_dedicated_hub_client_and_custom_scheme_redirect() {
+        let cfg = AppleHubConfig::with_data_dir("/tmp/chronista-apple-defaults");
+        assert_eq!(cfg.oidc_client_id, "mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7");
+        assert_eq!(
+            cfg.custom_redirect_uri.as_deref(),
+            Some("tech.anycreative.hub://callback")
+        );
+        let resolved = ResolvedConfig::from_ffi(cfg, ReconnectPolicy::default()).unwrap();
+        assert_eq!(resolved.oidc_client_id, "mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7");
+        assert_eq!(
+            resolved.custom_redirect_uri.as_deref(),
+            Some("tech.anycreative.hub://callback")
+        );
     }
 
     #[test]

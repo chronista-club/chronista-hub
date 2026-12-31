@@ -95,7 +95,8 @@ final class HubStoreTests: XCTestCase {
 
         let cfg = defaultAppleHubConfig(dataDir: tempDir.path)
         XCTAssertEqual(cfg.unisonEndpoint, "hub.chronista.club:12879")
-        XCTAssertEqual(cfg.oidcClientId, "KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm")
+        XCTAssertEqual(cfg.oidcClientId, "mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7")
+        XCTAssertEqual(cfg.customRedirectUri, "tech.anycreative.hub://callback")
         XCTAssertEqual(cfg.callbackPort, 32800)
 
         let store = try HubStore(config: cfg)
@@ -290,6 +291,7 @@ final class HubStoreTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
         var cfg = defaultAppleHubConfig(dataDir: tempDir.path)
+        cfg.customRedirectUri = nil
         cfg.callbackPort = 0
 
         var createdSessions: [MockWebAuthSession] = []
@@ -389,8 +391,8 @@ final class HubStoreTests: XCTestCase {
         let tempDir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: tempDir) }
 
-        var cfg = defaultAppleHubConfig(dataDir: tempDir.path)
-        cfg.customRedirectUri = "tech.anycreative.hub://callback"
+        let cfg = defaultAppleHubConfig(dataDir: tempDir.path)
+        XCTAssertEqual(cfg.customRedirectUri, "tech.anycreative.hub://callback")
 
         var createdSession: MockWebAuthSession?
         let store = try HubStore(config: cfg) { url, _, completion in
@@ -1358,6 +1360,32 @@ final class HubStoreTests: XCTestCase {
         XCTAssertFalse(store.isClaimingHandle)
 
         await store.shutdown()
+    }
+
+    func testResolveDefaultConfigSupportsCustomRedirectDefaultOverrideAndLoopbackOptOut() throws {
+        let defaultCfg = try HubStore.resolveDefaultConfig(environment: [:])
+        XCTAssertEqual(defaultCfg.oidcClientId, "mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7")
+        XCTAssertEqual(defaultCfg.customRedirectUri, "tech.anycreative.hub://callback")
+
+        let overrideRedirectCfg = try HubStore.resolveDefaultConfig(
+            environment: ["CHRONISTA_HUB_REDIRECT_URI": "tech.anycreative.hub://alt-callback"]
+        )
+        XCTAssertEqual(overrideRedirectCfg.customRedirectUri, "tech.anycreative.hub://alt-callback")
+
+        let loopbackCfg = try HubStore.resolveDefaultConfig(
+            environment: ["CHRONISTA_HUB_REDIRECT_URI": "loopback"]
+        )
+        XCTAssertNil(loopbackCfg.customRedirectUri)
+
+        let noneCfg = try HubStore.resolveDefaultConfig(
+            environment: ["CHRONISTA_HUB_REDIRECT_URI": "NONE"]
+        )
+        XCTAssertNil(noneCfg.customRedirectUri)
+
+        let overrideClientCfg = try HubStore.resolveDefaultConfig(
+            environment: ["CHRONISTA_HUB_CLIENT_ID": "override-client"]
+        )
+        XCTAssertEqual(overrideClientCfg.oidcClientId, "override-client")
     }
 }
 
