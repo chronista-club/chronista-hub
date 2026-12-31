@@ -67,17 +67,11 @@ struct UserProfileSheet: View {
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
                             }
-                        } else {
-                            Text("最初の @handle を取得")
+                        } else if let displayName = profile.displayName, !displayName.isEmpty {
+                            Text(displayName)
                                 .creoText(.bodyEmphasis)
-                                .foregroundStyle(theme.semanticWarning)
+                                .foregroundStyle(theme.textPrimary)
                                 .lineLimit(1)
-                            if let displayName = profile.displayName, !displayName.isEmpty {
-                                Text(displayName)
-                                    .creoText(.bodyCaption)
-                                    .foregroundStyle(theme.textSecondary)
-                                    .lineLimit(1)
-                            }
                         }
                     } else {
                         Text("プロフィールを同期しています…")
@@ -143,22 +137,6 @@ struct UserProfileSheet: View {
 
     @ViewBuilder
     private var selfContent: some View {
-        if let profile = store.me, profile.handle == nil {
-            VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                Text("最初の @handle を決めると、Organization 作成や招待が使えるようになります。")
-                    .creoText(.bodyCaption)
-                    .foregroundStyle(theme.textSecondary)
-                HStack(spacing: CreoUITokens.spacingXs) {
-                    CreoTextField("handle (例: mito)", text: $store.handleDraft, size: .s)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    CreoButton("取得", variant: .primary, size: .s) {
-                        store.claimInitialHandle()
-                    }
-                }
-            }
-        }
-
         if store.me != nil && store.editingDisplayName {
             HStack(spacing: CreoUITokens.spacingXs) {
                 CreoTextField("表示名 (空欄で解除)", text: $store.displayNameDraft, size: .s)

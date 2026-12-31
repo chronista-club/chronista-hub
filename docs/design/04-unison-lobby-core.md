@@ -95,7 +95,7 @@ flowchart LR
 ### 認証
 
 `PkceFlow` は verifier 64 文字・state 32 文字を unreserved 文字から作る。endpoint は Web `/settings` と同じく
-issuer 相対の `authorize` / `oauth/token`。`parse_callback` は純粋関数で、`error` を先に見てから `state`・`code` を確かめる。
+issuer 相対の `authorize` / `oauth/token`。`authorize_url_with_prompt(prompt)` は明示ログアウト後のアカウント切替（`prompt=login`）で使い、空文字・`None` のときは `prompt` を付けない。`parse_callback` は純粋関数で、`error` を先に見てから `state`・`code` を確かめる。
 `LoopbackCallback` は `127.0.0.1` に bind し、`/callback` 以外には 404 を返して待ち続ける。要求ヘッダは 8 KiB、
 1 接続 5 秒で打ち切る。`wait` を drop すると listener も閉じる。`Authenticator` は refresh を Mutex で直列化し、
 IdP の 4xx 応答では保存トークンを消して `LoginRequired` を返す。
@@ -107,3 +107,7 @@ IdP の 4xx 応答では保存トークンを消して `LoginRequired` を返す
 - 招待の着信など、Hub が push しない変化は `refresh` か再接続で取り込む。
 - `FileTokenStore` は平文 JSON（0600）。Keychain / Credential Manager に置く場合は `TokenStore` を実装し直す。
 - 自分の在席は `shutdown` では Leave しない（Hub 側の猶予に入る）。すぐ消すなら先に `clear_my_presence`。
+
+## Status log
+
+- 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `PkceFlow::authorize_url_with_prompt` を追加し、明示ログアウト後の次回ログイン時のみ `prompt=login` を付与して別アカウント切替ができるようにした（`chronista-hub-lobby-ffi` / `chronista-hub-lobby-desktop` 両対応）。また `LobbyEngine::claim_initial_handle` が `"handle already set"` または同時競合時の `"handle is taken or reserved"` を受けた際に `get_me` で取得済みの `me` を検出して更新し、別端末で取得済みの古いクライアントが Step 2 に固定されないようにした。

@@ -547,6 +547,10 @@ export function describeHubError(
       return context === "invite"
         ? "指定したユーザーが見つかりません（@handle を確認してください）"
         : trimmed;
+    case "handle is taken or reserved":
+      return "この @handle はすでに使われているか予約されています。別の候補をお試しください。";
+    case "handle already set; use /settings to rename":
+      return "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。";
     default:
       return trimmed;
   }
@@ -684,13 +688,58 @@ export function describePresenceExposure(input: {
   };
 }
 
+export const DEFAULT_PRODUCTION_UNISON_ENDPOINT = "hub.chronista.club:12879";
+
+const HANDLE_ADJECTIVES = [
+  "amber", "quiet", "warm", "misty", "clear", "soft",
+  "crisp", "calm", "bright", "deep", "still", "gold",
+  "silver", "blue", "green", "pale", "mild", "fresh",
+  "cool", "wild", "pure", "swift", "gentle", "light",
+] as const;
+
+const HANDLE_SCENES = [
+  "cedar", "tide", "moss", "meadow", "creek", "pine",
+  "cloud", "harbor", "ridge", "grove", "shore", "breeze",
+  "lantern", "reed", "stone", "river", "valley", "forest",
+  "garden", "cove", "brook", "drift", "dawn", "glade",
+] as const;
+
+const HANDLE_CREATURES = [
+  "fox", "owl", "lark", "wren", "deer", "crane",
+  "robin", "swan", "heron", "otter", "finch", "hare",
+  "moth", "seal", "dove", "lynx", "carp", "bear",
+  "jay", "tern", "kite", "newt", "vole", "hawk",
+] as const;
+
+/** Normalize a raw `@handle` input draft (trim, strip leading `@`, lowercase). */
+export function normalizeHandleDraft(raw: string): string {
+  return raw.trim().replace(/^@+/, "").toLowerCase();
+}
+
+/** Generate a random 3-word Chronista phrase suitable as a canonical `@handle` (<= 20 ASCII chars). */
+export function generateHandlePhrase(excluding?: string): string {
+  const pick = (list: readonly string[]) =>
+    list[Math.floor(Math.random() * list.length)] ?? list[0]!;
+  for (let i = 0; i < 8; i++) {
+    const phrase = `${pick(HANDLE_ADJECTIVES)}-${pick(HANDLE_SCENES)}-${pick(HANDLE_CREATURES)}`;
+    if (phrase !== excluding) return phrase;
+  }
+  return "amber-cedar-fox";
+}
+
 const CANONICAL_ASCII_HANDLE_RE = /^[A-Za-z0-9][A-Za-z0-9-]{0,30}$/;
+const STRICT_CANONICAL_HANDLE_RE = /^[a-z0-9][a-z0-9-]{0,30}$/;
 
 /** サーバー正本 `canonical_handle`（ASCII `^[a-z0-9][a-z0-9-]{0,30}$`）と同一の検証。 */
 export function isValidCanonicalHandle(raw: string): boolean {
   const trimmed = raw.replace(/^[ \t\r\n\f]+|[ \t\r\n\f]+$/g, "");
   const clean = trimmed.startsWith("@") ? trimmed.slice(1) : trimmed;
   return CANONICAL_ASCII_HANDLE_RE.test(clean);
+}
+
+/** 正規化済み `@handle` 文字列を厳密検証する（再 trim・再 `@` 除去を行わない）。 */
+export function isStrictCanonicalHandle(normalized: string): boolean {
+  return STRICT_CANONICAL_HANDLE_RE.test(normalized);
 }
 
 export function connectionLabel(conn: ConnectionStatus): string {
