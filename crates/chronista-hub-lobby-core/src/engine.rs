@@ -294,12 +294,12 @@ impl LobbyEngine {
         let me = match link.account.claim_initial_handle(handle).await {
             Ok(me) => me,
             Err(err) => {
-                // 別端末や Web /settings で取得済みのとき、古い me.handle == None のまま Step 2 に行き詰まらないよう取り直す。
-                if err
-                    .to_string()
-                    .to_ascii_lowercase()
-                    .contains("handle already set")
+                // 別端末や Web /settings で取得済みのとき（同時競合の Taken を含む）、古い me.handle == None のまま Step 2 に行き詰まらないよう取り直す。
+                let msg = err.to_string().to_ascii_lowercase();
+                if (msg.contains("handle already set")
+                    || msg.contains("handle is taken or reserved"))
                     && let Ok(fresh_me) = link.account.get_me().await
+                    && fresh_me.handle.is_some()
                 {
                     let _ = self
                         .request(|r| Command::SetMe(Box::new(fresh_me), r))

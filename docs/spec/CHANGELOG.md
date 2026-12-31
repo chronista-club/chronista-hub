@@ -4,6 +4,15 @@
 
 ## [Unreleased]
 
+デスクトップ・iPhone / iPad / visionOS ロビーの初回ログイン導線とブランドロックアップを更新（`mem_1CiZMNgYqNjtvgYQAQDibo`）。Unison protocol・REST・DB は不変。
+
+### Changed
+
+- ヘッダ（`upEdge`）左端を角丸座布団なしの透過ブランドマーク（案 M3 Metaball Tetrahedron、`28×28`、全 12 テーマの `textPrimary` / `currentColor` 追従）＋ `Hub` ワードマーク（案 A）へ変更。
+- Step 1 ログイン 1st View を刷新（`upEdge` 非表示、`64×64` 透過マーク、キャッチコピー、People / Machines / Channels の 3 項目、Creo ID 共通アカウント説明、単一ボタン「Creo ID で続ける」、既定本番エンドポイント `hub.chronista.club:12879` 非表示）。
+- Step 2 初回 `@handle` 必須オンボーディング（`loggedIn && me != null && me.handle == nil`）を追加（スキップなし、3 単語フレーズ候補 `<= 20` 文字・ライブ URL プレビュー・厳密形式検証・任意表示名・「別のアカウントでやり直す」）。プロフィールシート／Popover の自動オープンと初回 claim フォームを撤去。
+- `PkceFlow::authorize_url_with_prompt` を追加し、明示ログアウト後の次回ログインのみ `prompt=login` を付与してアカウント切替に対応。`LobbyEngine::claim_initial_handle` は `"handle already set"` / 同時競合の `"handle is taken or reserved"` 時に `get_me` で取得済み `me` を検出・反映して Step 2 行き詰まりを防ぐ。
+
 在席カードに本人の表示名を添え、`People` 一覧と別ユーザープロフィールで生の `usr_...` が出る不具合を修正（[spec 01](./01-presence-and-audience.md)、`mem_1CiZJgGtSbVuYhRyCm7mrj`）。REST・Unison とも additive、DB migration なし。
 
 ### Added
