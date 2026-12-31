@@ -4,6 +4,8 @@
 
 ## [Unreleased]
 
+### 0.22.0 — 2026-12-31
+
 デスクトップ・iPhone / iPad / visionOS ロビーの初回ログイン導線とブランドロックアップを更新（`mem_1CiZMNgYqNjtvgYQAQDibo`）。Unison protocol・REST・DB は不変。
 
 ### Changed

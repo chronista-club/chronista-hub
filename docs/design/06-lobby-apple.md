@@ -77,3 +77,4 @@ Hub の Apple UI は `CUEdgeShell` の `upEdge`（アプリ操作）、`leftEdge
 - 2026-12-30: `v0.21.0` としてリリース出荷。
 - 2026-12-31 (`mem_1CiZJgGtSbVuYhRyCm7mrj`): `People` と `UserProfileSheet(.other)` の名前を在席カードの `displayName` / `handle` から解決し、生の `usr_...` を出さないようにした。
 - 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `upEdge` 左端を座布団なしの透過ブランドマーク `HubBrandIconView`（`28×28pt`, `theme.textPrimary`）＋ `Hub`（`HubBrandLockupView`, 案 A）へ変更。`LoginView`（3 機能紹介・Creo ID 説明・単一ボタン「Creo ID で続ける」・既定本番エンドポイント非表示）と `OnboardingHandleView`（初回 `@handle` 必須・3 単語フレーズ候補・ライブ URL プレビュー・任意表示名・`prompt=login` 対応アカウント切替）を追加し、`UserProfileSheet` から初回 claim フォームと `hasAutoPresentedHandleClaim` を撤去。
+- 2026-12-31: `v0.22.0` としてリリース出荷。

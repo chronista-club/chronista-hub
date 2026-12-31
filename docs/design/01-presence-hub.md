@@ -159,3 +159,4 @@ now < end + grace                                → Grace { until: end + grace 
 - 2026-12-09: Active（PR #83 nightly マージ・PR 1-2 `chronista-hub-sdk` 追加）
 - 2026-12-09: spec 02 の Room group と membership 世代による購読再評価を追加。送信済みイベントだけを可視状態に反映し、再評価中の未送信撤回を保持する。
 - 2026-12-31 (`mem_1CiZJgGtSbVuYhRyCm7mrj`): `human` カードに `handle` / `displayName` を追加（protocol 0.19.0）し、在席中の変更を `update_human_identity` で反映。
+- 2026-12-31: `v0.22.0` としてリリース出荷。

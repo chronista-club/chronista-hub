@@ -81,3 +81,4 @@ bin 名に合わせて既定の保存先を `<OS local data dir>/chronista-hub` 
 - 2026-12-30: `v0.21.0` としてリリース出荷。
 - 2026-12-31 (`mem_1CiZJgGtSbVuYhRyCm7mrj`): `People` と別ユーザープロフィールの名前を在席カードの `displayName` / `handle` から解決し、生の `usr_...` を出さないようにした。
 - 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `upEdge` 左端を座布団なしの透過ブランドマーク `HubBrandIcon`（`28×28px`, `currentColor`）＋ `Hub`（案 A）へ変更。Step 1 ログイン画面（3 機能紹介・Creo ID 説明・単一ボタン「Creo ID で続ける」・既定本番エンドポイント非表示）と Step 2 初回 `@handle` 必須オンボーディング（3 単語フレーズ候補・ライブ URL プレビュー・任意表示名・`prompt=login` 対応アカウント切替）を追加し、`UserProfilePopover` から初回 claim フォームと自動オープンを撤去。
+- 2026-12-31: `v0.22.0` としてリリース出荷。

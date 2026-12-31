@@ -111,3 +111,4 @@ IdP の 4xx 応答では保存トークンを消して `LoginRequired` を返す
 ## Status log
 
 - 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `PkceFlow::authorize_url_with_prompt` を追加し、明示ログアウト後の次回ログイン時のみ `prompt=login` を付与して別アカウント切替ができるようにした（`chronista-hub-lobby-ffi` / `chronista-hub-lobby-desktop` 両対応）。また `LobbyEngine::claim_initial_handle` が `"handle already set"` または同時競合時の `"handle is taken or reserved"` を受けた際に `get_me` で取得済みの `me` を検出して更新し、別端末で取得済みの古いクライアントが Step 2 に固定されないようにした。
+- 2026-12-31: `v0.22.0` としてリリース出荷。
