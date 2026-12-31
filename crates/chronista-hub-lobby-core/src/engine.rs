@@ -290,7 +290,24 @@ impl LobbyEngine {
     }
 
     pub async fn claim_initial_handle(&self, handle: &str) -> Result<MeProfile, LobbyError> {
-        let me = self.link()?.account.claim_initial_handle(handle).await?;
+        let link = self.link()?;
+        let me = match link.account.claim_initial_handle(handle).await {
+            Ok(me) => me,
+            Err(err) => {
+                // 別端末や Web /settings で取得済みのとき、古い me.handle == None のまま Step 2 に行き詰まらないよう取り直す。
+                if err
+                    .to_string()
+                    .to_ascii_lowercase()
+                    .contains("handle already set")
+                    && let Ok(fresh_me) = link.account.get_me().await
+                {
+                    let _ = self
+                        .request(|r| Command::SetMe(Box::new(fresh_me), r))
+                        .await;
+                }
+                return Err(err.into());
+            }
+        };
         self.request(|r| Command::SetMe(Box::new(me.clone()), r))
             .await?;
         Ok(me)

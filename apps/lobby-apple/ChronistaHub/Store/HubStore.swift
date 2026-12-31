@@ -239,7 +239,7 @@ public final class HubStore: ObservableObject {
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
     private var authSessionGen: UInt64 = 0
-    private var isLoggingOut: Bool = false
+    @Published public private(set) var isLoggingOut: Bool = false
     internal var claimInitialHandleOverride: ((String) async throws -> Void)?
     internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
     internal var logoutOverride: (() async throws -> Void)?

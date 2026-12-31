@@ -575,12 +575,22 @@ export async function runDomTests() {
             !document.querySelector('[data-testid="lobby-notice"]'),
             "Logout mid-flight must not show error notice before loggedOut push",
           );
+          // Late failing commandResult pushes during pending logout must be suppressed
+          await pushCommandResult("claimInitialHandle", false, "hub: handle is taken or reserved");
+          await pushCommandResult("updateDisplayName", false, "hub: forbidden");
+          assert(
+            !document.querySelector('[data-testid="lobby-notice"]'),
+            "Late onboarding errors during pending logout must not set lobby-notice",
+          );
           flightLogout.resolve({ ok: true, error: null });
           await tick();
           await pushState({
             auth: { status: "loggedOut", error: null },
             snapshot: { ...state.snapshot, me: null },
           });
+          // Late failing commandResult pushes after loggedOut must also be suppressed
+          await pushCommandResult("claimInitialHandle", false, "hub: handle is taken or reserved");
+          await pushCommandResult("updateDisplayName", false, "hub: forbidden");
           assert(
             !document.querySelector('[data-testid="lobby-notice"]'),
             "Logout mid-flight must not show error notice after loggedOut push",

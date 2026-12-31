@@ -401,10 +401,16 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setNotice({ tone: "error", text: ev.message });
       }
     } else if (push.kind === "commandResult" && !push.ok && push.error) {
-      setNotice({
-        tone: "error",
-        text: describeHubError(push.error, errorContextFor(push.cmd)),
-      });
+      const isStaleOnboardingError =
+        (push.cmd === "claimInitialHandle" ||
+          push.cmd === "updateDisplayName") &&
+        (logoutInFlight || hostState().auth.status !== "loggedIn");
+      if (!isStaleOnboardingError) {
+        setNotice({
+          tone: "error",
+          text: describeHubError(push.error, errorContextFor(push.cmd)),
+        });
+      }
     }
   });
   onCleanup(unsub);

@@ -131,7 +131,7 @@ struct OnboardingHandleView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .disabled(!isValidDraft || store.isClaimingHandle)
+                        .disabled(!isValidDraft || store.isClaimingHandle || store.isLoggingOut)
 
                         Button {
                             store.logout()
@@ -143,6 +143,7 @@ struct OnboardingHandleView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
+                        .disabled(store.isLoggingOut)
                     }
                 }
                 .frame(maxWidth: 420, alignment: .leading)

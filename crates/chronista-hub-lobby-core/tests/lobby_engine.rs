@@ -669,3 +669,64 @@ async fn auto_default_presence_persists_explicit_choices_and_reads_front_door_to
     let _ = std::fs::remove_dir_all(dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn stale_device_claiming_already_set_handle_refreshes_me() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "lobby-engine-stale-handle").await?;
+    run_pending_migrations(
+        &db,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let storage = Storage::new(db);
+    let presence = PresenceHub::new(PresenceConfig {
+        grace: GRACE,
+        ..PresenceConfig::default()
+    });
+    let server = spawn_hub("[::1]:0", &storage, &presence).await?;
+    let addr = server.local_addr().to_string();
+
+    let dev1 = engine(
+        &addr,
+        "shared-sub",
+        Arc::new(FileCursorStore::open(temp_cursor_file("stale-dev1"))?),
+    );
+    let dev2 = engine(
+        &addr,
+        "shared-sub",
+        Arc::new(FileCursorStore::open(temp_cursor_file("stale-dev2"))?),
+    );
+
+    let s1 = until(&dev1, "dev1 connected", connected).await?;
+    let s2 = until(&dev2, "dev2 connected", connected).await?;
+    assert_eq!(s1.me.as_ref().and_then(|m| m.handle.as_deref()), None);
+    assert_eq!(s2.me.as_ref().and_then(|m| m.handle.as_deref()), None);
+
+    let claimed = dev1.claim_initial_handle("alice").await?;
+    assert_eq!(claimed.handle.as_deref(), Some("alice"));
+
+    let err = dev2
+        .claim_initial_handle("other")
+        .await
+        .expect_err("second device must receive already-set error");
+    assert!(
+        err.to_string()
+            .to_ascii_lowercase()
+            .contains("handle already set"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        dev2.snapshot()
+            .me
+            .as_ref()
+            .and_then(|m| m.handle.as_deref()),
+        Some("alice"),
+        "stale device must refresh me to unlock Step 2 onboarding"
+    );
+
+    dev1.shutdown().await?;
+    dev2.shutdown().await?;
+    server.shutdown().await?;
+    Ok(())
+}
