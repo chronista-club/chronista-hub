@@ -679,6 +679,7 @@ async fn handle_presence(
 ) -> Result<Value> {
     match method {
         "Upsert" | "Leave" => {
+            let _identity = cx.hub.identity_gate().read().await;
             let caller = principal_caller(cx.storage, principal)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
@@ -1499,6 +1500,12 @@ async fn handle_account(
     use crate::account::{self, HandleChange, InitialClaim};
     let req: AccountRequest =
         serde_json::from_value(payload).map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
+    let _identity = match method {
+        "UpdateDisplayName" | "ClaimInitialHandle" | "ChangeHandle" => {
+            Some(hub.identity_gate().write().await)
+        }
+        _ => None,
+    };
     let me = storage.ensure_user(sub).await?;
     match method {
         "GetMe" => account::me_json(storage, &me).await,

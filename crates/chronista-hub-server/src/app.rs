@@ -643,6 +643,7 @@ async fn patch_me(
         Ok(r) => r,
         Err(_) => return bad("invalid JSON (only displayName is accepted)"),
     };
+    let _identity = ps.hub.identity_gate().write().await;
     let u = st.storage.ensure_user(&sub).await?;
     let Some(display_name) = req.display_name else {
         return Ok(Json(me_json(st, &u).await?).into_response());
@@ -693,6 +694,7 @@ async fn claim_handle(
     };
     // 規則（初回 claim・改名・30 日固定・取り置き）は account::change_handle 一箇所。ここは HTTP の status に写すだけ。
     use crate::account::HandleChange;
+    let _identity = ps.hub.identity_gate().write().await;
     let mine = st.storage.ensure_user(&sub).await?;
     let first_claim = mine.handle.is_none();
     match crate::account::change_handle(&st.storage, mine, Some(&handle)).await? {
@@ -1173,6 +1175,7 @@ async fn put_presence(
             ))));
         }
     };
+    let _identity = ps.hub.identity_gate().read().await;
     let caller = resolve_caller(&st.storage, &sub).await?;
     let input = match resolve_upsert(
         &st.storage,

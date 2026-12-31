@@ -694,6 +694,7 @@ struct HubInner {
     entries: Mutex<HashMap<Key, Entry>>,
     fields_live: crate::fields::FieldLiveHub,
     version: watch::Sender<u64>,
+    identity_gate: tokio::sync::RwLock<()>,
     next_session: AtomicU64,
     membership_version: AtomicU64,
     anchor: (Instant, SystemTime),
@@ -718,6 +719,7 @@ impl PresenceHub {
                 entries: Mutex::new(HashMap::new()),
                 fields_live: crate::fields::FieldLiveHub::default(),
                 version: watch::channel(0).0,
+                identity_gate: tokio::sync::RwLock::new(()),
                 next_session: AtomicU64::new(1),
                 membership_version: AtomicU64::new(0),
                 anchor: (Instant::now(), SystemTime::now()),
@@ -862,6 +864,12 @@ impl PresenceHub {
             .liveness_at(now, self.inner.cfg.grace)
             .unwrap_or(Liveness::Connected);
         self.card_json(&key, entry, liveness, true)
+    }
+
+    /// `user` 行の読み取りからカードへの書き込みまでを順序づける。在席の Upsert は read、名前の変更は write で、
+    /// どちらも行を読む前に取る。取らないと、変更前に行を読んだ側が後から古い名前を書き戻す。
+    pub fn identity_gate(&self) -> &tokio::sync::RwLock<()> {
+        &self.inner.identity_gate
     }
 
     /// 本人の改名・表示名変更を、在席中（猶予を含む）の human カードへ反映する。

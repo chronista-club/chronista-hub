@@ -118,6 +118,8 @@ now < end + grace                                → Grace { until: end + grace 
 
 表示名・`@handle` の変更（HTTP `PATCH /v1/me`・`PUT /v1/me/handle`、Unison `account.UpdateDisplayName` / `ClaimInitialHandle` / `ChangeHandle`）が DB で成功したら、同じ Hub の `human` カード（connected / grace）を書き換える。値が変わったときだけ版を上げ、購読者には通常の差分として `upserted` が届く。在席の更新ではないので `updatedAt` と lease は動かさない。在席していなければ何もせず、次の Upsert が `user` 行から詰め直す。
 
+`user` 行の読み取りからカードへの書き込みまでは `PresenceHub::identity_gate`（`RwLock`）で順序づける。在席の Upsert は read、名前の変更は write を、行を読む前に取る。取らないと、変更前に行を読んだ Upsert や別の変更が後から古い名前を書き戻す。
+
 ### 購読（`PresenceSubscription`）
 
 - Hub は変更ごとに `watch` の版を上げる。購読側は「版の変化」か「次の期限（lease 切れ・猶予切れ）」で起き、現在の可視カード一覧を作り直して、前回との差分を `upserted`（内容が変わった・新たに見えた）と `removed`（見えなくなった・消えた）で送る。
