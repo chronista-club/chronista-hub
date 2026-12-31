@@ -276,7 +276,6 @@ body,
 .lobby-onboarding-stage {
   flex: 1;
   display: flex;
-  align-items: center;
   justify-content: center;
   padding: 1.5rem;
   overflow-y: auto;
@@ -287,6 +286,7 @@ body,
 .lobby-onboarding-card {
   width: 100%;
   max-width: 26.25rem;
+  margin: auto;
   display: flex;
   flex-direction: column;
   gap: 1.25rem;

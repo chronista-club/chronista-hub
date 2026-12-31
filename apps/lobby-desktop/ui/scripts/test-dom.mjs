@@ -61,6 +61,20 @@ export async function runDomTests() {
   if (cssSource.includes('.lobby-profile-name[data-warn="true"]')) {
     throw new Error("src/index.css must not keep dead selector .lobby-profile-name[data-warn=\"true\"]");
   }
+  const authStageBlock =
+    cssSource.match(/\.lobby-auth-stage,\s*\.lobby-onboarding-stage\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+  if (!authStageBlock || authStageBlock.includes("align-items: center")) {
+    throw new Error(
+      "src/index.css .lobby-auth-stage / .lobby-onboarding-stage must not use align-items: center (clips tall cards on 360x480)",
+    );
+  }
+  const authCardBlock =
+    cssSource.match(/\.lobby-auth-card,\s*\.lobby-onboarding-card\s*\{([\s\S]*?)\}/)?.[1] ?? "";
+  if (!authCardBlock.includes("margin: auto;")) {
+    throw new Error(
+      "src/index.css .lobby-auth-card / .lobby-onboarding-card must use margin: auto; for safe vertical centering",
+    );
+  }
   for (const selector of [
     ".lobby-chip.lobby-chip-accent",
     ".lobby-btn.lobby-btn-lg",
@@ -504,7 +518,7 @@ export async function runDomTests() {
           "Display-name-only failure clears claiming guard so subsequent submit sends",
         );
 
-        // 2d. Logout while claimInitialHandle is in-flight (real bridge ordering: click logout -> claim settles BEFORE loggedOut push)
+        // 2d. Logout while claimInitialHandle is in-flight (real bridge ordering: click logout -> reject resubmits -> claim settles BEFORE loggedOut push)
         for (const earlyOutcome of [
           { ok: false, error: null },
           { ok: true, error: null },
@@ -527,13 +541,29 @@ export async function runDomTests() {
           });
           commands.length = 0;
           const flightClaim = defer();
-          sendHandler = (cmd) => (cmd.cmd === "claimInitialHandle" ? flightClaim.promise : Promise.resolve({ ok: true, error: null }));
+          const flightLogout = defer();
+          sendHandler = (cmd) => {
+            if (cmd.cmd === "claimInitialHandle") return flightClaim.promise;
+            if (cmd.cmd === "logout") return flightLogout.promise;
+            return Promise.resolve({ ok: true, error: null });
+          };
           setInput(document.querySelector('[data-testid="claim-handle-input"]') as HTMLInputElement, "flight-name");
           setInput(document.querySelector('[data-testid="onboarding-display-name-input"]') as HTMLInputElement, "ShouldSkip");
           await tick();
           submitForm();
           await tick();
           click('[data-testid="onboarding-logout"]');
+          await tick();
+          assert(
+            (document.querySelector('[data-testid="claim-handle-submit"]') as HTMLButtonElement).disabled,
+            "Submit button stays disabled while logout is pending",
+          );
+          submitForm();
+          await tick();
+          assert(
+            commands.filter((c) => c.cmd === "claimInitialHandle").length === 1,
+            "Resubmit during pending logout must not send a second claimInitialHandle",
+          );
           flightClaim.resolve(earlyOutcome);
           await tick();
           await tick();
@@ -545,6 +575,8 @@ export async function runDomTests() {
             !document.querySelector('[data-testid="lobby-notice"]'),
             "Logout mid-flight must not show error notice before loggedOut push",
           );
+          flightLogout.resolve({ ok: true, error: null });
+          await tick();
           await pushState({
             auth: { status: "loggedOut", error: null },
             snapshot: { ...state.snapshot, me: null },

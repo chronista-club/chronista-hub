@@ -72,7 +72,7 @@ bin 名に合わせて既定の保存先を `<OS local data dir>/chronista-hub` 
 ## やってはいけない
 
 - **`<LobbySurface />` 内にインライン `style` 属性を書かない**: 埋め込み先や Web 面の厳格な CSP（`style-src 'self'`）と揃えるため、`apps/lobby-desktop/ui/scripts/test-dom.mjs` が `#root [style]` の不在を強制検査している。寸法や状態に応じた装飾は `src/index.css` のクラスと `data-*` 属性で表現する。
-- **モーダル / ハーフシート表示中に `notice` バナーを背面だけに置かない**: 狭幅サイドバー（`<= 680px`）のハーフシート表示では背面トップバー直下の通知バナーがレイヤー下に隠れるため、`UserProfilePopover` 内にも `notice` を併記して `@handle` 取得や表示名更新のエラーが必ず伝わるようにする。
+- **モーダル / ハーフシート表示中に `notice` バナーを背面だけに置かない**: 狭幅サイドバー（`<= 680px`）のハーフシート表示では背面トップバー直下の通知バナーがレイヤー下に隠れるため、`UserProfilePopover` 内にも `notice` を併記して表示名保存やステータス更新などのエラーが必ず伝わるようにする。
 
 ## Status log
 

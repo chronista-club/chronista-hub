@@ -257,6 +257,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const [onboardingDisplayNameDraft, setOnboardingDisplayNameDraft] =
     createSignal("");
   const [isClaimingHandle, setIsClaimingHandle] = createSignal(false);
+  const [isLoggingOut, setIsLoggingOut] = createSignal(false);
   const [editingDisplayName, setEditingDisplayName] = createSignal(false);
   const [displayNameDraft, setDisplayNameDraft] = createSignal("");
 
@@ -447,6 +448,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
   let claimSessionGen = 0;
   // Synchronous double-submit guard (SolidJS 2 may defer signal reads until flush)
   let claimInFlight = false;
+  let logoutInFlight = false;
 
   const isProfileOpen = createMemo(
     () => showSelfProfile() || activeOtherProfile() !== null,
@@ -547,10 +549,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
       if (status !== "loggedIn") {
         claimSessionGen += 1;
         claimInFlight = false;
+        logoutInFlight = false;
         setHandleDraft("");
         setSuggestedHandle((prev) => generateHandlePhrase(prev));
         setOnboardingDisplayNameDraft("");
         setIsClaimingHandle(false);
+        setIsLoggingOut(false);
         setEditingDisplayName(false);
         setDisplayNameDraft("");
         setStatusDraft("");
@@ -1003,10 +1007,33 @@ export function LobbySurface(props: LobbySurfaceProps) {
     return isHandleDraftValid() ? "ok" : "invalid";
   });
 
+  const triggerLogout = () => {
+    if (logoutInFlight) return;
+    claimSessionGen += 1;
+    claimInFlight = false;
+    logoutInFlight = true;
+    setIsClaimingHandle(false);
+    setIsLoggingOut(true);
+    setNotice(null);
+    setTopOverlay({ kind: "none" });
+    void props.bridge.send({ cmd: "logout" }).finally(() => {
+      logoutInFlight = false;
+      setIsLoggingOut(false);
+    });
+  };
+
   const submitClaimHandle = async (ev: Event) => {
     ev.preventDefault();
     const clean = normalizedHandleDraft();
-    if (!isStrictCanonicalHandle(clean) || claimInFlight || isClaimingHandle()) return;
+    if (
+      !isStrictCanonicalHandle(clean) ||
+      claimInFlight ||
+      isClaimingHandle() ||
+      logoutInFlight ||
+      isLoggingOut()
+    ) {
+      return;
+    }
     const displayName = onboardingDisplayNameDraft().trim();
     const gen = claimSessionGen;
     claimInFlight = true;
@@ -1017,7 +1044,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
         cmd: "claimInitialHandle",
         handle: clean,
       });
-      if (gen !== claimSessionGen || hostState().auth.status !== "loggedIn") {
+      if (
+        gen !== claimSessionGen ||
+        hostState().auth.status !== "loggedIn" ||
+        logoutInFlight
+      ) {
         return;
       }
       if (res.ok) {
@@ -1030,6 +1061,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
           if (
             gen === claimSessionGen &&
             hostState().auth.status === "loggedIn" &&
+            !logoutInFlight &&
             nameRes.ok
           ) {
             setOnboardingDisplayNameDraft("");
@@ -1399,14 +1431,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     type="button"
                     class="lobby-hub-menu-item lobby-hub-menu-item-danger"
                     data-testid="logout-btn"
-                    onClick={() => {
-                      claimSessionGen += 1;
-                      claimInFlight = false;
-                      setIsClaimingHandle(false);
-                      setNotice(null);
-                      setTopOverlay({ kind: "none" });
-                      void props.bridge.send({ cmd: "logout" });
-                    }}
+                    onClick={triggerLogout}
                   >
                     ログアウト
                   </button>
@@ -1700,7 +1725,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     type="submit"
                     class="lobby-btn lobby-btn-primary lobby-btn-full lobby-btn-lg"
                     data-testid="claim-handle-submit"
-                    disabled={!isHandleDraftValid() || isClaimingHandle()}
+                    disabled={
+                      !isHandleDraftValid() ||
+                      isClaimingHandle() ||
+                      isLoggingOut()
+                    }
                   >
                     この @handle で Hub をはじめる
                   </button>
@@ -1711,13 +1740,8 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     type="button"
                     class="lobby-btn lobby-btn-quiet"
                     data-testid="onboarding-logout"
-                    onClick={() => {
-                      claimSessionGen += 1;
-                      claimInFlight = false;
-                      setIsClaimingHandle(false);
-                      setNotice(null);
-                      void props.bridge.send({ cmd: "logout" });
-                    }}
+                    disabled={isLoggingOut()}
+                    onClick={triggerLogout}
                   >
                     別のアカウントでやり直す
                   </button>
