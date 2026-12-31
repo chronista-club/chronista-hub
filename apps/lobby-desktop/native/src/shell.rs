@@ -16,7 +16,9 @@ use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
 use wry::{WebContext, WebViewBuilder};
 
 use crate::MAIN_HTML;
-use crate::bridge::{LobbyBridgeHost, SystemBrowserOpener, encode_host_push_script};
+use crate::bridge::{
+    AuthStatus, HostPush, LobbyBridgeHost, SystemBrowserOpener, encode_host_push_script,
+};
 use crate::config::DesktopConfig;
 
 pub const APP_SCHEME: &str = "lobby";
@@ -182,9 +184,37 @@ pub fn generate_tray_icon() -> anyhow::Result<Icon> {
     Icon::from_rgba(rgba, SIZE, SIZE).map_err(|e| anyhow::anyhow!("tray icon creation failed: {e}"))
 }
 
+#[cfg(target_os = "macos")]
+fn activate_macos_app() {
+    use objc2::MainThreadMarker;
+    use objc2_app_kit::NSApplication;
+    if let Some(mtm) = MainThreadMarker::new() {
+        let app = NSApplication::sharedApplication(mtm);
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+}
+
+/// Returns the updated `AuthStatus` and whether the native window should be brought to the front
+/// (when an interactive login attempt finishes, transitioning out of `LoggingIn`).
+pub fn should_focus_window_on_push(
+    prev: Option<AuthStatus>,
+    push: &HostPush,
+) -> (Option<AuthStatus>, bool) {
+    match push {
+        HostPush::State { state } => {
+            let next = state.auth.status;
+            let focus = prev == Some(AuthStatus::LoggingIn) && next != AuthStatus::LoggingIn;
+            (Some(next), focus)
+        }
+        HostPush::Event { .. } | HostPush::CommandResult { .. } => (prev, false),
+    }
+}
+
 #[derive(Debug, Clone)]
 enum ShellEvent {
     EvalScript(String),
+    FocusWindow,
     ToggleWindow,
     Quit,
 }
@@ -301,13 +331,19 @@ pub fn run() -> anyhow::Result<()> {
     // Forward HostPush envelopes from LobbyBridgeHost to the main-thread WebView.
     let push_proxy = proxy.clone();
     runtime.spawn(async move {
+        let mut prev_auth = None;
         while let Some(push) = push_rx.recv().await {
+            let (next_auth, should_focus) = should_focus_window_on_push(prev_auth, &push);
+            prev_auth = next_auth;
             match encode_host_push_script(&push) {
                 Ok(script) => {
                     if push_proxy
                         .send_event(ShellEvent::EvalScript(script))
                         .is_err()
                     {
+                        break;
+                    }
+                    if should_focus && push_proxy.send_event(ShellEvent::FocusWindow).is_err() {
                         break;
                     }
                 }
@@ -412,12 +448,20 @@ pub fn run() -> anyhow::Result<()> {
                     tracing::debug!(error = %e, "webview evaluate_script failed");
                 }
             }
+            Event::UserEvent(ShellEvent::FocusWindow) => {
+                window.set_visible(true);
+                window.set_focus();
+                #[cfg(target_os = "macos")]
+                activate_macos_app();
+            }
             Event::UserEvent(ShellEvent::ToggleWindow) => {
                 if window.is_visible() {
                     window.set_visible(false);
                 } else {
                     window.set_visible(true);
                     window.set_focus();
+                    #[cfg(target_os = "macos")]
+                    activate_macos_app();
                 }
             }
             Event::UserEvent(ShellEvent::Quit) => {
@@ -523,5 +567,94 @@ mod tests {
     #[test]
     fn generated_tray_icon_is_valid_rgba() {
         assert!(generate_tray_icon().is_ok());
+    }
+
+    #[test]
+    fn focuses_window_only_when_leaving_logging_in() {
+        let state_push = |status: AuthStatus| HostPush::State {
+            state: Box::new(crate::bridge::LobbyHostState {
+                auth: crate::bridge::AuthView {
+                    status,
+                    error: None,
+                },
+                hub: crate::bridge::HubInfo {
+                    unison_endpoint: "hub.chronista.club:12879".into(),
+                    public_web_url: "https://hub.chronista.club".into(),
+                },
+                features: crate::bridge::LobbyFeatures::default(),
+                theme: "oldschool-dark".into(),
+                snapshot: chronista_hub_lobby_core::LobbySnapshot::default(),
+                active_room_detail: None,
+                org_details: Default::default(),
+                room_progress: Default::default(),
+            }),
+        };
+
+        assert_eq!(
+            should_focus_window_on_push(None, &state_push(AuthStatus::LoggedIn)),
+            (Some(AuthStatus::LoggedIn), false)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggedOut),
+                &state_push(AuthStatus::LoggingIn)
+            ),
+            (Some(AuthStatus::LoggingIn), false)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggingIn),
+                &state_push(AuthStatus::LoggingIn)
+            ),
+            (Some(AuthStatus::LoggingIn), false)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggingIn),
+                &state_push(AuthStatus::LoggedIn)
+            ),
+            (Some(AuthStatus::LoggedIn), true)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggingIn),
+                &HostPush::Event {
+                    event: chronista_hub_lobby_core::LobbyEvent::Connected,
+                }
+            ),
+            (Some(AuthStatus::LoggingIn), false)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggingIn),
+                &state_push(AuthStatus::LoggedOut)
+            ),
+            (Some(AuthStatus::LoggedOut), true)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggedIn),
+                &state_push(AuthStatus::LoggedIn)
+            ),
+            (Some(AuthStatus::LoggedIn), false)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggedIn),
+                &state_push(AuthStatus::LoggedOut)
+            ),
+            (Some(AuthStatus::LoggedOut), false)
+        );
+        assert_eq!(
+            should_focus_window_on_push(
+                Some(AuthStatus::LoggingIn),
+                &HostPush::CommandResult {
+                    request_id: "r1".into(),
+                    ok: true,
+                    error: None,
+                }
+            ),
+            (Some(AuthStatus::LoggingIn), false)
+        );
     }
 }

@@ -58,6 +58,7 @@ flowchart LR
 
 - ウィンドウの閉じる操作（`WindowEvent::CloseRequested`）は、トレイアイコンが有効な場合はプロセスを終了せず `window.set_visible(false)` で隠して Unison 接続と在席を維持し、トレイの初期化に失敗している環境では孤立プロセスを残さずクリーンシャットダウンして終了する。
 - トレイ（メニューバー）アイコンは実行時の外部ファイル欠損を防ぐため、メモリ上で生成した 32×32 RGBA 画像を使う。メニュー項目「Hub を表示 / 隠す」で表示を切り替え、「Chronista Hub を終了」で `LobbyBridgeHost::shutdown()` を完了させてからイベントループを抜ける。
+- 認証状態が `LoggingIn` から遷移（ログイン完了・失敗・キャンセル）したとき、`shell.rs` は `ShellEvent::FocusWindow` を送ってウィンドウを表示・前面フォーカスする（macOS は `activateIgnoringOtherApps(true)` でブラウザからアプリへ戻す。トレイから再表示したときも同様）。
 - macOS では `WKWebView` 内のコピー＆ペースト（`Cmd+C/V/X/A`）を有効にするため、`muda::PredefinedMenuItem` による標準 `Edit` メニューを `init_for_nsapp()` で登録する。
 - アプリアイコンは `assets/brand/source.svg`（案 M3: Metaball Tetrahedron）から `scripts/brand_assets.py` が生成した PNG を `include_bytes!` で焼き込む（実行時に外部ファイルを読まない）。macOS は起動時に `NSApplication.setApplicationIconImage` で Dock 寸法補正版（`icon-macos.png`）を設定し、素のバイナリ起動でも Dock / `Cmd+Tab` に出す。Windows は `WindowBuilder::with_window_icon` に 64×64 版を渡す。どちらも失敗時は warn ログだけで起動を続ける。`.app` は `scripts/build-macos-app.sh` が組む（`CFBundleIconFile = AppIcon`）。
 
@@ -78,3 +79,4 @@ bin 名に合わせて既定の保存先を `<OS local data dir>/chronista-hub` 
 - 2026-12-31 (`mem_1CiZJgGtSbVuYhRyCm7mrj`): `People` と別ユーザープロフィールの名前を在席カードの `displayName` / `handle` から解決し、生の `usr_...` を出さないようにした。
 - 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `upEdge` 左端を座布団なしの透過ブランドマーク `HubBrandIcon`（`28×28px`, `currentColor`）＋ `Hub`（案 A）へ変更。Step 1 ログイン画面（3 機能紹介・Creo ID 説明・単一ボタン「Creo ID で続ける」・既定本番エンドポイント非表示）と Step 2 初回 `@handle` 必須オンボーディング（3 単語フレーズ候補・ライブ URL プレビュー・任意表示名・`prompt=login` 対応アカウント切替）を追加し、`UserProfilePopover` から初回 claim フォームと自動オープンを撤去。
 - 2026-12-31: `v0.22.0` としてリリース出荷。
+- 2027-01-01 (`mem_1Cia7wxbn3s3K2tphkra7W`): `shell.rs` で認証が `LoggingIn` から遷移したときおよびトレイから再表示したときにウィンドウを自動前面フォーカス（macOS `activateIgnoringOtherApps(true)`）するよう追加。
