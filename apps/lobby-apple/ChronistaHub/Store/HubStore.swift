@@ -323,7 +323,12 @@ public final class HubStore: ObservableObject {
             cfg.callbackPort = port
         }
         if let redirect = nonEmpty("CHRONISTA_HUB_REDIRECT_URI") {
-            cfg.customRedirectUri = redirect
+            if redirect.caseInsensitiveCompare("loopback") == .orderedSame
+                || redirect.caseInsensitiveCompare("none") == .orderedSame {
+                cfg.customRedirectUri = nil
+            } else {
+                cfg.customRedirectUri = redirect
+            }
         }
         if let dataDir = nonEmpty("CHRONISTA_LOBBY_DATA_DIR") {
             cfg.dataDir = dataDir

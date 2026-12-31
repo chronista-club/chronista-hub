@@ -148,6 +148,134 @@ async fn loopback_login_exchanges_refreshes_and_requires_login_after_revocation(
     Ok(())
 }
 
+#[tokio::test]
+async fn rotating_refresh_persists_new_token_and_transient_429_preserves_store() -> Result<()> {
+    #[derive(Default)]
+    struct RotatingMock {
+        rt1_attempts: Mutex<u32>,
+        refresh_tokens_seen: Mutex<Vec<String>>,
+    }
+
+    async fn rotating_token(
+        State(mock): State<Arc<RotatingMock>>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> (StatusCode, Json<Value>) {
+        let rt = form.get("refresh_token").cloned().unwrap_or_default();
+        mock.refresh_tokens_seen.lock().unwrap().push(rt.clone());
+        match rt.as_str() {
+            "rt-1" => {
+                let mut attempts = mock.rt1_attempts.lock().unwrap();
+                *attempts += 1;
+                match *attempts {
+                    1 => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "error": "rate_limited" })),
+                    ),
+                    2 => (
+                        StatusCode::REQUEST_TIMEOUT,
+                        Json(json!({ "error": "request_timeout" })),
+                    ),
+                    _ => (
+                        StatusCode::OK,
+                        Json(json!({
+                            "access_token": "at-rot-2",
+                            "refresh_token": "rt-2",
+                            "token_type": "Bearer",
+                            "expires_in": 5
+                        })),
+                    ),
+                }
+            }
+            "rt-2" => (
+                StatusCode::OK,
+                Json(json!({
+                    "access_token": "at-rot-3",
+                    "refresh_token": "rt-3",
+                    "token_type": "Bearer",
+                    "expires_in": 3600
+                })),
+            ),
+            _ => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_grant" })),
+            ),
+        }
+    }
+
+    let mock = Arc::new(RotatingMock::default());
+    let app = Router::new()
+        .route("/tenant/oauth/token", post(rotating_token))
+        .with_state(Arc::clone(&mock));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}/tenant/", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let config = OidcConfig {
+        issuer,
+        ..OidcConfig::new("hub-native", "tech.anycreative.hub://callback")
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "chronista-lobby-auth-rot-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let store = Arc::new(FileTokenStore::new(dir.join("tokens.json")));
+    let initial = TokenSet {
+        access_token: "at-rot-1".into(),
+        refresh_token: Some("rt-1".into()),
+        id_token: None,
+        token_type: "Bearer".into(),
+        scope: Some("openid offline_access".into()),
+        expires_at: Some(1),
+    };
+    store.save(&initial)?;
+    let auth = Authenticator::new(config, store.clone());
+
+    // Transient 429 and 408 must preserve tokens.json instead of forcing logout.
+    assert!(matches!(
+        auth.valid_tokens().await,
+        Err(AuthError::Http { status: 429, .. })
+    ));
+    assert_eq!(store.load()?, Some(initial.clone()));
+
+    assert!(matches!(
+        auth.valid_tokens().await,
+        Err(AuthError::Http { status: 408, .. })
+    ));
+    assert_eq!(store.load()?, Some(initial));
+
+    // Rotating refresh replaces rt-1 with rt-2, and the next refresh sends rt-2 and saves rt-3.
+    let rot2 = auth.valid_tokens().await?;
+    assert_eq!(rot2.access_token, "at-rot-2");
+    assert_eq!(rot2.refresh_token.as_deref(), Some("rt-2"));
+    assert_eq!(store.load()?, Some(rot2));
+
+    let rot3 = auth.valid_tokens().await?;
+    assert_eq!(rot3.access_token, "at-rot-3");
+    assert_eq!(rot3.refresh_token.as_deref(), Some("rt-3"));
+    assert_eq!(store.load()?, Some(rot3.clone()));
+
+    // Permanent 4xx (e.g., old client_id refresh token rejected with invalid_grant) still clears store.
+    store.save(&TokenSet {
+        refresh_token: Some("rt-old-client".into()),
+        expires_at: Some(1),
+        ..rot3
+    })?;
+    assert_eq!(auth.valid_tokens().await, Err(AuthError::LoginRequired));
+    assert_eq!(store.load()?, None);
+
+    assert_eq!(
+        *mock.refresh_tokens_seen.lock().unwrap(),
+        vec!["rt-1", "rt-1", "rt-1", "rt-2", "rt-old-client"]
+    );
+
+    server.abort();
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn rand_suffix() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

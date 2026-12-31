@@ -47,7 +47,7 @@ open "target/release/bundle/Chronista Hub.app"
 | `CHRONISTA_HUB_PUBLIC_URL` | `https://hub.chronista.club` | `/settings`・`/@<handle>` 玄関・`/@<handle>~<slug>` 会場ページを外部ブラウザで開く際の基底 URL |
 | `CREO_ID_ISSUER` | `https://id.creo-memories.in/` | Creo ID の OIDC issuer |
 | `CREO_ID_AUDIENCE` | `https://hub.chronista.club` | OAuth2 `audience` |
-| `CHRONISTA_HUB_CLIENT_ID` | `KF9BRED9ZVWEI7YDqbncNQ0LhX9QoUYm` | PKCE 用の公開ネイティブ `client_id` |
+| `CHRONISTA_HUB_CLIENT_ID` | `mPgRdd8tqUiMaVpAyhE9e4UQFgMKqje7` | PKCE 用の `Chronista Hub` 専用公開ネイティブ `client_id` |
 | `CHRONISTA_HUB_CALLBACK_PORT` | `32800` | PKCE loopback callback の待受ポート（テスト時は `0` 可） |
 | `CHRONISTA_HUB_DESKTOP_DATA_DIR` | `<OS local data dir>/chronista-hub` | 保存ディレクトリの明示上書き（未設定なら旧名 `CHRONISTA_LOBBY_DATA_DIR` も受け付ける） |
 | `CHRONISTA_HUB_FIELDS_UI_ENABLED` | `false` | `true` または `1` で左サイドバーの `Fields` セクションと `+ Field` 操作を表示（`FloorBurst` ストア公開までの初期公開時は既定 `false`） |
