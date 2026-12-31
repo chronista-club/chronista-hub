@@ -274,16 +274,26 @@ impl PkceFlow {
     }
 
     pub fn authorize_url(&self) -> Result<String, AuthError> {
+        self.authorize_url_with_prompt(None)
+    }
+
+    pub fn authorize_url_with_prompt(&self, prompt: Option<&str>) -> Result<String, AuthError> {
         let mut url = self.config.authorization_endpoint()?;
-        url.query_pairs_mut()
-            .append_pair("response_type", "code")
-            .append_pair("client_id", &self.config.client_id)
-            .append_pair("redirect_uri", &self.config.redirect_uri)
-            .append_pair("scope", &self.config.scope)
-            .append_pair("audience", &self.config.audience)
-            .append_pair("state", &self.state)
-            .append_pair("code_challenge", &self.code_challenge())
-            .append_pair("code_challenge_method", "S256");
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs
+                .append_pair("response_type", "code")
+                .append_pair("client_id", &self.config.client_id)
+                .append_pair("redirect_uri", &self.config.redirect_uri)
+                .append_pair("scope", &self.config.scope)
+                .append_pair("audience", &self.config.audience)
+                .append_pair("state", &self.state)
+                .append_pair("code_challenge", &self.code_challenge())
+                .append_pair("code_challenge_method", "S256");
+            if let Some(trimmed) = prompt.map(str::trim).filter(|s| !s.is_empty()) {
+                pairs.append_pair("prompt", trimmed);
+            }
+        }
         Ok(url.into())
     }
 
@@ -680,6 +690,19 @@ mod tests {
         assert_eq!(q["state"], "st4te");
         assert_eq!(q["code_challenge_method"], "S256");
         assert_eq!(q["code_challenge"], code_challenge_s256(&"v".repeat(43)));
+        assert!(!q.contains_key("prompt"));
+
+        let blank_prompt_url =
+            Url::parse(&flow.authorize_url_with_prompt(Some("   ")).unwrap()).unwrap();
+        let blank_q: std::collections::HashMap<_, _> =
+            blank_prompt_url.query_pairs().into_owned().collect();
+        assert!(!blank_q.contains_key("prompt"));
+
+        let login_prompt_url =
+            Url::parse(&flow.authorize_url_with_prompt(Some("login")).unwrap()).unwrap();
+        let login_q: std::collections::HashMap<_, _> =
+            login_prompt_url.query_pairs().into_owned().collect();
+        assert_eq!(login_q.get("prompt").map(String::as_str), Some("login"));
     }
 
     #[test]

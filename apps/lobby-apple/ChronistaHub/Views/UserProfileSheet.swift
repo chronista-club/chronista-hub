@@ -67,17 +67,11 @@ struct UserProfileSheet: View {
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
                             }
-                        } else {
-                            Text("最初の @handle を取得")
+                        } else if let displayName = profile.displayName, !displayName.isEmpty {
+                            Text(displayName)
                                 .creoText(.bodyEmphasis)
-                                .foregroundStyle(theme.semanticWarning)
+                                .foregroundStyle(theme.textPrimary)
                                 .lineLimit(1)
-                            if let displayName = profile.displayName, !displayName.isEmpty {
-                                Text(displayName)
-                                    .creoText(.bodyCaption)
-                                    .foregroundStyle(theme.textSecondary)
-                                    .lineLimit(1)
-                            }
                         }
                     } else {
                         Text("プロフィールを同期しています…")
@@ -106,19 +100,20 @@ struct UserProfileSheet: View {
                 }
 
             case .other(let entry):
-                let handle = store.knownHandle(forUsrId: entry.id)
-                let initials = HubStore.avatarInitials(
-                    displayName: nil,
-                    handle: handle,
-                    fallbackId: entry.id
-                )
-                CreoAvatar(initials: initials, size: .m, shape: .circle)
+                let identity = store.humanIdentity(entry)
+                CreoAvatar(initials: identity.initials, size: .m, shape: .circle)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(handle.map { "@\($0)" } ?? entry.id)
+                    Text(identity.primary)
                         .creoText(.bodyEmphasis)
                         .foregroundStyle(theme.textPrimary)
                         .lineLimit(1)
+                    if let secondary = identity.secondary {
+                        Text(secondary)
+                            .creoText(.bodyCaption)
+                            .foregroundStyle(theme.textSecondary)
+                            .lineLimit(1)
+                    }
                     Text(entry.liveness == .connected ? "オンライン" : "切断猶予中")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
@@ -127,7 +122,7 @@ struct UserProfileSheet: View {
                 Spacer(minLength: 4)
 
                 HStack(spacing: CreoUITokens.spacingXs) {
-                    if let handle {
+                    if let handle = identity.handle {
                         CreoButton("玄関", variant: .ghost, size: .s) {
                             store.openFrontDoorInBrowser(handle: handle)
                         }
@@ -142,22 +137,6 @@ struct UserProfileSheet: View {
 
     @ViewBuilder
     private var selfContent: some View {
-        if let profile = store.me, profile.handle == nil {
-            VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                Text("最初の @handle を決めると、Organization 作成や招待が使えるようになります。")
-                    .creoText(.bodyCaption)
-                    .foregroundStyle(theme.textSecondary)
-                HStack(spacing: CreoUITokens.spacingXs) {
-                    CreoTextField("handle (例: mito)", text: $store.handleDraft, size: .s)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                    CreoButton("取得", variant: .primary, size: .s) {
-                        store.claimInitialHandle()
-                    }
-                }
-            }
-        }
-
         if store.me != nil && store.editingDisplayName {
             HStack(spacing: CreoUITokens.spacingXs) {
                 CreoTextField("表示名 (空欄で解除)", text: $store.displayNameDraft, size: .s)
@@ -309,7 +288,7 @@ struct UserProfileSheet: View {
                 .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
         )
 
-        if let handle = store.knownHandle(forUsrId: entry.id) {
+        if let handle = store.humanIdentity(entry).handle {
             CreoButton(variant: .secondary, size: .m) {
                 store.openFrontDoorInBrowser(handle: handle)
             } label: {

@@ -26,8 +26,11 @@ import type {
 import {
   atHandle,
   avatarInitials,
+  humanIdentity,
+  humanIdentityLabel,
   canManageField,
   canManageOrg,
+  DEFAULT_PRODUCTION_UNISON_ENDPOINT,
   defaultPresenceGroups,
   describeHeaderStatusPill,
   describeHubError,
@@ -36,12 +39,15 @@ import {
   enrolledMachineLabel,
   errorContextFor,
   fieldSlugPlaceholder,
+  generateHandlePhrase,
   inviteeLabel,
   inviteLabel,
+  isStrictCanonicalHandle,
   isValidCanonicalHandle,
   knownHandleForUser,
   memberLabel,
   normalizeFieldSlug,
+  normalizeHandleDraft,
   resolveMachineInspector,
   resolveMessageTarget,
   senderLabel,
@@ -78,18 +84,19 @@ const HUB_METABALL_PATH =
   "M166.1 133.3C165.0 133.4 164.1 134.5 163.4 135.3C162.7 136.0 162.4 137.0 161.9 138.0C161.5 138.9 161.1 140.0 160.6 141.1C160.2 142.2 159.7 143.3 159.2 144.3C158.7 145.3 158.3 146.1 157.7 147.0C157.2 147.9 156.6 148.9 155.9 149.8C155.3 150.7 154.5 151.7 153.7 152.5C153.0 153.3 152.4 154.0 151.6 154.7C150.8 155.5 149.8 156.3 149.0 157.0C148.2 157.7 147.6 158.1 146.8 158.8C146.0 159.5 144.9 160.4 144.3 161.3C143.7 162.2 143.1 163.3 143.2 164.3C143.2 165.2 143.8 166.3 144.6 167.0C145.4 167.7 146.8 168.2 147.9 168.6C149.1 168.9 150.2 169.1 151.6 169.2C152.9 169.3 154.9 169.2 156.1 169.0C157.3 168.7 158.0 168.1 158.8 167.5C159.7 166.9 160.4 166.0 161.2 165.2C161.9 164.3 162.7 163.3 163.3 162.5C164.0 161.6 164.6 160.7 165.2 159.9C165.8 159.0 166.4 158.2 167.0 157.3C167.6 156.4 168.2 155.6 168.8 154.7C169.4 153.8 170.0 153.0 170.6 152.1C171.2 151.1 171.9 150.1 172.4 149.2C173.0 148.2 173.5 147.2 173.8 146.1C174.1 145.1 174.3 143.9 174.2 142.8C174.2 141.7 173.8 140.5 173.3 139.4C172.9 138.3 172.2 137.0 171.6 136.2C171.0 135.3 170.6 134.6 169.7 134.1C168.8 133.6 167.1 133.1 166.1 133.3Z " +
   "M89.0 147.0C88.0 147.1 87.2 147.4 86.3 148.0C85.4 148.6 84.4 149.6 83.8 150.7C83.3 151.7 83.1 152.9 83.0 154.3C82.9 155.7 83.0 157.6 83.3 158.8C83.6 160.0 84.2 160.7 84.8 161.5C85.4 162.4 86.3 163.1 87.2 163.7C88.1 164.3 89.0 164.9 89.9 165.4C90.9 166.0 91.8 166.4 92.8 167.0C93.9 167.5 95.2 168.2 96.3 168.8C97.3 169.3 98.1 169.7 99.0 170.2C99.9 170.6 100.7 171.0 101.7 171.6C102.7 172.1 104.1 172.8 105.1 173.3C106.2 173.9 107.1 174.4 108.1 174.8C109.0 175.3 109.7 175.7 110.8 176.2C111.8 176.6 113.2 177.3 114.4 177.6C115.6 178.0 116.8 178.3 118.0 178.2C119.2 178.1 120.6 177.6 121.7 177.1C122.7 176.6 123.5 176.0 124.4 175.3C125.2 174.7 125.9 174.1 126.6 173.3C127.2 172.5 128.2 171.7 128.3 170.6C128.4 169.6 127.8 167.8 127.2 167.0C126.5 166.1 125.4 165.9 124.4 165.6C123.3 165.2 122.0 165.0 120.7 164.7C119.5 164.4 118.3 164.2 117.1 163.9C115.9 163.6 114.6 163.2 113.5 162.8C112.4 162.4 111.5 162.0 110.4 161.5C109.3 161.0 108.1 160.4 107.1 159.8C106.2 159.3 105.3 158.7 104.4 158.1C103.6 157.4 102.7 156.7 101.9 156.1C101.2 155.5 100.7 155.0 99.9 154.2C99.1 153.5 98.1 152.3 97.3 151.6C96.5 150.8 96.1 150.3 95.4 149.6C94.6 148.9 93.7 148.0 92.6 147.6C91.6 147.1 90.1 146.9 89.0 147.0Z";
 
-function HubBrandIcon() {
+function HubBrandIcon(props: { size?: "header" | "hero" }) {
   const gradId = `hub-core-${createUniqueId()}`;
+  const isHero = () => props.size === "hero";
   return (
     <span
-      class="lobby-brand-icon"
+      class={isHero() ? "lobby-brand-icon lobby-brand-icon-hero" : "lobby-brand-icon"}
       role="img"
       aria-label="Chronista Hub"
-      data-testid="hub-brand-icon"
+      data-testid={isHero() ? "hub-brand-hero" : "hub-brand-icon"}
     >
       <svg
         class="lobby-brand-svg"
-        viewBox="0 0 256 256"
+        viewBox="10 4 228 228"
         aria-hidden="true"
       >
         <defs>
@@ -118,7 +125,7 @@ function HubBrandIcon() {
           stroke-opacity="0.5"
           stroke-linecap="round"
         />
-        <path d={HUB_METABALL_PATH} fill="#fffbf5" fill-rule="evenodd" />
+        <path d={HUB_METABALL_PATH} fill="currentColor" fill-rule="evenodd" />
         <circle cx="126" cy="128" r="27" fill={`url(#${gradId})`} />
         <circle cx="109.9" cy="36.7" r="19" fill="#f98f3a" />
         <circle cx="54.4" cy="152.4" r="19" fill="#54aad1" />
@@ -242,8 +249,15 @@ export function LobbySurface(props: LobbySurfaceProps) {
     text: string;
   } | null>(null);
 
-  // Profile / handle claim drafts
+  // Profile / onboarding handle claim drafts
   const [handleDraft, setHandleDraft] = createSignal("");
+  const [suggestedHandle, setSuggestedHandle] = createSignal(
+    generateHandlePhrase(),
+  );
+  const [onboardingDisplayNameDraft, setOnboardingDisplayNameDraft] =
+    createSignal("");
+  const [isClaimingHandle, setIsClaimingHandle] = createSignal(false);
+  const [isLoggingOut, setIsLoggingOut] = createSignal(false);
   const [editingDisplayName, setEditingDisplayName] = createSignal(false);
   const [displayNameDraft, setDisplayNameDraft] = createSignal("");
 
@@ -263,7 +277,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
     const cur = topOverlay();
     return cur.kind === "otherProfile" ? cur.entry : null;
   });
-  let hasAutoPresentedHandleClaim = false;
   let surfaceRef: HTMLDivElement | undefined;
   let statusPillTriggerRef: HTMLButtonElement | undefined;
   let profilePopoverRef: HTMLDivElement | undefined;
@@ -388,10 +401,16 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setNotice({ tone: "error", text: ev.message });
       }
     } else if (push.kind === "commandResult" && !push.ok && push.error) {
-      setNotice({
-        tone: "error",
-        text: describeHubError(push.error, errorContextFor(push.cmd)),
-      });
+      const isStaleOnboardingError =
+        (push.cmd === "claimInitialHandle" ||
+          push.cmd === "updateDisplayName") &&
+        (logoutInFlight || hostState().auth.status !== "loggedIn");
+      if (!isStaleOnboardingError) {
+        setNotice({
+          tone: "error",
+          text: describeHubError(push.error, errorContextFor(push.cmd)),
+        });
+      }
     }
   });
   onCleanup(unsub);
@@ -431,6 +450,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
   // Track last sent markRead per room to avoid duplicate commands
   let lastMarkedRoom = "";
   let lastMarkedSeq = 0;
+  // Invalidates in-flight onboarding claims when leaving the loggedIn state
+  let claimSessionGen = 0;
+  // Synchronous double-submit guard (SolidJS 2 may defer signal reads until flush)
+  let claimInFlight = false;
+  let logoutInFlight = false;
 
   const isProfileOpen = createMemo(
     () => showSelfProfile() || activeOtherProfile() !== null,
@@ -529,7 +553,14 @@ export function LobbySurface(props: LobbySurfaceProps) {
     () => hostState().auth.status,
     (status) => {
       if (status !== "loggedIn") {
+        claimSessionGen += 1;
+        claimInFlight = false;
+        logoutInFlight = false;
         setHandleDraft("");
+        setSuggestedHandle((prev) => generateHandlePhrase(prev));
+        setOnboardingDisplayNameDraft("");
+        setIsClaimingHandle(false);
+        setIsLoggingOut(false);
         setEditingDisplayName(false);
         setDisplayNameDraft("");
         setStatusDraft("");
@@ -537,7 +568,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setSharedGroups([]);
         setDoorPickerMode(null);
         setTopOverlay({ kind: "none" });
-        hasAutoPresentedHandleClaim = false;
         lastProfileTriggerEl = null;
         lastProfileTriggerTestId = null;
         setShowNewOrg(false);
@@ -571,27 +601,14 @@ export function LobbySurface(props: LobbySurfaceProps) {
     },
   );
 
-  // Auto-open self profile popover once when logged in without @handle, and refresh/clear other-user sheet on roster push
+  // Refresh or clear other-user profile popover when the human roster updates
   createEffect(
     () => ({
       loggedIn: hostState().auth.status === "loggedIn",
-      profile: me(),
       humans: snapshot().humans,
     }),
-    ({ loggedIn, profile, humans }) => {
+    ({ loggedIn, humans }) => {
       if (!loggedIn) return;
-      if (profile) {
-        if (!profile.handle) {
-          if (!hasAutoPresentedHandleClaim) {
-            hasAutoPresentedHandleClaim = true;
-            lastProfileTriggerEl = statusPillTriggerRef ?? null;
-            lastProfileTriggerTestId = "status-pill-trigger";
-            setTopOverlay({ kind: "selfProfile" });
-          }
-        } else {
-          hasAutoPresentedHandleClaim = true;
-        }
-      }
       const other = activeOtherProfile();
       if (other) {
         const updated = humans.find((h) => h.id === other.id) ?? null;
@@ -623,11 +640,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
         const active = document.activeElement;
         if (active && dialog.contains(active)) return;
         const preferred =
-          dialog.querySelector<HTMLElement>('[data-testid="claim-handle-input"]') ??
           dialog.querySelector<HTMLElement>(
             'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
-          ) ??
-          dialog;
+          ) ?? dialog;
         preferred.focus();
       };
       focusInside();
@@ -783,6 +798,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const knownHandle = (usrId: string): string | null =>
     knownHandleForUser(usrId, {
       me: me(),
+      humans: snapshot().humans,
       activeRoomDetail: hostState().activeRoomDetail,
       orgDetails: hostState().orgDetails,
       activeRoom: snapshot().activeRoom,
@@ -798,8 +814,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
       if (profile.displayName) return profile.displayName;
       return "自分";
     }
-    const handle = knownHandle(entry.id);
-    return handle ? `@${handle}` : entry.id;
+    return humanIdentityLabel(humanIdentity(entry, knownHandle(entry.id)));
   };
 
   const openHumanProfile = (
@@ -965,16 +980,105 @@ export function LobbySurface(props: LobbySurfaceProps) {
     if (res.ok) setStatusEdited(false);
   };
 
+  const needsHandleOnboarding = createMemo(
+    () =>
+      hostState().auth.status === "loggedIn" &&
+      Boolean(me()) &&
+      !me()!.handle,
+  );
+  createEffect(
+    () => needsHandleOnboarding(),
+    (onboarding) => {
+      if (onboarding) {
+        setTopOverlay({ kind: "none" });
+        lastProfileTriggerEl = null;
+        lastProfileTriggerTestId = null;
+      }
+    },
+  );
+  const showsEndpointOnLogin = createMemo(
+    () =>
+      hostState().hub.unisonEndpoint.trim() !==
+      DEFAULT_PRODUCTION_UNISON_ENDPOINT,
+  );
+  const normalizedHandleDraft = createMemo(() =>
+    normalizeHandleDraft(handleDraft()),
+  );
+  const isHandleDraftValid = createMemo(() =>
+    isStrictCanonicalHandle(normalizedHandleDraft()),
+  );
+  const handlePreviewState = createMemo<"empty" | "ok" | "invalid">(() => {
+    const clean = normalizedHandleDraft();
+    if (!clean) return "empty";
+    return isHandleDraftValid() ? "ok" : "invalid";
+  });
+
+  const triggerLogout = () => {
+    if (logoutInFlight) return;
+    claimSessionGen += 1;
+    claimInFlight = false;
+    logoutInFlight = true;
+    setIsClaimingHandle(false);
+    setIsLoggingOut(true);
+    setNotice(null);
+    setTopOverlay({ kind: "none" });
+    void props.bridge.send({ cmd: "logout" }).finally(() => {
+      logoutInFlight = false;
+      setIsLoggingOut(false);
+    });
+  };
+
   const submitClaimHandle = async (ev: Event) => {
     ev.preventDefault();
-    const clean = handleDraft().trim().replace(/^@/, "");
-    if (!clean) return;
-    const res = await props.bridge.send({
-      cmd: "claimInitialHandle",
-      handle: clean,
-    });
-    if (res.ok) {
-      setHandleDraft("");
+    const clean = normalizedHandleDraft();
+    if (
+      !isStrictCanonicalHandle(clean) ||
+      claimInFlight ||
+      isClaimingHandle() ||
+      logoutInFlight ||
+      isLoggingOut()
+    ) {
+      return;
+    }
+    const displayName = onboardingDisplayNameDraft().trim();
+    const gen = claimSessionGen;
+    claimInFlight = true;
+    setIsClaimingHandle(true);
+    setNotice(null);
+    try {
+      const res = await props.bridge.send({
+        cmd: "claimInitialHandle",
+        handle: clean,
+      });
+      if (
+        gen !== claimSessionGen ||
+        hostState().auth.status !== "loggedIn" ||
+        logoutInFlight
+      ) {
+        return;
+      }
+      if (res.ok) {
+        setHandleDraft("");
+        if (displayName.length > 0) {
+          const nameRes = await props.bridge.send({
+            cmd: "updateDisplayName",
+            displayName,
+          });
+          if (
+            gen === claimSessionGen &&
+            hostState().auth.status === "loggedIn" &&
+            !logoutInFlight &&
+            nameRes.ok
+          ) {
+            setOnboardingDisplayNameDraft("");
+          }
+        }
+      }
+    } finally {
+      if (gen === claimSessionGen) {
+        claimInFlight = false;
+        setIsClaimingHandle(false);
+      }
     }
   };
 
@@ -1211,16 +1315,23 @@ export function LobbySurface(props: LobbySurfaceProps) {
       data-theme={resolvedTheme()}
       data-testid="lobby-surface"
     >
-      <header
-        class="lobby-topbar"
-        inert={isModalProfileSheet() ? true : undefined}
+      <Show
+        when={
+          hostState().auth.status === "loggedIn" && !needsHandleOnboarding()
+        }
       >
-        <div class="lobby-brand">
-          <HubBrandIcon />
-        </div>
+        <header
+          class="lobby-topbar"
+          inert={isModalProfileSheet() ? true : undefined}
+        >
+          <div class="lobby-brand lobby-brand-lockup">
+            <HubBrandIcon />
+            <span class="lobby-brand-word" aria-hidden="true">
+              Hub
+            </span>
+          </div>
 
-        <div class="lobby-topbar-actions">
-          <Show when={hostState().auth.status === "loggedIn"}>
+          <div class="lobby-topbar-actions">
             <button
               type="button"
               class="lobby-status-pill"
@@ -1326,19 +1437,16 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     type="button"
                     class="lobby-hub-menu-item lobby-hub-menu-item-danger"
                     data-testid="logout-btn"
-                    onClick={() => {
-                      setTopOverlay({ kind: "none" });
-                      void props.bridge.send({ cmd: "logout" });
-                    }}
+                    onClick={triggerLogout}
                   >
                     ログアウト
                   </button>
                 </div>
               </Show>
             </div>
-          </Show>
-        </div>
-      </header>
+          </div>
+        </header>
+      </Show>
 
       <Show when={notice()} keyed>
         {(item) => (
@@ -1373,14 +1481,69 @@ export function LobbySurface(props: LobbySurfaceProps) {
         fallback={
           <main class="lobby-auth-stage">
             <section class="lobby-auth-card" aria-labelledby="lobby-auth-title">
-              <h1 id="lobby-auth-title" class="lobby-auth-heading">
-                Hub に接続
-              </h1>
-              <p class="lobby-auth-Lead">Creo ID でサインインします。</p>
-              <div class="lobby-endpoint-tag" data-testid="hub-endpoint">
-                <span>Hub</span>
-                <span>{hostState().hub.unisonEndpoint}</span>
+              <div class="lobby-auth-hero">
+                <HubBrandIcon size="hero" />
+                <h1 id="lobby-auth-title" class="lobby-auth-heading">
+                  Chronista Hub
+                </h1>
+                <p class="lobby-auth-tagline">
+                  人とマシンと場の、息遣いのインデックス。
+                </p>
               </div>
+
+              <div class="lobby-auth-pillars" aria-label="Chronista Hub でできること">
+                <div class="lobby-auth-pillar">
+                  <span class="lobby-auth-pillar-icon" aria-hidden="true">
+                    <SectionIcon kind="people" />
+                  </span>
+                  <div class="lobby-auth-pillar-body">
+                    <span class="lobby-auth-pillar-title">People</span>
+                    <span class="lobby-auth-pillar-desc">
+                      仲間の「いま」を静かに感じる
+                    </span>
+                  </div>
+                </div>
+                <div class="lobby-auth-pillar">
+                  <span class="lobby-auth-pillar-icon" aria-hidden="true">
+                    <SectionIcon kind="machines" />
+                  </span>
+                  <div class="lobby-auth-pillar-body">
+                    <span class="lobby-auth-pillar-title">Machines</span>
+                    <span class="lobby-auth-pillar-desc">
+                      自分のマシンや AI エージェントとつながる
+                    </span>
+                  </div>
+                </div>
+                <div class="lobby-auth-pillar">
+                  <span class="lobby-auth-pillar-icon" aria-hidden="true">
+                    <SectionIcon kind="channels" />
+                  </span>
+                  <div class="lobby-auth-pillar-body">
+                    <span class="lobby-auth-pillar-title">Channels</span>
+                    <span class="lobby-auth-pillar-desc">
+                      チームや仲間と会話・呼びかけをする
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              <div class="lobby-auth-creo-box">
+                <div class="lobby-auth-creo-title">
+                  <span class="lobby-auth-creo-dot" aria-hidden="true" />
+                  <span>Creo ID ではじめます</span>
+                </div>
+                <p class="lobby-auth-creo-desc">
+                  Chronista の共通アカウントです。Google・Apple・Discord
+                  などのアカウントでそのまま始められます（このアプリから初めて使う方も自動で登録されます）。
+                </p>
+              </div>
+
+              <Show when={showsEndpointOnLogin()}>
+                <div class="lobby-endpoint-tag" data-testid="hub-endpoint">
+                  <span>Hub</span>
+                  <span>{hostState().hub.unisonEndpoint}</span>
+                </div>
+              </Show>
 
               <Show when={hostState().auth.error} keyed>
                 {(err) => (
@@ -1397,24 +1560,29 @@ export function LobbySurface(props: LobbySurfaceProps) {
               <Show
                 when={hostState().auth.status === "loggingIn"}
                 fallback={
-                  <button
-                    type="button"
-                    class="lobby-btn lobby-btn-primary"
-                    data-testid="login-start"
-                    onClick={() => {
-                      setNotice(null);
-                      void props.bridge.send({ cmd: "startLogin" });
-                    }}
-                  >
-                    Creo ID でログイン
-                  </button>
+                  <div class="lobby-auth-actions">
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-primary lobby-btn-full lobby-btn-lg"
+                      data-testid="login-start"
+                      onClick={() => {
+                        setNotice(null);
+                        void props.bridge.send({ cmd: "startLogin" });
+                      }}
+                    >
+                      Creo ID で続ける
+                    </button>
+                    <p class="lobby-auth-helper">
+                      ログイン後に @handle を決めて利用を始めます
+                    </p>
+                  </div>
                 }
               >
                 <div class="lobby-auth-waiting" data-testid="login-waiting">
                   <span>ブラウザで Creo ID の認証完了を待っています…</span>
                   <button
                     type="button"
-                    class="lobby-btn"
+                    class="lobby-btn lobby-btn-full"
                     data-testid="login-cancel"
                     onClick={() =>
                       void props.bridge.send({ cmd: "cancelLogin" })
@@ -1428,6 +1596,166 @@ export function LobbySurface(props: LobbySurfaceProps) {
           </main>
         }
       >
+        <Show
+          when={!needsHandleOnboarding()}
+          fallback={
+            <main
+              class="lobby-onboarding-stage"
+              data-testid="handle-onboarding-stage"
+            >
+              <section
+                class="lobby-onboarding-card"
+                aria-labelledby="lobby-onboarding-title"
+              >
+                <span class="lobby-onboarding-step">
+                  Step 2 / 2 · プロフィール設定
+                </span>
+                <h1
+                  id="lobby-onboarding-title"
+                  class="lobby-onboarding-heading"
+                >
+                  あなたの @handle を決めましょう
+                </h1>
+                <p class="lobby-onboarding-lead">
+                  Chronista Hub での住所になります。あとから設定で変更できます。
+                </p>
+
+                <form
+                  class="lobby-onboarding-form"
+                  data-testid="claim-handle-form"
+                  onSubmit={(ev) => void submitClaimHandle(ev)}
+                >
+                  <div class="lobby-onboarding-field">
+                    <label
+                      class="lobby-onboarding-label"
+                      for="onboarding-handle-input"
+                    >
+                      @handle（必須）
+                    </label>
+                    <div class="lobby-onboarding-input-wrap">
+                      <span
+                        class="lobby-onboarding-prefix"
+                        aria-hidden="true"
+                      >
+                        @
+                      </span>
+                      <input
+                        id="onboarding-handle-input"
+                        type="text"
+                        class="lobby-onboarding-input"
+                        placeholder={suggestedHandle()}
+                        aria-label="初回 handle"
+                        data-testid="claim-handle-input"
+                        autocomplete="off"
+                        autocapitalize="none"
+                        spellcheck={false}
+                        value={handleDraft()}
+                        onInput={(ev) => setHandleDraft(ev.currentTarget.value)}
+                      />
+                    </div>
+
+                    <div class="lobby-onboarding-chips">
+                      <button
+                        type="button"
+                        class="lobby-chip lobby-chip-accent"
+                        data-testid="use-suggested-handle"
+                        onClick={() => setHandleDraft(suggestedHandle())}
+                      >
+                        @{suggestedHandle()} を使う
+                      </button>
+                      <button
+                        type="button"
+                        class="lobby-chip"
+                        data-testid="reroll-suggested-handle"
+                        onClick={() =>
+                          setSuggestedHandle((prev) =>
+                            generateHandlePhrase(prev),
+                          )
+                        }
+                      >
+                        別の候補
+                      </button>
+                    </div>
+
+                    <div
+                      class="lobby-onboarding-preview"
+                      data-testid="onboarding-handle-preview"
+                    >
+                      <span class="lobby-onboarding-preview-url">
+                        hub.chronista.club/@
+                        <strong>
+                          {normalizedHandleDraft() || suggestedHandle()}
+                        </strong>
+                      </span>
+                      <span
+                        class="lobby-onboarding-preview-state"
+                        data-state={handlePreviewState()}
+                      >
+                        {handlePreviewState() === "empty"
+                          ? "未入力"
+                          : handlePreviewState() === "ok"
+                            ? "形式 OK"
+                            : "形式エラー"}
+                      </span>
+                    </div>
+
+                    <p class="lobby-onboarding-hint">
+                      半角の英小文字・数字・ハイフン（先頭は英数字・最大 31 文字）
+                    </p>
+                  </div>
+
+                  <div class="lobby-onboarding-field">
+                    <label
+                      class="lobby-onboarding-label"
+                      for="onboarding-display-name-input"
+                    >
+                      表示名（任意）
+                    </label>
+                    <input
+                      id="onboarding-display-name-input"
+                      type="text"
+                      class="lobby-input lobby-onboarding-text-input"
+                      placeholder="例: Mako"
+                      data-testid="onboarding-display-name-input"
+                      value={onboardingDisplayNameDraft()}
+                      onInput={(ev) =>
+                        setOnboardingDisplayNameDraft(ev.currentTarget.value)
+                      }
+                    />
+                    <p class="lobby-onboarding-hint">
+                      People 一覧やチャットで表示される呼び名です
+                    </p>
+                  </div>
+
+                  <button
+                    type="submit"
+                    class="lobby-btn lobby-btn-primary lobby-btn-full lobby-btn-lg"
+                    data-testid="claim-handle-submit"
+                    disabled={
+                      !isHandleDraftValid() ||
+                      isClaimingHandle() ||
+                      isLoggingOut()
+                    }
+                  >
+                    この @handle で Hub をはじめる
+                  </button>
+                </form>
+
+                <div class="lobby-onboarding-footer">
+                  <button
+                    type="button"
+                    class="lobby-btn lobby-btn-quiet"
+                    data-testid="onboarding-logout"
+                    disabled={isLoggingOut()}
+                    onClick={triggerLogout}
+                  >
+                    別のアカウントでやり直す
+                  </button>
+                </div>
+              </section>
+            </main>
+          }
+        >
         <div
           class="lobby-workspace"
           inert={isModalProfileSheet() ? true : undefined}
@@ -3086,9 +3414,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 fallback={
                   <Show when={activeOtherProfile()}>
                     {(entry) => {
-                      const handle = () => knownHandle(entry().id);
+                      const identity = () =>
+                        humanIdentity(entry(), knownHandle(entry().id));
                       const validHandle = () => {
-                        const h = handle();
+                        const h = identity().handle;
                         return h && isValidCanonicalHandle(h) ? h : null;
                       };
                       const statusSummary = () =>
@@ -3104,12 +3433,32 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                 class="lobby-avatar"
                                 data-testid="profile-avatar"
                               >
-                                {avatarInitials(null, handle(), entry().id)}
+                                {avatarInitials(
+                                  identity().displayName,
+                                  identity().handle,
+                                  "",
+                                )}
                               </span>
                               <div class="lobby-profile-who">
                                 <span class="lobby-profile-name">
-                                  {handle() ? `@${handle()}` : entry().id}
+                                  {identity().displayName ??
+                                    humanIdentityLabel(identity())}
                                 </span>
+                                <Show
+                                  when={
+                                    identity().displayName && identity().handle
+                                  }
+                                  keyed
+                                >
+                                  {(h) => (
+                                    <span
+                                      class="lobby-profile-handle"
+                                      data-testid="other-profile-handle"
+                                    >
+                                      @{h}
+                                    </span>
+                                  )}
+                                </Show>
                                 <span class="lobby-profile-handle">
                                   {entry().liveness === "connected"
                                     ? "オンライン"
@@ -3213,21 +3562,11 @@ export function LobbySurface(props: LobbySurfaceProps) {
                           <Show
                             when={profile().handle}
                             fallback={
-                              <>
-                                <span
-                                  class="lobby-profile-name"
-                                  data-warn="true"
-                                >
-                                  最初の @handle を取得
-                                </span>
-                                <Show when={profile().displayName} keyed>
-                                  {(dn) => (
-                                    <span class="lobby-profile-handle">
-                                      {dn}
-                                    </span>
-                                  )}
-                                </Show>
-                              </>
+                              <Show when={profile().displayName} keyed>
+                                {(dn) => (
+                                  <span class="lobby-profile-name">{dn}</span>
+                                )}
+                              </Show>
                             }
                           >
                             {(h) => (
@@ -3288,39 +3627,6 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     </button>
                   </div>
                 </div>
-
-                <Show when={Boolean(me() && !me()!.handle)}>
-                  <form
-                    class="lobby-section"
-                    data-testid="claim-handle-form"
-                    onSubmit={(ev) => void submitClaimHandle(ev)}
-                  >
-                    <span class="lobby-muted">
-                      最初の @handle を決めると、Organization
-                      作成や招待が使えるようになります。
-                    </span>
-                    <div class="lobby-inline-row">
-                      <input
-                        type="text"
-                        class="lobby-input"
-                        placeholder="handle (例: mito)"
-                        aria-label="初回 handle"
-                        data-testid="claim-handle-input"
-                        value={handleDraft()}
-                        onInput={(ev) =>
-                          setHandleDraft(ev.currentTarget.value)
-                        }
-                      />
-                      <button
-                        type="submit"
-                        class="lobby-btn lobby-btn-primary"
-                        data-testid="claim-handle-submit"
-                      >
-                        取得
-                      </button>
-                    </div>
-                  </form>
-                </Show>
 
                 <Show when={Boolean(me()) && editingDisplayName()}>
                   <form
@@ -3480,6 +3786,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
               </Show>
             </div>
           </div>
+        </Show>
         </Show>
       </Show>
 

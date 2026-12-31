@@ -224,17 +224,57 @@ final class HubLayoutTests: XCTestCase {
             HubBrandIconView().creoTheme(.oldschoolDark)
         )
         let iconSize = iconController.sizeThatFits(in: CGSize(width: 100, height: 100))
-        XCTAssertEqual(iconSize.width, 32, accuracy: 0.5)
-        XCTAssertEqual(iconSize.height, 32, accuracy: 0.5)
+        XCTAssertEqual(iconSize.width, 28, accuracy: 0.5)
+        XCTAssertEqual(iconSize.height, 28, accuracy: 0.5)
+
+        let heroIconController = UIHostingController(rootView:
+            HubBrandIconView(size: 64).creoTheme(.oldschoolLight)
+        )
+        let heroIconSize = heroIconController.sizeThatFits(in: CGSize(width: 120, height: 120))
+        XCTAssertEqual(heroIconSize.width, 64, accuracy: 0.5)
+        XCTAssertEqual(heroIconSize.height, 64, accuracy: 0.5)
+
+        let lockupController = UIHostingController(rootView:
+            HubBrandLockupView().creoTheme(.oldschoolDark)
+        )
+        let lockupSize = lockupController.sizeThatFits(in: CGSize(width: 160, height: 60))
+        XCTAssertGreaterThan(lockupSize.width, 55)
+        XCTAssertLessThan(lockupSize.width, 100)
+        XCTAssertEqual(lockupSize.height, 28, accuracy: 2.0)
 
         let directory = FileManager.default.temporaryDirectory
             .appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: directory) }
         let store = try HubStore(config: defaultAppleHubConfig(dataDir: directory.path))
 
+        // Step 1 LoginView fits cleanly at 320pt narrow width
+        let loginController = UIHostingController(rootView:
+            LoginView(store: store).creoTheme(.oldschoolDark)
+        )
+        let loginSize = loginController.sizeThatFits(in: CGSize(width: 320, height: 640))
+        XCTAssertLessThanOrEqual(loginSize.width, 321, "LoginView must fit within 320pt compact width")
+
         var state = store.hostState
         state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
         state.snapshot.connection = .connected
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_new",
+            handle: nil,
+            displayName: nil,
+            canonicalPath: nil,
+            creoSub: "sub_new",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        store.applyHostState(state)
+
+        // Step 2 OnboardingHandleView fits cleanly at 320pt narrow width
+        let onboardingController = UIHostingController(rootView:
+            OnboardingHandleView(store: store).creoTheme(.oldschoolDark)
+        )
+        let onboardingSize = onboardingController.sizeThatFits(in: CGSize(width: 320, height: 640))
+        XCTAssertLessThanOrEqual(onboardingSize.width, 321, "OnboardingHandleView must fit within 320pt compact width")
+
         state.snapshot.me = AppleMeProfile(
             usrId: "usr_mako",
             handle: "mako",
@@ -307,14 +347,27 @@ final class HubLayoutTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "サウンド調整中"
+            statusText: "サウンド調整中",
+            handle: nil,
+            displayName: nil
         )
-        let otherSheet = UIHostingController(rootView:
-            UserProfileSheet(store: store, subject: .other(otherEntry))
-                .creoTheme(.oldschoolDark)
-        )
-        let otherSize = otherSheet.sizeThatFits(in: CGSize(width: 375, height: 420))
-        XCTAssertLessThanOrEqual(otherSize.width, 376)
+        let longName = String(repeating: "長い表示名", count: 16)
+        for (displayName, handle) in [
+            (longName, String(repeating: "a", count: 31)),
+            (nil, "mito"),
+            ("みと", nil),
+            (nil, nil)
+        ] as [(String?, String?)] {
+            var entry = otherEntry
+            entry.displayName = displayName
+            entry.handle = handle
+            let otherSheet = UIHostingController(rootView:
+                UserProfileSheet(store: store, subject: .other(entry))
+                    .creoTheme(.oldschoolDark)
+            )
+            let otherSize = otherSheet.sizeThatFits(in: CGSize(width: 375, height: 420))
+            XCTAssertLessThanOrEqual(otherSize.width, 376)
+        }
 
         await store.shutdown()
     }

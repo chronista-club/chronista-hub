@@ -40,6 +40,10 @@ enum HubErrorText {
             return context == .invite
                 ? "指定したユーザーが見つかりません（@handle を確認してください）"
                 : trimmed
+        case "handle is taken or reserved":
+            return "この @handle はすでに使われているか予約されています。別の候補をお試しください。"
+        case "handle already set; use /settings to rename":
+            return "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。"
         default:
             return trimmed
         }

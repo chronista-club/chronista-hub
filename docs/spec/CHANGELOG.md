@@ -4,6 +4,29 @@
 
 ## [Unreleased]
 
+### 0.22.0 — 2026-12-31
+
+デスクトップ・iPhone / iPad / visionOS ロビーの初回ログイン導線とブランドロックアップを更新（`mem_1CiZMNgYqNjtvgYQAQDibo`）。Unison protocol・REST・DB は不変。
+
+### Changed
+
+- ヘッダ（`upEdge`）左端を角丸座布団なしの透過ブランドマーク（案 M3 Metaball Tetrahedron、`28×28`、全 12 テーマの `textPrimary` / `currentColor` 追従）＋ `Hub` ワードマーク（案 A）へ変更。
+- Step 1 ログイン 1st View を刷新（`upEdge` 非表示、`64×64` 透過マーク、キャッチコピー、People / Machines / Channels の 3 項目、Creo ID 共通アカウント説明、単一ボタン「Creo ID で続ける」、既定本番エンドポイント `hub.chronista.club:12879` 非表示）。
+- Step 2 初回 `@handle` 必須オンボーディング（`loggedIn && me != null && me.handle == nil`）を追加（スキップなし、3 単語フレーズ候補 `<= 20` 文字・ライブ URL プレビュー・厳密形式検証・任意表示名・「別のアカウントでやり直す」）。プロフィールシート／Popover の自動オープンと初回 claim フォームを撤去。
+- `PkceFlow::authorize_url_with_prompt` を追加し、明示ログアウト後の次回ログインのみ `prompt=login` を付与してアカウント切替に対応。`LobbyEngine::claim_initial_handle` は `"handle already set"` / 同時競合の `"handle is taken or reserved"` 時に `get_me` で取得済み `me` を検出・反映して Step 2 行き詰まりを防ぐ。
+
+在席カードに本人の表示名を添え、`People` 一覧と別ユーザープロフィールで生の `usr_...` が出る不具合を修正（[spec 01](./01-presence-and-audience.md)、`mem_1CiZJgGtSbVuYhRyCm7mrj`）。REST・Unison とも additive、DB migration なし。
+
+### Added
+
+- Unison protocol **`0.19.0`**（additive・後方互換）: `human` の Presence カードのトップレベルに表示専用の `handle` / `displayName` を追加（`presence.Upsert` / `List` / `Subscribe`、`GET /v1/presence`、`GET /v1/presence/events`、FrontDoor の `presence`）。Hub が `user` 行から添え、クライアントは指定できない（`summary` を含め 400）。未設定ならキーごと省き、`machine` / `club-field` には載せない。`id` / `owner`（`usr_id`）は同一性・認可の正本のまま。
+- 在席中（猶予を含む）に表示名・`@handle` を変えると（`PATCH /v1/me`、`PUT /v1/me/handle`、`account.UpdateDisplayName` / `ClaimInitialHandle` / `ChangeHandle`）、購読者へ `upserted` を送る。
+- SDK `PresenceCard`、lobby core `HumanEntry`、lobby FFI `AppleHumanEntry` に `handle` / `display_name`（旧 Hub では `None`）。
+
+### Fixed
+
+- Desktop・iPhone / iPad / visionOS の `People` 一覧と別ユーザープロフィールは、Channel / Organization を開いていなくても `表示名 (@handle)` → `@handle` → `表示名` → `名前未設定` の順で名前を出し、`/@<handle>` 玄関ボタンも表示する。
+
 ### 0.21.0 — 2026-12-30
 
 初期公開向けに 3 面（Web・Desktop・iOS/visionOS）共通の `Fields` UI フィーチャーフラグ `CHRONISTA_HUB_FIELDS_UI_ENABLED`（既定 `false`）を導入し、`hub_protocol.kdl` の `rooms.GetRoom` 応答スキーマ（`slug` / `isPublic` / `kind`）を実装に合わせて明文化（[spec 07](./07-fields.md)、`mem_1CiXPBtgGanDF48EEtqdZ1`、`mem_1CiXPBZtAuLH714xSMb839`）。Unison ワイヤ動作・REST・DB は不変。

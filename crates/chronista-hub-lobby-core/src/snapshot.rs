@@ -31,7 +31,7 @@ pub struct DesiredPresence {
 }
 
 macro_rules! roster_entry {
-    ($name:ident, $summary:ty) => {
+    ($name:ident, $summary:ty $(, $(#[$meta:meta])* $extra:ident)*) => {
         #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
         #[serde(rename_all = "camelCase")]
         pub struct $name {
@@ -43,11 +43,23 @@ macro_rules! roster_entry {
             pub grace_until: Option<i64>,
             pub updated_at: i64,
             pub summary: $summary,
+            $(
+                $(#[$meta])*
+                #[serde(default, skip_serializing_if = "Option::is_none")]
+                pub $extra: Option<String>,
+            )*
         }
     };
 }
 
-roster_entry!(HumanEntry, HumanSummary);
+roster_entry!(
+    HumanEntry,
+    HumanSummary,
+    /// 表示用の `@handle`（`@` なし）。旧 Hub では `None`。
+    handle,
+    /// 表示名。旧 Hub では `None`。
+    display_name
+);
 roster_entry!(MachineEntry, MachineSummary);
 roster_entry!(FieldEntry, ClubFieldSummary);
 
@@ -186,10 +198,12 @@ impl Roster {
             liveness,
             grace_until,
             updated_at,
+            handle,
+            display_name,
             ..
         } = card;
         macro_rules! entry {
-            ($ty:ident, $s:expr) => {
+            ($ty:ident, $s:expr $(, $extra:ident)*) => {
                 $ty {
                     id,
                     owner,
@@ -199,14 +213,16 @@ impl Roster {
                     grace_until,
                     updated_at,
                     summary: $s,
+                    $($extra,)*
                 }
             };
         }
         match summary {
             PresenceSummary::Human(s) => {
-                // Human の summary には名前が無いため、id 順で固定する。
+                // 改名や表示名の変更で行が動かないよう、id 順で固定する。
                 let key = sort_key(None, &id);
-                self.humans.insert(key, entry!(HumanEntry, s));
+                self.humans
+                    .insert(key, entry!(HumanEntry, s, handle, display_name));
             }
             PresenceSummary::Machine(s) => {
                 let key = sort_key(s.name.as_deref(), &id);
@@ -295,6 +311,8 @@ mod tests {
             liveness: Liveness::Connected,
             grace_until: None,
             updated_at: 1,
+            handle: None,
+            display_name: None,
         }
     }
 
@@ -362,6 +380,43 @@ mod tests {
         roster.replace(vec![human("usr_3", "x")]);
         assert!(roster.machines().is_empty() && roster.fields().is_empty());
         assert_eq!(roster.humans()[0].id, "usr_3");
+    }
+
+    #[test]
+    fn roster_carries_human_identity_without_reordering() {
+        let named = |id: &str, handle: &str, name: &str| PresenceCard {
+            handle: Some(handle.into()),
+            display_name: Some(name.into()),
+            ..human(id, "s")
+        };
+        let mut roster = Roster::default();
+        roster.replace(vec![named("usr_1", "zed", "Zed"), human("usr_2", "s")]);
+        roster.upsert(named("usr_2", "amy", "Amy"));
+        let humans = roster.humans();
+        assert_eq!(
+            humans
+                .iter()
+                .map(|h| (
+                    h.id.as_str(),
+                    h.handle.as_deref(),
+                    h.display_name.as_deref()
+                ))
+                .collect::<Vec<_>>(),
+            vec![
+                ("usr_1", Some("zed"), Some("Zed")),
+                ("usr_2", Some("amy"), Some("Amy"))
+            ],
+            "names never change the id order"
+        );
+        let json = serde_json::to_value(&humans[1]).unwrap();
+        assert_eq!(json["handle"], "amy");
+        assert_eq!(json["displayName"], "Amy");
+
+        roster.upsert(human("usr_2", "s"));
+        let old = serde_json::to_value(&roster.humans()[1]).unwrap();
+        assert!(old.get("handle").is_none() && old.get("displayName").is_none());
+        let parsed: HumanEntry = serde_json::from_value(old).unwrap();
+        assert_eq!((parsed.handle, parsed.display_name), (None, None));
     }
 
     fn msg(seq: u64, body: Option<&str>) -> RoomMessage {

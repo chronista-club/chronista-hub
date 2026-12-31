@@ -224,6 +224,8 @@ fn sync_node_presence(
                         endpoints,
                         ..Default::default()
                     }),
+                    handle: None,
+                    display_name: None,
                 },
                 Session::Stream(session),
             );
@@ -442,10 +444,12 @@ pub async fn build_protocol_server(
 
     {
         let storage = storage.clone();
+        let hub = presence.clone();
         server
             .register_channel("account", move |ctx, stream| {
                 let storage = storage.clone();
-                async move { serve_account(storage, ctx, stream).await }
+                let hub = hub.clone();
+                async move { serve_account(storage, hub, ctx, stream).await }
             })
             .await;
     }
@@ -675,6 +679,7 @@ async fn handle_presence(
 ) -> Result<Value> {
     match method {
         "Upsert" | "Leave" => {
+            let _identity = cx.hub.identity_gate().read().await;
             let caller = principal_caller(cx.storage, principal)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
@@ -1460,6 +1465,7 @@ where
 // 本人プロフィール（Web `/v1/me`・`PUT /v1/me/handle` と同じ検証）。ChangeHandle は改名まで、ClaimInitialHandle は初回だけ。
 async fn serve_account(
     storage: Storage,
+    hub: PresenceHub,
     ctx: Arc<ConnectionContext>,
     stream: UnisonStream,
 ) -> std::result::Result<(), NetworkError> {
@@ -1471,7 +1477,7 @@ async fn serve_account(
                     let principal = ctx.principal().await;
                     let sub = principal_usr_id(principal.as_ref())
                         .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
-                    handle_account(&storage, &sub, &msg.method, msg.payload_as_value()?).await
+                    handle_account(&storage, &hub, &sub, &msg.method, msg.payload_as_value()?).await
                 }
                 .await
                 .unwrap_or_else(|e: anyhow::Error| error_reply(&storage, &e));
@@ -1486,6 +1492,7 @@ async fn serve_account(
 
 async fn handle_account(
     storage: &Storage,
+    hub: &PresenceHub,
     sub: &str,
     method: &str,
     payload: Value,
@@ -1493,6 +1500,12 @@ async fn handle_account(
     use crate::account::{self, HandleChange, InitialClaim};
     let req: AccountRequest =
         serde_json::from_value(payload).map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
+    let _identity = match method {
+        "UpdateDisplayName" | "ClaimInitialHandle" | "ChangeHandle" => {
+            Some(hub.identity_gate().write().await)
+        }
+        _ => None,
+    };
     let me = storage.ensure_user(sub).await?;
     match method {
         "GetMe" => account::me_json(storage, &me).await,
@@ -1501,12 +1514,18 @@ async fn handle_account(
                 .display_name
                 .ok_or_else(|| anyhow::anyhow!("field 'display_name' required"))?;
             let updated = account::update_display_name(storage, &me, name.as_deref()).await?;
+            hub.update_human_identity(
+                &updated.usr_id,
+                updated.handle.clone(),
+                updated.display_name.clone(),
+            );
             account::me_json(storage, &updated).await
         }
         "ClaimInitialHandle" => {
             match account::claim_initial_handle(storage, me, req.handle.as_deref()).await? {
                 InitialClaim::Claimed(u) => {
                     tracing::info!(usr_id = %u.usr_id, "handle claimed via Unison");
+                    hub.update_human_identity(&u.usr_id, u.handle.clone(), u.display_name.clone());
                     account::me_json(storage, &u).await
                 }
                 InitialClaim::Unchanged(u) => account::me_json(storage, &u).await,
@@ -1516,7 +1535,10 @@ async fn handle_account(
             }
         }
         "ChangeHandle" => match account::change_handle(storage, me, req.handle.as_deref()).await? {
-            HandleChange::Changed(u) => account::me_json(storage, &u).await,
+            HandleChange::Changed(u) => {
+                hub.update_human_identity(&u.usr_id, u.handle.clone(), u.display_name.clone());
+                account::me_json(storage, &u).await
+            }
             HandleChange::Taken => anyhow::bail!(account::HANDLE_TAKEN),
             HandleChange::Invalid => anyhow::bail!(account::HANDLE_RULE),
             HandleChange::Cooldown { until } => Ok(account::cooldown_json(&until)),

@@ -3,9 +3,10 @@ import SwiftUI
 
 /// Chronista Hub ブランドアイコン（案 M3: Metaball Tetrahedron）。
 /// `assets/brand/source.svg` / `make-appicons.swift` と同一の 256 viewBox 座標系を純ベクター描画し、
-/// iOS / iPadOS / visionOS 全ターゲットで解像度非依存に表示する。
+/// 座布団なしの透過表示でメタボール外枠を `theme.textPrimary` に追従させる（全 12 テーマ対応）。
 struct HubBrandIconView: View {
-    var size: CGFloat = 32
+    var size: CGFloat = 28
+    @Environment(\.creoTheme) private var theme
 
     private static let metaballPathData =
         "M106.2 9.1C103.5 9.6 99.9 10.6 97.2 12.0C94.5 13.3 92.0 15.1 89.9 17.4C87.8 19.6 85.8 22.5 84.5 25.5C83.2 28.5 82.3 32.0 82.2 35.5C82.1 39.0 82.9 43.2 83.9 46.4C84.9 49.6 87.1 51.5 88.3 54.6C89.5 57.6 91.0 61.4 90.8 64.5C90.7 67.6 88.5 70.3 87.2 73.2C85.9 76.1 84.5 78.9 83.1 81.8C81.7 84.6 80.4 87.4 79.0 90.2C77.7 93.1 76.2 96.2 74.8 99.0C73.5 101.8 72.3 104.4 70.9 107.3C69.5 110.1 68.2 113.6 66.6 116.2C64.9 118.8 63.7 121.6 60.9 123.0C58.2 124.5 53.4 124.1 50.0 125.0C46.7 125.8 43.7 126.6 41.0 128.1C38.2 129.6 35.7 131.7 33.7 133.9C31.7 136.2 30.0 138.5 28.8 141.6C27.7 144.7 26.6 148.9 26.6 152.5C26.6 156.1 27.7 160.3 28.9 163.4C30.0 166.4 31.7 168.7 33.7 171.0C35.7 173.2 38.2 175.3 41.0 176.8C43.7 178.2 46.6 179.5 50.0 179.9C53.5 180.3 58.4 180.0 61.8 179.2C65.3 178.5 67.7 176.4 70.8 175.1C73.8 173.9 76.9 171.9 79.9 172.0C83.0 172.1 86.1 174.3 89.0 175.6C91.9 176.9 94.4 178.4 97.2 179.8C99.9 181.2 103.1 182.5 105.7 184.2C108.2 185.9 111.2 187.2 112.6 190.1C114.0 192.9 113.4 197.9 114.1 201.4C114.8 205.0 115.6 208.5 116.9 211.4C118.1 214.3 119.7 216.5 121.7 218.7C123.7 220.8 126.2 222.9 128.9 224.4C131.6 225.9 134.5 227.3 138.0 227.8C141.5 228.4 146.4 228.4 149.9 227.7C153.4 227.1 156.4 225.7 159.1 224.1C161.8 222.5 164.1 220.6 166.1 218.3C168.1 216.0 169.8 213.5 171.1 210.5C172.3 207.5 173.3 204.0 173.5 200.5C173.7 197.1 173.0 193.0 172.2 189.7C171.3 186.3 168.8 183.8 168.4 180.6C167.9 177.4 168.3 173.5 169.3 170.6C170.3 167.7 172.5 165.8 174.2 163.3C176.0 160.8 177.5 157.8 179.7 155.7C181.8 153.6 183.8 151.6 187.1 150.7C190.4 149.8 196.0 150.9 199.6 150.3C203.3 149.7 206.4 148.5 209.1 147.0C211.8 145.5 214.0 143.6 215.9 141.3C217.9 139.0 219.5 136.7 220.5 133.4C221.6 130.2 222.3 125.3 222.0 121.7C221.8 118.0 220.4 114.5 218.9 111.7C217.5 108.8 215.4 106.5 213.2 104.5C211.0 102.6 208.7 101.0 205.6 99.9C202.6 98.8 198.7 98.1 195.1 98.0C191.5 98.0 187.5 99.9 184.2 99.6C180.9 99.4 177.7 97.9 175.1 96.3C172.5 94.6 170.9 92.0 168.7 89.9C166.6 87.8 164.6 85.7 162.5 83.5C160.3 81.4 158.2 79.2 156.1 77.0C154.0 74.9 151.9 72.7 149.8 70.6C147.6 68.4 145.5 66.3 143.4 64.1C141.3 61.9 138.5 60.2 137.3 57.3C136.1 54.4 136.1 50.4 136.2 46.7C136.2 43.1 137.9 39.1 137.7 35.5C137.6 31.9 136.5 28.2 135.3 25.2C134.0 22.2 132.1 19.6 130.0 17.4C127.9 15.2 125.4 13.3 122.7 11.9C119.9 10.6 116.2 9.6 113.5 9.1C110.8 8.6 109.0 8.6 106.2 9.1Z " +
@@ -24,14 +25,15 @@ struct HubBrandIconView: View {
     ]
 
     var body: some View {
-        let cornerRadius = size * 0.25
         Canvas { context, canvasSize in
             let s = min(canvasSize.width, canvasSize.height)
-            let k = s * 3.25 / 1024.0
-            let inset = s * 96.0 / 1024.0
-            let transform = CGAffineTransform(translationX: inset, y: inset).scaledBy(x: k, y: k)
+            // Bounding box of hub-mark: x in [26.6, 222.3], y in [8.6, 228.4], center (124.45, 118.5), span 228.0
+            let k = s / 228.0
+            let tx = (canvasSize.width / 2.0) - (124.45 * k)
+            let ty = (canvasSize.height / 2.0) - (118.5 * k)
+            let transform = CGAffineTransform(translationX: tx, y: ty).scaledBy(x: k, y: k)
             func pt(_ u: CGFloat, _ v: CGFloat) -> CGPoint {
-                CGPoint(x: inset + k * u, y: inset + k * v)
+                CGPoint(x: tx + k * u, y: ty + k * v)
             }
 
             let strutColor = Color(red: 0x8F / 255.0, green: 0xD4 / 255.0, blue: 0xB8 / 255.0)
@@ -56,7 +58,7 @@ struct HubBrandIconView: View {
             let metaball = Self.unitMetaballPath.applying(transform)
             context.fill(
                 metaball,
-                with: .color(Color(red: 1.0, green: 0xFB / 255.0, blue: 0xF5 / 255.0)),
+                with: .color(theme.textPrimary),
                 style: FillStyle(eoFill: true)
             )
 
@@ -88,24 +90,6 @@ struct HubBrandIconView: View {
             }
         }
         .frame(width: size, height: size)
-        .background(
-            LinearGradient(
-                colors: [
-                    Color(red: 0x29 / 255.0, green: 0x21 / 255.0, blue: 0x14 / 255.0),
-                    Color(red: 0x11 / 255.0, green: 0x0C / 255.0, blue: 0x05 / 255.0)
-                ],
-                startPoint: .topLeading,
-                endPoint: .bottomTrailing
-            )
-        )
-        .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .stroke(
-                    Color(red: 0xEB / 255.0, green: 0xC8 / 255.0, blue: 0x5B / 255.0).opacity(0.24),
-                    lineWidth: 1
-                )
-        )
         .fixedSize()
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("Chronista Hub")
@@ -155,5 +139,23 @@ struct HubBrandIconView: View {
             }
         }
         return path
+    }
+}
+
+/// ヘッダ左上用の透過ブランドロックアップ（案 A: 透過マーク + `Hub`）。
+struct HubBrandLockupView: View {
+    @Environment(\.creoTheme) private var theme
+
+    var body: some View {
+        HStack(spacing: 7) {
+            HubBrandIconView(size: 28)
+            Text("Hub")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(theme.textPrimary)
+                .lineLimit(1)
+        }
+        .fixedSize()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Chronista Hub")
     }
 }

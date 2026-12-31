@@ -788,7 +788,7 @@ final class HubStoreTests: XCTestCase {
         store.statusEdited = false
         store.statusDraft = ""
 
-        // Reset handle claim auto-presentation on a fresh store for first-time user without @handle
+        // First-time user without @handle routes to dedicated Step 2 onboarding instead of opening profile sheet
         let newUserStore = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.appendingPathComponent("new-user").path))
         var newUserState = newUserStore.hostState
         newUserState.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
@@ -803,14 +803,53 @@ final class HubStoreTests: XCTestCase {
             reservedHandle: nil
         )
         newUserStore.applyHostState(newUserState)
-        XCTAssertEqual(newUserStore.headerStatusPill.leadText, "@handle 未設定")
-        XCTAssertTrue(newUserStore.headerStatusPill.isWarning)
-        XCTAssertTrue(newUserStore.showSelfProfile, "initial @handle claim should auto-present once")
+        XCTAssertTrue(newUserStore.needsHandleOnboarding, "logged-in user without @handle must enter Step 2 onboarding")
+        XCTAssertFalse(newUserStore.showSelfProfile, "initial @handle onboarding must not auto-open profile sheet")
 
-        // Dismissing does not nag-reopen on subsequent state pushes
-        newUserStore.showSelfProfile = false
+        // Phrase generator produces valid 3-word canonical handles <= 20 chars
+        let firstPhrase = newUserStore.suggestedHandle
+        XCTAssertTrue(HubStore.isValidCanonicalHandle(firstPhrase))
+        XCTAssertLessThanOrEqual(firstPhrase.count, 20)
+        XCTAssertEqual(firstPhrase.split(separator: "-").count, 3)
+        newUserStore.rerollSuggestedHandle()
+        XCTAssertNotEqual(newUserStore.suggestedHandle, firstPhrase)
+        XCTAssertTrue(HubStore.isValidCanonicalHandle(newUserStore.suggestedHandle))
+        newUserStore.applySuggestedHandle()
+        XCTAssertEqual(newUserStore.handleDraft, newUserStore.suggestedHandle)
+
+        // Strict normalization + validation parity with Hub server & Desktop
+        XCTAssertEqual(HubStore.normalizeHandleDraft("  @Mako  "), "mako")
+        XCTAssertTrue(HubStore.isValidCanonicalHandle(HubStore.normalizeHandleDraft("  @Mako  ")))
+        XCTAssertEqual(HubStore.normalizeHandleDraft("@@mako"), "mako")
+        XCTAssertTrue(HubStore.isValidCanonicalHandle(HubStore.normalizeHandleDraft("@@mako")))
+        XCTAssertFalse(HubStore.isValidCanonicalHandle(HubStore.normalizeHandleDraft("@ foo")))
+        XCTAssertFalse(HubStore.isValidCanonicalHandle(HubStore.normalizeHandleDraft("@ @foo")))
+
+        // Handle-claim errors translate cleanly into Japanese
+        XCTAssertEqual(
+            HubErrorText.describe("hub: handle is taken or reserved", context: .general),
+            "この @handle はすでに使われているか予約されています。別の候補をお試しください。"
+        )
+        XCTAssertEqual(
+            HubErrorText.describe("hub: handle already set; use /settings to rename", context: .general),
+            "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。"
+        )
+
+        // Default production endpoint stays hidden on LoginView; custom endpoint is shown
+        XCTAssertFalse(newUserStore.showsEndpointOnLogin)
+        var customEndpointState = newUserState
+        customEndpointState.hub = AppleHubInfo(
+            unisonEndpoint: "127.0.0.1:12879",
+            publicWebUrl: "http://127.0.0.1:3000",
+            fieldsUiEnabled: false
+        )
+        newUserStore.applyHostState(customEndpointState)
+        XCTAssertTrue(newUserStore.showsEndpointOnLogin)
+
+        // Once handle is claimed, onboarding completes automatically
+        newUserState.snapshot.me?.handle = "amber-cedar-fox"
         newUserStore.applyHostState(newUserState)
-        XCTAssertFalse(newUserStore.showSelfProfile)
+        XCTAssertFalse(newUserStore.needsHandleOnboarding)
         await newUserStore.shutdown()
 
         // Claimed @handle in shared visibility omits '指定公開' from visible pill text while keeping VoiceOver
@@ -877,7 +916,9 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "オンライン"
+            statusText: "オンライン",
+            handle: nil,
+            displayName: nil
         )
         store.openHumanProfile(otherBeforeLogout)
         XCTAssertNotNil(store.activeOtherProfile)
@@ -985,7 +1026,9 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "作業中"
+            statusText: "作業中",
+            handle: nil,
+            displayName: nil
         )
         let mitoEntry = AppleHumanEntry(
             id: "usr_mito",
@@ -996,7 +1039,9 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: "サウンド調整中"
+            statusText: "サウンド調整中",
+            handle: nil,
+            displayName: nil
         )
         let unknownEntry = AppleHumanEntry(
             id: "usr_guest",
@@ -1007,14 +1052,16 @@ final class HubStoreTests: XCTestCase {
             graceUntil: nil,
             updatedAt: 1,
             app: nil,
-            statusText: nil
+            statusText: nil,
+            handle: nil,
+            displayName: nil
         )
 
         XCTAssertEqual(store.knownHandle(forUsrId: "usr_mito"), "mito")
         XCTAssertNil(store.knownHandle(forUsrId: "usr_guest"))
         XCTAssertEqual(store.humanLabel(selfEntry), "Mako (@mako)")
         XCTAssertEqual(store.humanLabel(mitoEntry), "@mito")
-        XCTAssertEqual(store.humanLabel(unknownEntry), "usr_guest")
+        XCTAssertEqual(store.humanLabel(unknownEntry), "名前未設定")
 
         store.openHumanProfile(mitoEntry)
         XCTAssertEqual(store.activeOtherProfile?.id, "usr_mito")
@@ -1034,6 +1081,56 @@ final class HubStoreTests: XCTestCase {
         store.openHumanProfile(selfEntry)
         XCTAssertTrue(store.showSelfProfile)
         XCTAssertNil(store.activeOtherProfile)
+
+        await store.shutdown()
+    }
+
+    // mem_1CiZJgGtSbVuYhRyCm7mrj: Room / Org を開いていなくても、カードの名前だけで他人が名乗れる。
+    func testOtherHumanIdentityComesFromThePresenceCardWithoutRoomOrOrgDetails() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+
+        func entry(_ id: String, displayName: String?, handle: String?) -> AppleHumanEntry {
+            AppleHumanEntry(
+                id: id,
+                owner: id,
+                visibility: .public,
+                audience: nil,
+                liveness: .connected,
+                graceUntil: nil,
+                updatedAt: 1,
+                app: nil,
+                statusText: nil,
+                handle: handle,
+                displayName: displayName
+            )
+        }
+        let both = entry("usr_XSP1", displayName: " Carol Doe ", handle: "carol")
+        let handleOnly = entry("usr_XSP2", displayName: "  ", handle: " dave ")
+        let nameOnly = entry("usr_XSP3", displayName: "Erin", handle: nil)
+        let neither = entry("usr_XSP4", displayName: nil, handle: "")
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.humans = [both, handleOnly, nameOnly, neither]
+        store.applyHostState(state)
+
+        let expected: [(AppleHumanEntry, String, String, String?, String, String?)] = [
+            (both, "Carol Doe (@carol)", "Carol Doe", "@carol", "CD", "carol"),
+            (handleOnly, "@dave", "@dave", nil, "DA", "dave"),
+            (nameOnly, "Erin", "Erin", nil, "ER", nil),
+            (neither, "名前未設定", "名前未設定", nil, "?", nil)
+        ]
+        for (entry, label, primary, secondary, initials, handle) in expected {
+            let identity = store.humanIdentity(entry)
+            XCTAssertEqual(store.humanLabel(entry), label)
+            XCTAssertEqual(identity.primary, primary)
+            XCTAssertEqual(identity.secondary, secondary)
+            XCTAssertEqual(identity.initials, initials)
+            XCTAssertEqual(identity.handle, handle)
+            XCTAssertEqual(store.knownHandle(forUsrId: entry.id), handle)
+        }
 
         await store.shutdown()
     }
@@ -1059,6 +1156,208 @@ final class HubStoreTests: XCTestCase {
             let cfg = try HubStore.resolveDefaultConfig(environment: env)
             XCTAssertTrue(cfg.fieldsUiEnabled, "raw=\(raw)")
         }
+    }
+
+    func testOnboardingHandleClaimFlowsAndLogoutRace() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+        // Drain AppleHubController's initial restore_saved_session() loggedOut push before injecting synthetic state.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        await Task.yield()
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.connection = .connected
+
+        // Profile overlay opened during transient me == nil sync closes on entering Step 2
+        state.snapshot.me = nil
+        store.applyHostState(state)
+        store.showSelfProfile = true
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_onboard",
+            handle: nil,
+            displayName: nil,
+            canonicalPath: nil,
+            creoSub: "sub_onboard",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        store.applyHostState(state)
+        XCTAssertTrue(store.needsHandleOnboarding)
+        XCTAssertFalse(store.showSelfProfile)
+        XCTAssertNil(store.activeOtherProfile)
+
+        // Helper to wait for async Task inside HubStore
+        func settle() async {
+            for _ in 0..<20 {
+                await Task.yield()
+                if !store.isClaimingHandle { break }
+            }
+            await Task.yield()
+        }
+
+        // 1. Success with optional display name clears both drafts and resets isClaimingHandle
+        var claimedHandles: [String] = []
+        var updatedNames: [String?] = []
+        store.claimInitialHandleOverride = { handle in claimedHandles.append(handle) }
+        store.updateDisplayNameOverride = { name in updatedNames.append(name) }
+        store.handleDraft = "  @Amber-Cedar-Fox "
+        store.onboardingDisplayNameDraft = " Mako "
+        store.claimInitialHandle()
+        await settle()
+        XCTAssertEqual(claimedHandles, ["amber-cedar-fox"])
+        XCTAssertEqual(updatedNames, ["Mako"])
+        XCTAssertEqual(store.handleDraft, "")
+        XCTAssertEqual(store.onboardingDisplayNameDraft, "")
+        XCTAssertFalse(store.isClaimingHandle)
+        XCTAssertNil(store.notice)
+
+        // 2. Claim failure reports Japanese error, preserves handleDraft, skips updateDisplayName
+        claimedHandles.removeAll()
+        updatedNames.removeAll()
+        store.claimInitialHandleOverride = { _ in
+            throw AppleFfiError.Rpc(message: "hub: handle is taken or reserved")
+        }
+        store.handleDraft = "taken-fox"
+        store.onboardingDisplayNameDraft = "Mako"
+        store.claimInitialHandle()
+        await settle()
+        XCTAssertEqual(store.handleDraft, "taken-fox")
+        XCTAssertEqual(store.onboardingDisplayNameDraft, "Mako")
+        XCTAssertFalse(store.isClaimingHandle)
+        XCTAssertTrue(updatedNames.isEmpty)
+        XCTAssertEqual(
+            store.notice?.text,
+            "この @handle はすでに使われているか予約されています。別の候補をお試しください。"
+        )
+
+        // 3. Double-submit while suspended invokes override only once
+        var callCount = 0
+        var resumeClaim: CheckedContinuation<Void, any Error>?
+        store.claimInitialHandleOverride = { _ in
+            callCount += 1
+            try await withCheckedThrowingContinuation { cont in
+                resumeClaim = cont
+            }
+        }
+        store.updateDisplayNameOverride = { name in updatedNames.append(name) }
+        store.handleDraft = "quiet-pine-owl"
+        store.onboardingDisplayNameDraft = ""
+        store.claimInitialHandle()
+        for _ in 0..<10 where resumeClaim == nil {
+            await Task.yield()
+        }
+        XCTAssertTrue(store.isClaimingHandle)
+        store.claimInitialHandle()
+        await Task.yield()
+        XCTAssertEqual(callCount, 1)
+        resumeClaim?.resume()
+        resumeClaim = nil
+        await settle()
+        XCTAssertFalse(store.isClaimingHandle)
+        XCTAssertEqual(store.handleDraft, "")
+
+        // 4. Display-name-only failure clears handleDraft, keeps display name draft, reports error, resets claiming
+        XCTAssertEqual(store.hostState.auth.status, .loggedIn)
+        store.claimInitialHandleOverride = { _ in }
+        store.updateDisplayNameOverride = { _ in
+            throw AppleFfiError.Rpc(message: "hub: forbidden")
+        }
+        store.handleDraft = "warm-tide-lark"
+        store.onboardingDisplayNameDraft = "KeepMe"
+        store.claimInitialHandle()
+        await settle()
+        XCTAssertEqual(store.handleDraft, "")
+        XCTAssertEqual(store.onboardingDisplayNameDraft, "KeepMe")
+        XCTAssertFalse(store.isClaimingHandle)
+        XCTAssertEqual(store.notice?.text, HubErrorText.forbidden)
+
+        // 5. Logout during in-flight claim using real controller ordering:
+        //    logout() starts -> claim throws "session stopped" BEFORE loggedOut is pushed -> loggedOut arrives.
+        updatedNames.removeAll()
+        var resumeLogoutClaim: CheckedContinuation<Void, any Error>?
+        var resumeLogout: CheckedContinuation<Void, any Error>?
+        store.claimInitialHandleOverride = { _ in
+            try await withCheckedThrowingContinuation { cont in
+                resumeLogoutClaim = cont
+            }
+        }
+        store.updateDisplayNameOverride = { name in updatedNames.append(name) }
+        store.logoutOverride = {
+            try await withCheckedThrowingContinuation { cont in
+                resumeLogout = cont
+            }
+        }
+        store.handleDraft = "clear-brook-hare"
+        store.onboardingDisplayNameDraft = "SkipMe"
+        store.claimInitialHandle()
+        for _ in 0..<10 where resumeLogoutClaim == nil {
+            await Task.yield()
+        }
+        store.logout()
+        for _ in 0..<10 where resumeLogout == nil {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.hostState.auth.status, .loggedIn, "loggedOut push has not arrived yet")
+        XCTAssertFalse(store.isClaimingHandle)
+        resumeLogoutClaim?.resume(throwing: AppleFfiError.InvalidState(message: "session stopped"))
+        resumeLogoutClaim = nil
+        await settle()
+        XCTAssertNil(store.notice, "session stopped before loggedOut push must not set error notice")
+        XCTAssertTrue(updatedNames.isEmpty)
+        var loggedOutState = store.hostState
+        loggedOutState.auth = AppleAuthView(status: .loggedOut, attemptId: 2, error: nil)
+        loggedOutState.snapshot.me = nil
+        store.applyHostState(loggedOutState)
+        resumeLogout?.resume()
+        resumeLogout = nil
+        await settle()
+        XCTAssertNil(store.notice, "logout-induced session stopped must not flash an error on LoginView")
+        XCTAssertTrue(updatedNames.isEmpty)
+        XCTAssertFalse(store.isClaimingHandle)
+
+        // 6. Same real ordering when logout() starts while updateDisplayName is in-flight
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 3, error: nil)
+        store.applyHostState(state)
+        var resumeLogoutName: CheckedContinuation<Void, any Error>?
+        var resumeLogout2: CheckedContinuation<Void, any Error>?
+        store.claimInitialHandleOverride = { _ in }
+        store.updateDisplayNameOverride = { _ in
+            try await withCheckedThrowingContinuation { cont in
+                resumeLogoutName = cont
+            }
+        }
+        store.logoutOverride = {
+            try await withCheckedThrowingContinuation { cont in
+                resumeLogout2 = cont
+            }
+        }
+        store.handleDraft = "soft-cove-wren"
+        store.onboardingDisplayNameDraft = "MidName"
+        store.claimInitialHandle()
+        for _ in 0..<20 where resumeLogoutName == nil {
+            await Task.yield()
+        }
+        XCTAssertNotNil(resumeLogoutName)
+        store.logout()
+        for _ in 0..<10 where resumeLogout2 == nil {
+            await Task.yield()
+        }
+        XCTAssertEqual(store.hostState.auth.status, .loggedIn)
+        resumeLogoutName?.resume(throwing: AppleFfiError.InvalidState(message: "session stopped"))
+        resumeLogoutName = nil
+        await settle()
+        XCTAssertNil(store.notice, "display-name session stopped before loggedOut push must not set error notice")
+        loggedOutState.auth = AppleAuthView(status: .loggedOut, attemptId: 3, error: nil)
+        store.applyHostState(loggedOutState)
+        resumeLogout2?.resume()
+        resumeLogout2 = nil
+        await settle()
+        XCTAssertNil(store.notice)
+        XCTAssertFalse(store.isClaimingHandle)
+
+        await store.shutdown()
     }
 }
 

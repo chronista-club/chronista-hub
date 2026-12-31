@@ -571,6 +571,7 @@ pub struct LobbyBridgeHost {
     state: LobbyHostState,
     login_seq: u64,
     active_login: Option<ActiveLogin>,
+    force_login_prompt: bool,
     engine_gen: u64,
     active_engine: Option<ActiveEngine>,
 }
@@ -622,6 +623,7 @@ impl LobbyBridgeHost {
             state,
             login_seq: 0,
             active_login: None,
+            force_login_prompt: false,
             engine_gen: 0,
             active_engine: None,
         };
@@ -892,6 +894,7 @@ impl LobbyBridgeHost {
                     match result {
                         Ok(tokens) => match self.token_store.save(&tokens) {
                             Ok(()) => {
+                                self.force_login_prompt = false;
                                 self.start_engine_with_oidc(oidc);
                             }
                             Err(e) => {
@@ -1145,6 +1148,7 @@ impl LobbyBridgeHost {
                 if let Some(active) = self.active_engine.take() {
                     active.stop(true).await;
                 }
+                self.force_login_prompt = true;
                 let clear_res = self.token_store.clear().map_err(|e| e.to_string());
                 self.state.auth = AuthView {
                     status: AuthStatus::LoggedOut,
@@ -1206,7 +1210,10 @@ impl LobbyBridgeHost {
         let temp_store: Arc<dyn TokenStore> = Arc::new(MemoryTokenStore::new());
         let auth = Authenticator::new(oidc.clone(), temp_store);
         let flow = auth.begin_login();
-        let authorize_url = flow.authorize_url().map_err(|e| e.to_string())?;
+        let prompt = self.force_login_prompt.then_some("login");
+        let authorize_url = flow
+            .authorize_url_with_prompt(prompt)
+            .map_err(|e| e.to_string())?;
 
         if let Err(err) = open_external_url(&*self.browser, &authorize_url) {
             drop(loopback);

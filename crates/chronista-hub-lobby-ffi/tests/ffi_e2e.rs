@@ -409,10 +409,12 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         .await?;
     drain
         .wait_state("own presence visible in humans roster", |s| {
-            s.snapshot
-                .humans
-                .iter()
-                .any(|h| h.id == usr_id && h.status_text.as_deref() == Some("Vision Pro で開発中"))
+            s.snapshot.humans.iter().any(|h| {
+                h.id == usr_id
+                    && h.status_text.as_deref() == Some("Vision Pro で開発中")
+                    && h.handle.as_deref() == Some("vision-mito")
+                    && h.display_name.as_deref() == Some("Mito Spatial")
+            })
         })
         .await?;
 
@@ -673,7 +675,8 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     let mut custom_cfg = config;
     custom_cfg.custom_redirect_uri = Some("tech.anycreative.hub://callback".into());
     let (listener_custom, mut drain_custom) = StateDrain::channel();
-    let custom = AppleHubController::with_reconnect(custom_cfg, listener_custom, fast_reconnect())?;
+    let custom =
+        AppleHubController::with_reconnect(custom_cfg.clone(), listener_custom, fast_reconnect())?;
 
     // Mid-exchange CancelLogin test on custom-scheme mode too
     idp.hold_token_exchange.store(true, Ordering::SeqCst);
@@ -681,6 +684,10 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     let custom_start_1 = custom.start_login().await?;
     assert_eq!(custom_start_1.attempt_id, 1);
     assert!(custom_start_1.uses_custom_redirect);
+    assert!(
+        !custom_start_1.authorize_url.contains("prompt="),
+        "initial login must not force prompt=login"
+    );
     let (custom_redir_1, custom_state_1) =
         register_authorize_params(&idp, &custom_start_1.authorize_url)?;
     assert_eq!(custom_redir_1, "tech.anycreative.hub://callback");
@@ -751,6 +758,45 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
         })
         .await?;
     custom.logout().await?;
+    // After explicit logout, the next start_login must include prompt=login so users can switch accounts.
+    let custom_start_after_logout = custom.start_login().await?;
+    assert!(
+        reqwest::Url::parse(&custom_start_after_logout.authorize_url)?
+            .query_pairs()
+            .any(|(k, v)| k == "prompt" && v == "login"),
+        "authorize_url after explicit logout must contain prompt=login: {}",
+        custom_start_after_logout.authorize_url
+    );
+    let (_, custom_state_3) =
+        register_authorize_params(&idp, &custom_start_after_logout.authorize_url)?;
+    custom
+        .complete_callback_url(format!(
+            "tech.anycreative.hub://callback?code=pkce_apple_code&state={custom_state_3}"
+        ))
+        .await?;
+    drain_custom
+        .wait_state("re-logged in after prompt=login", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+        })
+        .await?;
+    custom.logout().await?;
+    // Verify loopback branch also emits prompt=login after explicit logout
+    let (listener_loop_prompt, _drain_loop_prompt) = StateDrain::channel();
+    let mut loop_cfg = custom_cfg;
+    loop_cfg.custom_redirect_uri = None;
+    let loop_ctrl =
+        AppleHubController::with_reconnect(loop_cfg, listener_loop_prompt, fast_reconnect())?;
+    loop_ctrl.logout().await?;
+    let loop_start = loop_ctrl.start_login().await?;
+    assert!(
+        reqwest::Url::parse(&loop_start.authorize_url)?
+            .query_pairs()
+            .any(|(k, v)| k == "prompt" && v == "login"),
+        "loopback authorize_url after explicit logout must contain prompt=login: {}",
+        loop_start.authorize_url
+    );
+    loop_ctrl.cancel_login().await;
+    loop_ctrl.shutdown().await;
     custom.shutdown().await;
 
     idp_task.abort();

@@ -115,12 +115,67 @@ public final class HubStore: ObservableObject {
         @escaping @Sendable (URL?, (any Error)?) -> Void
     ) -> any WebAuthSessionControlling
     public static let customURLScheme = "tech.anycreative.hub"
+    public static let defaultProductionEndpoint = "hub.chronista.club:12879"
+
+    private static let handleAdjectives = [
+        "amber", "quiet", "warm", "misty", "clear", "soft",
+        "crisp", "calm", "bright", "deep", "still", "gold",
+        "silver", "blue", "green", "pale", "mild", "fresh",
+        "cool", "wild", "pure", "swift", "gentle", "light"
+    ]
+    private static let handleScenes = [
+        "cedar", "tide", "moss", "meadow", "creek", "pine",
+        "cloud", "harbor", "ridge", "grove", "shore", "breeze",
+        "lantern", "reed", "stone", "river", "valley", "forest",
+        "garden", "cove", "brook", "drift", "dawn", "glade"
+    ]
+    private static let handleCreatures = [
+        "fox", "owl", "lark", "wren", "deer", "crane",
+        "robin", "swan", "heron", "otter", "finch", "hare",
+        "moth", "seal", "dove", "lynx", "carp", "bear",
+        "jay", "tern", "kite", "newt", "vole", "hawk"
+    ]
+
+    public static func normalizeHandleDraft(_ raw: String) -> String {
+        raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
+            .lowercased()
+    }
+
+    public static func isValidCanonicalHandle(_ raw: String) -> Bool {
+        let bytes = Array(raw.utf8)
+        guard (1...31).contains(bytes.count), let first = bytes.first else {
+            return false
+        }
+        let isLowerAlphaNum: (UInt8) -> Bool = { b in
+            (b >= UInt8(ascii: "a") && b <= UInt8(ascii: "z"))
+                || (b >= UInt8(ascii: "0") && b <= UInt8(ascii: "9"))
+        }
+        guard isLowerAlphaNum(first) else { return false }
+        return bytes.dropFirst().allSatisfy { isLowerAlphaNum($0) || $0 == UInt8(ascii: "-") }
+    }
+
+    public static func generateHandlePhrase(excluding previous: String? = nil) -> String {
+        for _ in 0..<8 {
+            let a = handleAdjectives.randomElement() ?? "amber"
+            let b = handleScenes.randomElement() ?? "cedar"
+            let c = handleCreatures.randomElement() ?? "fox"
+            let phrase = "\(a)-\(b)-\(c)"
+            if phrase != previous {
+                return phrase
+            }
+        }
+        return "amber-cedar-fox"
+    }
 
     @Published public private(set) var hostState: AppleHostState
     @Published public var notice: HubNotice?
 
-    // Profile / handle claim drafts
+    // Profile / onboarding handle claim drafts
     @Published public var handleDraft: String = ""
+    @Published public var suggestedHandle: String = HubStore.generateHandlePhrase()
+    @Published public var onboardingDisplayNameDraft: String = ""
+    @Published public var isClaimingHandle: Bool = false
     @Published public var editingDisplayName: Bool = false
     @Published public var displayNameDraft: String = ""
 
@@ -183,7 +238,11 @@ public final class HubStore: ObservableObject {
     private var streamTask: Task<Void, Never>?
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
-    private var hasAutoPresentedHandleClaim: Bool = false
+    private var authSessionGen: UInt64 = 0
+    @Published public private(set) var isLoggingOut: Bool = false
+    internal var claimInitialHandleOverride: ((String) async throws -> Void)?
+    internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
+    internal var logoutOverride: (() async throws -> Void)?
 
     public init(
         config: AppleHubConfig? = nil,
@@ -443,6 +502,23 @@ public final class HubStore: ObservableObject {
         public let hasPendingDraft: Bool
         public let accessibilityLabel: String
         public let accessibilityValue: String
+    }
+
+    public var needsHandleOnboarding: Bool {
+        hostState.auth.status == .loggedIn && me != nil && me?.handle == nil
+    }
+
+    public var showsEndpointOnLogin: Bool {
+        hostState.hub.unisonEndpoint.trimmingCharacters(in: .whitespacesAndNewlines)
+            != Self.defaultProductionEndpoint
+    }
+
+    public func rerollSuggestedHandle() {
+        suggestedHandle = Self.generateHandlePhrase(excluding: suggestedHandle)
+    }
+
+    public func applySuggestedHandle() {
+        handleDraft = suggestedHandle
     }
 
     public var headerStatusPill: HeaderStatusPillSummary {
@@ -851,6 +927,11 @@ public final class HubStore: ObservableObject {
            let handle = profile.handle, !handle.isEmpty {
             return handle
         }
+        if let handle = HubDisplayNames.trimmed(
+            snapshot.humans.first(where: { $0.id == usrId })?.handle
+        ) {
+            return handle
+        }
         if let detail = hostState.activeRoomDetail {
             if let handle = detail.members.first(where: { $0.memberUser == usrId })?.memberHandle,
                !handle.isEmpty {
@@ -882,6 +963,14 @@ public final class HubStore: ObservableObject {
         return nil
     }
 
+    func humanIdentity(_ entry: AppleHumanEntry) -> HumanIdentity {
+        HumanIdentity(
+            displayName: entry.displayName,
+            handle: entry.handle,
+            fallbackHandle: knownHandle(forUsrId: entry.id)
+        )
+    }
+
     public func humanLabel(_ entry: AppleHumanEntry) -> String {
         if let profile = me, entry.id == profile.usrId {
             if let name = profile.displayName, !name.isEmpty, let handle = profile.handle, !handle.isEmpty {
@@ -891,10 +980,7 @@ public final class HubStore: ObservableObject {
             if let name = profile.displayName, !name.isEmpty { return name }
             return "自分"
         }
-        if let handle = knownHandle(forUsrId: entry.id) {
-            return "@\(handle)"
-        }
-        return entry.id
+        return humanIdentity(entry).label
     }
 
     public func openHumanProfile(_ entry: AppleHumanEntry) {
@@ -982,15 +1068,9 @@ public final class HubStore: ObservableObject {
             }
         }
 
-        if let profile = newState.snapshot.me {
-            if profile.handle == nil {
-                if !hasAutoPresentedHandleClaim {
-                    hasAutoPresentedHandleClaim = true
-                    showSelfProfile = true
-                }
-            } else {
-                hasAutoPresentedHandleClaim = true
-            }
+        if needsHandleOnboarding {
+            showSelfProfile = false
+            activeOtherProfile = nil
         }
 
         if let currentOther = activeOtherProfile {
@@ -1035,7 +1115,12 @@ public final class HubStore: ObservableObject {
     }
 
     private func resetDrafts() {
+        authSessionGen &+= 1
+        isLoggingOut = false
         handleDraft = ""
+        suggestedHandle = Self.generateHandlePhrase(excluding: suggestedHandle)
+        onboardingDisplayNameDraft = ""
+        isClaimingHandle = false
         editingDisplayName = false
         displayNameDraft = ""
         statusDraft = ""
@@ -1044,7 +1129,6 @@ public final class HubStore: ObservableObject {
         doorPickerMode = nil
         showSelfProfile = false
         activeOtherProfile = nil
-        hasAutoPresentedHandleClaim = false
         showNewOrg = false
         orgHandleDraft = ""
         orgNameDraft = ""
@@ -1304,11 +1388,20 @@ public final class HubStore: ObservableObject {
     }
 
     public func logout() {
+        authSessionGen &+= 1
+        isLoggingOut = true
+        isClaimingHandle = false
+        notice = nil
         activeStartingCallId = nil
         dismissWebAuthSession()
         Task {
+            defer { isLoggingOut = false }
             do {
-                try await controller.logout()
+                if let override = logoutOverride {
+                    try await override()
+                } else {
+                    try await controller.logout()
+                }
             } catch {
                 reportError(error)
             }
@@ -1328,16 +1421,45 @@ public final class HubStore: ObservableObject {
     }
 
     public func claimInitialHandle() {
-        let clean = handleDraft
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-            .replacingOccurrences(of: "^@+", with: "", options: .regularExpression)
-        guard !clean.isEmpty else { return }
+        let clean = Self.normalizeHandleDraft(handleDraft)
+        guard Self.isValidCanonicalHandle(clean), !isClaimingHandle, !isLoggingOut else { return }
+        let displayName = onboardingDisplayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let gen = authSessionGen
+        isClaimingHandle = true
+        notice = nil
         Task {
+            defer {
+                if authSessionGen == gen {
+                    isClaimingHandle = false
+                }
+            }
             do {
-                try await controller.claimInitialHandle(handle: clean)
+                if let override = claimInitialHandleOverride {
+                    try await override(clean)
+                } else {
+                    try await controller.claimInitialHandle(handle: clean)
+                }
+                guard authSessionGen == gen, hostState.auth.status == .loggedIn, !isLoggingOut else { return }
                 handleDraft = ""
+                if !displayName.isEmpty {
+                    do {
+                        if let override = updateDisplayNameOverride {
+                            try await override(displayName)
+                        } else {
+                            try await controller.updateDisplayName(displayName: displayName)
+                        }
+                        guard authSessionGen == gen, hostState.auth.status == .loggedIn, !isLoggingOut else { return }
+                        onboardingDisplayNameDraft = ""
+                    } catch {
+                        if authSessionGen == gen && hostState.auth.status == .loggedIn && !isLoggingOut {
+                            reportError(error)
+                        }
+                    }
+                }
             } catch {
-                reportError(error)
+                if authSessionGen == gen && hostState.auth.status == .loggedIn && !isLoggingOut {
+                    reportError(error)
+                }
             }
         }
     }

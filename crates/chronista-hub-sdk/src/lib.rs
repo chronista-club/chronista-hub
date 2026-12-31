@@ -166,6 +166,10 @@ pub struct PresenceCard {
     pub liveness: Liveness,
     pub grace_until: Option<i64>,
     pub updated_at: i64,
+    /// `Human` の表示用 `@handle`（`@` なし）。未取得、または protocol 0.19.0 より前の Hub では `None`。
+    pub handle: Option<String>,
+    /// `Human` の表示名。`handle` と同じく表示専用で、同一性は `id` で判定する。
+    pub display_name: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -183,6 +187,10 @@ struct RawPresenceCard {
     #[serde(default)]
     grace_until: Option<i64>,
     updated_at: i64,
+    #[serde(default)]
+    handle: Option<String>,
+    #[serde(default)]
+    display_name: Option<String>,
 }
 
 impl PresenceCard {
@@ -201,6 +209,8 @@ impl PresenceCard {
             liveness: raw.liveness,
             grace_until: raw.grace_until,
             updated_at: raw.updated_at,
+            handle: raw.handle,
+            display_name: raw.display_name,
         })
     }
 }

@@ -267,11 +267,13 @@ mod http {
     struct Hub {
         r: axum::Router,
         st: Storage,
+        presence: PresenceHub,
     }
 
     async fn hub_with(cfg: PresenceConfig) -> Hub {
         let st = storage().await;
         let db = st.db().clone();
+        let presence = PresenceHub::new(cfg);
         let r = build_router_with_presence(
             AppState {
                 storage: st.clone(),
@@ -284,9 +286,9 @@ mod http {
                 service: "chronista-hub".into(),
                 version: "0.0.1".into(),
             },
-            PresenceHub::new(cfg),
+            presence.clone(),
         );
-        Hub { r, st }
+        Hub { r, st, presence }
     }
 
     async fn hub() -> Hub {
@@ -439,6 +441,124 @@ mod http {
         let mine = h.list(Some("sub|alice")).await;
         assert_eq!(mine.len(), 1);
         assert_eq!(mine[0]["id"], alice);
+    }
+
+    // mem_1CiZJgGtSbVuYhRyCm7mrj: 名前はサーバーが本人の行から添える。クライアントの申告は使わない。
+    #[tokio::test]
+    async fn human_cards_carry_the_server_side_identity_and_follow_changes() {
+        let h = hub().await;
+        let public = |kind: &str| json!({ "kind": kind, "visibility": "public" });
+        let (status, card) = h.put("sub|alice", public("human")).await;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        for key in ["handle", "displayName"] {
+            assert!(card.get(key).is_none(), "unset {key} is omitted: {card}");
+        }
+
+        let mut bob = h.sse(Some("sub|bob")).await;
+        assert_eq!(bob.next().await.0, "snapshot");
+
+        let steps = [
+            (
+                "PATCH",
+                "/v1/me",
+                json!({ "displayName": "Alice" }),
+                json!([null, "Alice"]),
+            ),
+            (
+                "PUT",
+                "/v1/me/handle",
+                json!({ "handle": "alice" }),
+                json!(["alice", "Alice"]),
+            ),
+            (
+                "PUT",
+                "/v1/me/handle",
+                json!({ "handle": "alice2" }),
+                json!(["alice2", "Alice"]),
+            ),
+            (
+                "PATCH",
+                "/v1/me",
+                json!({ "displayName": null }),
+                json!(["alice2", null]),
+            ),
+        ];
+        for (method, uri, body, want) in steps {
+            let (status, v) = h.call(method, uri, Some("sub|alice"), Some(body)).await;
+            assert!(status.is_success(), "{status} {v}");
+            let (event, card) = bob.next().await;
+            assert_eq!(event, "upserted");
+            assert_eq!(json!([card["handle"], card["displayName"]]), want, "{card}");
+            assert_eq!(card["id"], card["owner"], "usr_id stays the identity");
+        }
+
+        let mut machine = public("machine");
+        machine["id"] = json!("nd_a");
+        h.put("sub|alice", machine).await;
+        let cards = h.list(None).await;
+        assert_eq!(cards.len(), 2);
+        for card in cards {
+            if card["kind"] == "human" {
+                assert_eq!(card["handle"], "alice2");
+                assert!(card.get("displayName").is_none(), "{card}");
+            } else {
+                assert!(card.get("handle").is_none() && card.get("displayName").is_none());
+            }
+        }
+    }
+
+    // 行を読んだ後に改名が割り込むと、遅れた書き込みが古い名前を戻す。両者は gate の内側で行を読む。
+    #[tokio::test]
+    async fn upserts_and_name_changes_read_the_user_row_inside_the_identity_gate() {
+        let h = hub().await;
+        let alice = h.usr("sub|alice").await;
+        let blocked = Duration::from_millis(150);
+
+        let change = h.presence.identity_gate().write().await;
+        let mut put = Box::pin(h.put("sub|alice", json!({ "kind": "human" })));
+        assert!(tokio::time::timeout(blocked, &mut put).await.is_err());
+        h.st.set_display_name(&alice, Some("New")).await.unwrap();
+        h.presence
+            .update_human_identity(&alice, None, Some("New".into()));
+        drop(change);
+        let (status, card) = put.await;
+        assert_eq!(status, StatusCode::OK, "{card}");
+        assert_eq!(card["displayName"], "New");
+
+        for (method, uri, body) in [
+            ("PATCH", "/v1/me", json!({ "displayName": "Newer" })),
+            ("PUT", "/v1/me/handle", json!({ "handle": "alice" })),
+        ] {
+            let upsert = h.presence.identity_gate().read().await;
+            let mut change = Box::pin(h.call(method, uri, Some("sub|alice"), Some(body)));
+            assert!(
+                tokio::time::timeout(blocked, &mut change).await.is_err(),
+                "{method} {uri} waits for the running upsert"
+            );
+            drop(upsert);
+            assert!(change.await.0.is_success());
+        }
+        let mine = h.list(Some("sub|alice")).await;
+        assert_eq!(mine[0]["displayName"], "Newer");
+        assert_eq!(mine[0]["handle"], "alice");
+    }
+
+    #[tokio::test]
+    async fn a_client_cannot_supply_the_identity_of_a_human_card() {
+        let h = hub().await;
+        for key in ["handle", "displayName"] {
+            let (status, v) = h
+                .put(
+                    "sub|alice",
+                    json!({ "kind": "human", "summary": { key: "mallory" } }),
+                )
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "summary.{key}: {v}");
+            let (status, v) = h
+                .put("sub|alice", json!({ "kind": "human", key: "mallory" }))
+                .await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{key}: {v}");
+        }
     }
 
     #[tokio::test]
@@ -820,6 +940,10 @@ mod unison_surface {
     const WAIT: Duration = Duration::from_secs(5);
 
     async fn spawn(cfg: PresenceConfig) -> Result<(ServerHandle, String, Storage)> {
+        spawn_with(PresenceHub::new(cfg)).await
+    }
+
+    async fn spawn_with(presence: PresenceHub) -> Result<(ServerHandle, String, Storage)> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let st = storage().await;
         let handle = spawn_unison_with_presence(
@@ -829,7 +953,7 @@ mod unison_surface {
             Arc::new(StubVerifier),
             false,
             st.clone(),
-            PresenceHub::new(cfg),
+            presence,
         )
         .await?;
         let local = handle.local_addr();
@@ -973,6 +1097,108 @@ mod unison_surface {
         );
         alice.disconnect().await?;
         carol.disconnect().await?;
+        handle.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn account_changes_reach_presence_subscribers() -> Result<()> {
+        let (handle, addr, _st) = spawn(PresenceConfig::default()).await?;
+        let alice = client(&addr, Some("sub|alice")).await?;
+        let a: UnisonChannel = alice.open_channel("presence").await?;
+        let account: UnisonChannel = alice.open_channel("account").await?;
+        let card = req(
+            &a,
+            "Upsert",
+            json!({ "kind": "human", "visibility": "public" }),
+        )
+        .await?;
+        assert!(card.get("handle").is_none() && card.get("displayName").is_none());
+
+        let bob = client(&addr, Some("sub|bob")).await?;
+        let b: UnisonChannel = bob.open_channel("presence").await?;
+        req(&b, "Subscribe", json!({ "kind": "human" })).await?;
+
+        for (method, body, want) in [
+            (
+                "UpdateDisplayName",
+                json!({ "display_name": "Alice" }),
+                json!([null, "Alice"]),
+            ),
+            (
+                "ClaimInitialHandle",
+                json!({ "handle": "alice" }),
+                json!(["alice", "Alice"]),
+            ),
+            (
+                "ChangeHandle",
+                json!({ "handle": "alice2" }),
+                json!(["alice2", "Alice"]),
+            ),
+        ] {
+            let me = req(&account, method, body).await?;
+            assert!(me.get("error").is_none(), "{method}: {me}");
+            let ev = timeout(WAIT, b.recv()).await??;
+            assert_eq!(ev.method, "upserted", "{method}");
+            let card = ev.payload_as_value()?;
+            assert_eq!(json!([card["handle"], card["displayName"]]), want, "{card}");
+        }
+
+        let listed = list(&b).await?;
+        assert_eq!(listed[0]["handle"], "alice2");
+        assert_eq!(listed[0]["displayName"], "Alice");
+        let snap = req(&b, "Subscribe", json!({ "kind": "human" })).await?;
+        assert_eq!(snap["presence"], json!(listed));
+
+        alice.disconnect().await?;
+        bob.disconnect().await?;
+        handle.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn unison_upserts_and_name_changes_use_the_identity_gate() -> Result<()> {
+        let hub = PresenceHub::new(PresenceConfig::default());
+        let (handle, addr, st) = spawn_with(hub.clone()).await?;
+        let alice_id = st.ensure_user("sub|alice").await?.usr_id;
+        let alice = client(&addr, Some("sub|alice")).await?;
+        let a: UnisonChannel = alice.open_channel("presence").await?;
+        let account: UnisonChannel = alice.open_channel("account").await?;
+        let blocked = Duration::from_millis(150);
+
+        let change = hub.identity_gate().write().await;
+        let mut upsert = Box::pin(req(&a, "Upsert", json!({ "kind": "human" })));
+        assert!(timeout(blocked, &mut upsert).await.is_err());
+        assert!(
+            timeout(WAIT, req(&account, "GetMe", json!({})))
+                .await?
+                .is_ok(),
+            "reads do not wait"
+        );
+        st.set_display_name(&alice_id, Some("New")).await?;
+        drop(change);
+        assert_eq!(upsert.await?["displayName"], "New");
+
+        for (method, body) in [
+            ("UpdateDisplayName", json!({ "display_name": "Newer" })),
+            ("ClaimInitialHandle", json!({ "handle": "alice" })),
+            ("ChangeHandle", json!({ "handle": "alice2" })),
+        ] {
+            let running = hub.identity_gate().read().await;
+            let mut change = Box::pin(req(&account, method, body));
+            assert!(
+                timeout(blocked, &mut change).await.is_err(),
+                "{method} waits for the running upsert"
+            );
+            drop(running);
+            let me = change.await?;
+            assert!(me.get("error").is_none(), "{method}: {me}");
+        }
+        let card = &list(&a).await?[0];
+        assert_eq!(card["handle"], "alice2");
+        assert_eq!(card["displayName"], "Newer");
+
+        alice.disconnect().await?;
         handle.shutdown().await?;
         Ok(())
     }
