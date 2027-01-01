@@ -14,8 +14,7 @@ HTTP の改名分岐（`rename_handle`）は Unison には出さない。
 `rooms::ops` が Organization / Room 管理の唯一の実装。`resolve_room_account` による相手解決、
 storage のトランザクション（認可は SurrealQL 側）、membership を変える操作の直後の `PresenceHub::bump_memberships`
 をここにまとめ、HTTP ハンドラは状態コードへの写像だけ、Unison は `{ error }` への写像だけを行う。
-`room_detail` は Caller の直接/Org membership を先に見て、空でない検証済み Machine 集合があるときだけ
-`room_groups(usr, machines)` を引く。HTTP からは空集合を渡すため挙動は変わらない。
+`room_detail` は `storage.room_groups(&caller.usr_id)` で直接/Org の active membership だけを検査する（Machine 在籍単体によるバイパスは撤去済み）。
 
 `serve_rooms` は従来どおり 1 要求ごとに Caller を解決し直し、`verification_gate.read()` の中で `handle_rooms` を呼ぶ。
 nodes / presence チャネルの Machine 検証変更（write 側）と DB トランザクションが直列化される。

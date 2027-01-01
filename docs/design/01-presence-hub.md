@@ -79,7 +79,7 @@ flowchart LR
 |---|---|---|
 | `usr_id` | Bearer の `sub` を `ensure_user` で解決。無ければ匿名 | 接続 principal の `sub` を `ensure_user` で解決 |
 | `legacy_sub` | 生の `sub` | 同左 |
-| `groups` | `orgs_of(usr_id)` の団体 `usr_id` + `room_groups` の Room ID | 同左 + 検証済み Machine が所属する Room。membership 世代または Machine 検証変更時に再取得 |
+| `groups` | `orgs_of(usr_id)` の団体 `usr_id` + `room_groups` の Room ID | 同左（Machine 在籍単体は含めない）。membership 世代または Machine 検証変更時に再取得 |
 | `verified_machines` | 常に空 | この接続でオーナー検証済みの `node_id` |
 
 `legacy_sub` は、旧版の `nodes.Register` が `hub_resource.owner` に生の `sub` を書いた行のためだけにある。オーナー判定は `owner == usr_id || owner == legacy_sub`。新しい登録は `usr_id` を書き、旧行は同じ人の再登録で `usr_id` に書き換わる。

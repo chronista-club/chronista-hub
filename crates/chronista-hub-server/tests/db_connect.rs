@@ -283,6 +283,120 @@ async fn check_machine_vocabulary_migration(db: &chronista_hub_server::db::Db, l
         err.is_err(),
         "{label}: 'vp-world' sender_kind is rejected after 019"
     );
+
+    // 022_room_machine_owner backfill + sender_owner + orphaned Org owner cleanup + idempotency verification.
+    let m022 =
+        std::fs::read_to_string(migrations_dir().join("022_room_machine_owner.surql")).unwrap();
+    db.conn()
+        .query(
+            "CREATE user:usr_mig_alice CONTENT { usr_id: 'usr_mig_alice', account_type: 'user', handle: 'mig-alice', creo_sub: 'sub_mig_alice', locale: 'ja' };
+             CREATE user:usr_mig_bob CONTENT { usr_id: 'usr_mig_bob', account_type: 'user', handle: 'mig-bob', creo_sub: 'sub_mig_bob', locale: 'ja' };
+             CREATE user:usr_mig_org CONTENT { usr_id: 'usr_mig_org', account_type: 'organization', handle: 'mig-org', locale: 'ja' };
+             CREATE org_membership CONTENT { org_user: 'usr_mig_org', member_user: 'usr_mig_alice', role: 'owner' };
+             CREATE room:rm_mig_org CONTENT { room_id: 'rm_mig_org', name: 'Mig Org Room', org_user: 'usr_mig_org', created_by: 'usr_mig_alice' };
+             CREATE room:rm_mig_ind CONTENT { room_id: 'rm_mig_ind', name: 'Mig Ind Room', created_by: 'usr_mig_bob' };
+             CREATE room_member CONTENT { room_id: 'rm_mig_org', member_user: 'usr_mig_alice', role: 'owner' };
+             CREATE room_member CONTENT { room_id: 'rm_mig_org', member_user: 'usr_mig_departed', role: 'owner' };
+             CREATE room_member CONTENT { room_id: 'rm_mig_org', member_user: 'usr_mig_guest', role: 'member' };
+             CREATE room_member CONTENT { room_id: 'rm_mig_ind', member_user: 'usr_mig_bob', role: 'owner' };
+             CREATE hub_resource:`vp-node:nd_by_org` CONTENT { rid: 'vp-node:nd_by_org', type: 'vp-node', path: '/', handle: 'mig-org', owner: 'usr_mig_org', visibility: 'private', payload: {}, createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z' };
+             CREATE hub_resource:`vp-node:nd_by_id` CONTENT { rid: 'vp-node:nd_by_id', type: 'vp-node', path: '/', handle: 'mig-alice', owner: 'usr_mig_alice', visibility: 'private', payload: {}, createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z' };
+             CREATE hub_resource:`vp-node:nd_by_sub` CONTENT { rid: 'vp-node:nd_by_sub', type: 'vp-node', path: '/', handle: 'mig-bob', owner: 'sub_mig_bob', visibility: 'private', payload: {}, createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z' };
+             CREATE hub_resource:`vp-node:nd_hijacked` CONTENT { rid: 'vp-node:nd_hijacked', type: 'vp-node', path: '/', handle: 'mig-bob', owner: 'usr_mig_bob', visibility: 'private', payload: {}, createdAt: '2027-01-01T00:00:00Z', updatedAt: '2027-01-01T00:00:00Z' };
+             CREATE room_machine CONTENT { room_id: 'rm_mig', node_id: 'nd_by_org', added_by: 'usr_mig_alice' };
+             CREATE room_machine CONTENT { room_id: 'rm_mig', node_id: 'nd_by_id', added_by: 'usr_mig_alice' };
+             CREATE room_machine CONTENT { room_id: 'rm_mig', node_id: 'nd_by_sub', added_by: 'usr_mig_bob' };
+             CREATE room_machine CONTENT { room_id: 'rm_mig', node_id: 'nd_hijacked', added_by: 'usr_mig_alice' };
+             CREATE room_machine CONTENT { room_id: 'rm_mig', node_id: 'nd_fallback', added_by: 'usr_adder' };
+             CREATE room_message CONTENT { msg_id: 'msg_so_none', room_id: 'rm_mig_org', seq: 1, sender_kind: 'machine', sender_id: 'nd_by_id', body: 'legacy' };",
+        )
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    for round in 0..2 {
+        db.conn()
+            .query(m022.as_str())
+            .await
+            .unwrap()
+            .check()
+            .unwrap_or_else(|e| panic!("{label}: re-run {round} of 022 failed: {e}"));
+        let rows: Vec<serde_json::Value> = db
+            .conn()
+            .query("SELECT node_id, owner_user FROM room_machine WHERE room_id = 'rm_mig' ORDER BY node_id")
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        let mapped: Vec<(&str, &str)> = rows
+            .iter()
+            .map(|r| {
+                (
+                    r["node_id"].as_str().unwrap(),
+                    r["owner_user"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            mapped,
+            vec![
+                ("nd_by_id", "usr_mig_alice"),
+                ("nd_by_org", "usr_mig_org"),
+                ("nd_by_sub", "usr_mig_bob"),
+                ("nd_fallback", "usr_adder"),
+                ("nd_hijacked", "usr_mig_alice"),
+            ],
+            "{label}: 022 backfill round {round}"
+        );
+        let members: Vec<serde_json::Value> = db
+            .conn()
+            .query("SELECT room_id, member_user, role FROM room_member WHERE room_id IN ['rm_mig_org', 'rm_mig_ind'] ORDER BY room_id, member_user")
+            .await
+            .unwrap()
+            .take(0)
+            .unwrap();
+        let member_rows: Vec<(&str, &str, &str)> = members
+            .iter()
+            .map(|r| {
+                (
+                    r["room_id"].as_str().unwrap(),
+                    r["member_user"].as_str().unwrap(),
+                    r["role"].as_str().unwrap(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            member_rows,
+            vec![
+                ("rm_mig_ind", "usr_mig_bob", "owner"),
+                ("rm_mig_org", "usr_mig_alice", "owner"),
+                ("rm_mig_org", "usr_mig_guest", "member"),
+            ],
+            "{label}: 022 orphaned org owner cleanup round {round}"
+        );
+    }
+    db.conn()
+        .query("CREATE room_message CONTENT { msg_id: 'msg_so_set', room_id: 'rm_mig_org', seq: 2, sender_kind: 'machine', sender_id: 'nd_by_id', sender_owner: 'usr_mig_alice', body: 'new' };")
+        .await
+        .unwrap()
+        .check()
+        .unwrap();
+    let msgs: Vec<serde_json::Value> = db
+        .conn()
+        .query("SELECT msg_id, sender_owner FROM room_message WHERE room_id = 'rm_mig_org' ORDER BY seq")
+        .await
+        .unwrap()
+        .take(0)
+        .unwrap();
+    assert_eq!(msgs.len(), 2, "{label}: {msgs:?}");
+    assert_eq!(msgs[0]["msg_id"], "msg_so_none");
+    assert!(
+        msgs[0]["sender_owner"].is_null(),
+        "{label}: expected legacy sender_owner NONE/null, got {:?}",
+        msgs[0]["sender_owner"]
+    );
+    assert_eq!(msgs[1]["msg_id"], "msg_so_set");
+    assert_eq!(msgs[1]["sender_owner"], "usr_mig_alice");
     std::fs::remove_dir_all(&pre).unwrap();
 }
 

@@ -364,7 +364,7 @@ async fn rooms_channel_manages_orgs_rooms_and_machines_symmetrically_with_http()
         "forbidden"
     );
 
-    // Machines: the owner of a verified node enrolls it; a verified Machine alone may read the detail.
+    // Machines: the owner of a verified node enrolls it; leaving the Org evicts personal machines (SEC-1).
     let nodes = bob.open_channel("nodes").await.unwrap();
     ok(
         &nodes,
@@ -401,16 +401,9 @@ async fn rooms_channel_manages_orgs_rooms_and_machines_symmetrically_with_http()
         json!(["nd_bob_lobby"])
     );
     assert_eq!(
-        ok(
-            &b,
-            "RemoveOrgMember",
-            json!({ "handle": "studio", "user": "me" })
-        )
-        .await,
-        json!({ "removed": true })
+        ok(&b, "GetRoom", json!({ "room_id": room_id })).await["machines"],
+        json!(["nd_bob_lobby"])
     );
-    let via_machine = ok(&b, "GetRoom", json!({ "room_id": room_id })).await;
-    assert_eq!(via_machine["machines"], json!(["nd_bob_lobby"]));
     assert_eq!(
         ok(
             &a,
@@ -421,8 +414,34 @@ async fn rooms_channel_manages_orgs_rooms_and_machines_symmetrically_with_http()
         json!({ "removed": true })
     );
     assert_eq!(
+        ok(&a, "GetRoom", json!({ "room_id": room_id })).await["machines"],
+        json!([])
+    );
+    assert_eq!(
+        ok(
+            &b,
+            "AddMachine",
+            json!({ "room_id": room_id, "node_id": "nd_bob_lobby" })
+        )
+        .await,
+        json!({ "nodeId": "nd_bob_lobby" })
+    );
+    assert_eq!(
+        ok(
+            &b,
+            "RemoveOrgMember",
+            json!({ "handle": "studio", "user": "me" })
+        )
+        .await,
+        json!({ "removed": true })
+    );
+    assert_eq!(
         err(&b, "GetRoom", json!({ "room_id": room_id })).await,
         "forbidden"
+    );
+    assert_eq!(
+        ok(&a, "GetRoom", json!({ "room_id": room_id })).await["machines"],
+        json!([])
     );
 
     // Strict payloads and authentication on the rooms channel.

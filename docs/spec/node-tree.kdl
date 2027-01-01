@@ -206,7 +206,7 @@ resource-base {
             element string description="vp-node.node_id。 その node を接続でオーナー検証した viewer だけが該当 (自己申告は不可)"
         }
         field "groups" list max-items=32 {
-            element string description="Org usr_id / @handle または Room rm_ ID。 active membership または Room に所属する検証済み Machine の接続だけが該当。 Room 指定は共有設定者自身のアクセス権を要求"
+            element string description="Org usr_id / @handle または Room rm_ ID。 active membership だけが該当。 Room 指定は共有設定者自身のアクセス権を要求"
         }
     }
     field "created_at"  timestamp required=#true
@@ -281,7 +281,7 @@ api {
         endpoint "POST /rooms/{room_id}/invites" auth="user-jwt" description="active member による個人招待"
         endpoint "POST /rooms/{room_id}/invites/accept" auth="user-jwt" description="本人承認"
         endpoint "DELETE /rooms/{room_id}/invites/{user}" auth="user-jwt" description="本人辞退または直接 owner 取消"
-        endpoint "DELETE /rooms/{room_id}/members/{user}" auth="user-jwt" description="本人退出または owner/Org admin 除名。 最後の owner が単独なら Room 削除"
+        endpoint "DELETE /rooms/{room_id}/members/{user}" auth="user-jwt" description="本人退出または owner/Org admin 除名。 独立 Room で最後の owner が単独退出するときのみ Room 削除（Org Room は自動削除しない）"
         endpoint "POST /rooms/{room_id}/machines" auth="user-jwt" description="Room owner または active Org member、かつ Machine 所有者の代理権必須"
         endpoint "DELETE /rooms/{room_id}/machines/{node_id}" auth="user-jwt" description="Room 管理者または Machine 所有者"
         membership-change "Presence 購読者の groups を再取得し removed を配信。 未承認招待は権限なし"
@@ -930,10 +930,10 @@ room-mailbox {
         // 0.15.0 (breaking、 migration 019_machine_vocabulary.surql): Machine 語彙へ統一 — AddMachine / RemoveMachine、 as_machine、 GetRoom.machines、 senderKind "machine"、 table room_machine (CHANGELOG 参照)
         // 0.14.0 (spec 02): RoomMessage に senderHandle、invites / members に表示用 handle・roomName（additive・optional）
         // 0.11.0 (spec 04): ResolveRoom / ListMessages / SubscribeRoom は公開 standard Room なら未ログインでも読める（guest-read）
-        request "ListRooms" description="Human membership + verified Machine enrollment; rooms/invites"
-        request "SendMessage" description="room_id/body/target?/as_machine?。Machineはverified+在籍、Humanはactive membership"
+        request "ListRooms" description="Authenticated direct and organization memberships; rooms/invites"
+        request "SendMessage" description="room_id/body/target?/as_machine?。active membership必須。Machineはさらにverified+在籍+owner_user一致"
         request "ListMessages" auth="guest-read" description="room_id/after_seq?/limit?。messages/hasMore/lastSeq。公開 standard Room は未ログインも可"
-        request "DeleteMessage" description="room_id/msg_id/as_machine?。現在アクセス+送信者本人または管理者"
+        request "DeleteMessage" description="room_id/msg_id/as_machine?。現在アクセス+送信者本人(Machine発言はsender_owner一致)または管理者"
         request "SubscribeRoom" auth="guest-read" description="room_id/after_seq?。公開 standard Room は未ログインも可（非公開化で revoked）。最大200件snapshot応答、残りcatch-upと新着message/message_deleted Event、権限失効revokedで終了"
         // 0.10.0: HTTP /v1/orgs/*・/v1/rooms/* と同じ認可・検証・トランザクション（spec 03）。membership 変更は購読を再評価させる
         request "CreateOrg" description="handle/display_name?。個人 handle 必須・所有上限 3・display_name 100 文字。Organization(role=owner)"
@@ -947,7 +947,7 @@ room-mailbox {
         request "UpdateRoom" description="room_id/name?/slug?(null で外す)/is_public?。Room owner か Org owner/admin（団体 Room の公開化・slug 付与は団体 owner/admin だけ）。非公開化で Guest・非メンバーの購読は revoked。direct は公開・slug 不可"
         request "ResolveRoom" auth="guest-read" description="room_id か handle+slug（@handle#slug）。公開 standard は誰にでも、他は読める人だけ（見えなければ not found）。ownerHandle 付き"
         request "JoinPublicRoom" description="room_id か handle+slug。公開 standard Room に招待なしで member として冪等参加。管理者に外された人（room_ban）は forbidden"
-        request "GetRoom" description="room_id。直接/Org active member または接続検証済みの在籍 Machine。Room 基本列（slug/isPublic/kind を含む）+ members/invites/machines/machineHandles"
+        request "GetRoom" description="room_id。直接/Org active member のみ（Machine 在籍単体では不可）。Room 基本列（slug/isPublic/kind を含む）+ members/invites/machines/machineHandles"
         request "InviteRoomMember" description="room_id/user。inviteeUser。room_ban 中の相手は管理者だけが招待でき、承認で解除。direct は招待不可"
         request "AcceptRoomInvite" description="room_id。accepted"
         request "CancelRoomInvite" description="room_id/user。cancelled"

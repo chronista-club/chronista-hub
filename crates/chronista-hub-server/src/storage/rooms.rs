@@ -124,9 +124,10 @@ IF $room.org_user != NONE {
 UPDATE type::record('room', $scope) SET membership_revision = (membership_revision ?? 0) + 1;
 LET $actor_role = (SELECT VALUE role FROM room_member WHERE room_id = $scope AND member_user = $actor)[0] ?? '';
 LET $org_role = (SELECT VALUE role FROM org_membership WHERE org_user = $room.org_user AND member_user = $actor)[0] ?? '';
-LET $manager = $actor_role = 'owner' OR $org_role IN ['owner', 'admin'];
-LET $active = $actor_role IN ['owner', 'member'] OR $org_role IN ['owner', 'admin', 'member'];
-LET $enroller = $actor_role = 'owner' OR $org_role IN ['owner', 'admin', 'member'];
+LET $direct_owner = $actor_role = 'owner' AND ($room.org_user = NONE OR $org_role IN ['owner', 'admin', 'member']);
+LET $manager = $direct_owner OR $org_role IN ['owner', 'admin'];
+LET $active = $direct_owner OR $actor_role = 'member' OR $org_role IN ['owner', 'admin', 'member'];
+LET $enroller = $direct_owner OR $org_role IN ['owner', 'admin', 'member'];
 ";
 
 /// 未ログインの公開 Room 読取用。`ROOM_CONTEXT` と同じ変数を作るが、行の `membership_revision` は進めない
@@ -137,9 +138,10 @@ LET $room = (SELECT * FROM ONLY type::record('room', $scope));
 IF $room = NONE { THROW 'rooms:not_found' };
 LET $actor_role = (SELECT VALUE role FROM room_member WHERE room_id = $scope AND member_user = $actor)[0] ?? '';
 LET $org_role = (SELECT VALUE role FROM org_membership WHERE org_user = $room.org_user AND member_user = $actor)[0] ?? '';
-LET $manager = $actor_role = 'owner' OR $org_role IN ['owner', 'admin'];
-LET $active = $actor_role IN ['owner', 'member'] OR $org_role IN ['owner', 'admin', 'member'];
-LET $enroller = $actor_role = 'owner' OR $org_role IN ['owner', 'admin', 'member'];
+LET $direct_owner = $actor_role = 'owner' AND ($room.org_user = NONE OR $org_role IN ['owner', 'admin', 'member']);
+LET $manager = $direct_owner OR $org_role IN ['owner', 'admin'];
+LET $active = $direct_owner OR $actor_role = 'member' OR $org_role IN ['owner', 'admin', 'member'];
+LET $enroller = $direct_owner OR $org_role IN ['owner', 'admin', 'member'];
 ";
 
 pub(super) const ROOM_FIELDS: &str =
@@ -348,25 +350,23 @@ impl Storage {
         Ok(rooms.into_iter().next())
     }
 
-    pub async fn accessible_rooms(
-        &self,
-        user: &str,
-        machines: &BTreeSet<String>,
-    ) -> anyhow::Result<Vec<Room>> {
-        self.room_query(&format!("SELECT {ROOM_FIELDS} FROM room WHERE
-            room_id IN (SELECT VALUE room_id FROM room_member WHERE member_user = $user)
-            OR org_user IN (SELECT VALUE org_user FROM org_membership WHERE member_user = $user AND role IN ['owner','admin','member'])
-            OR room_id IN (SELECT VALUE room_id FROM room_machine WHERE node_id IN $machines)
-            ORDER BY created_at, room_id"), json!({"user":user,"machines":machines})).await
+    pub async fn accessible_rooms(&self, user: &str) -> anyhow::Result<Vec<Room>> {
+        self.room_query(
+            &format!(
+                "SELECT {ROOM_FIELDS} FROM room WHERE
+                (org_user = NONE AND room_id IN (SELECT VALUE room_id FROM room_member WHERE member_user = $user))
+                OR (org_user != NONE AND room_id IN (SELECT VALUE room_id FROM room_member WHERE member_user = $user AND role = 'member'))
+                OR org_user IN (SELECT VALUE org_user FROM org_membership WHERE member_user = $user AND role IN ['owner','admin','member'])
+                ORDER BY created_at, room_id"
+            ),
+            json!({"user": user}),
+        )
+        .await
     }
 
-    pub async fn room_groups(
-        &self,
-        user: &str,
-        machines: &BTreeSet<String>,
-    ) -> anyhow::Result<BTreeSet<String>> {
+    pub async fn room_groups(&self, user: &str) -> anyhow::Result<BTreeSet<String>> {
         Ok(self
-            .accessible_rooms(user, machines)
+            .accessible_rooms(user)
             .await?
             .into_iter()
             .map(|r| r.room_id)
@@ -508,7 +508,7 @@ impl Storage {
         let manager = if matches!(scope, MembershipScope::Org(_)) {
             "$manager"
         } else {
-            "$actor_role = 'owner'"
+            "$direct_owner"
         };
         self.room_transaction(
             &format!(
@@ -535,14 +535,23 @@ impl Storage {
                 IF $actor != $target AND $target_role = 'owner' AND $actor_role != 'owner' { THROW 'rooms:forbidden' };
                 IF $target_role = 'owner' AND $owners <= 1 { THROW 'rooms:conflict' };",
             MembershipScope::Room(_) => "
-                IF $target_role = 'owner' AND $owners <= 1 {
-                    IF array::len((SELECT VALUE member_user FROM room_member WHERE room_id = $scope)) > 1 { THROW 'rooms:conflict' };
+                IF $room.org_user = NONE AND $target_role = 'owner' AND $owners <= 1 {
+                    IF $actor != $target OR array::len((SELECT VALUE member_user FROM room_member WHERE room_id = $scope)) > 1 { THROW 'rooms:conflict' };
                     DELETE room_invite WHERE room_id = $scope;
                     DELETE room_machine WHERE room_id = $scope;
                     DELETE room_ban WHERE room_id = $scope;
                     DELETE room_message WHERE room_id = $scope;
                     DELETE type::record('room', $scope);
                 };",
+        };
+        let cascade = match scope {
+            MembershipScope::Org(_) => "
+                LET $org_rooms = (SELECT VALUE room_id FROM room WHERE org_user = $scope);
+                DELETE room_member WHERE member_user = $target AND room_id IN $org_rooms;
+                DELETE room_invite WHERE invitee_user = $target AND room_id IN $org_rooms;
+                DELETE room_machine WHERE room_id IN $org_rooms AND (owner_user = $target OR (owner_user = NONE AND added_by = $target));",
+            MembershipScope::Room(_) => "
+                DELETE room_machine WHERE room_id = $scope AND (owner_user = $target OR (owner_user = NONE AND added_by = $target));",
         };
         // 管理者による除名は記録し、公開 Room への自由参加・1 対 1 窓口の再開で戻れないようにする（本人の退出は記録しない）。
         let ban = match scope {
@@ -562,6 +571,7 @@ impl Storage {
             LET $owners = array::len((SELECT VALUE member_user FROM {members} WHERE {key} = $scope AND role = 'owner'));
             {owner_guard}
             DELETE {members} WHERE {key} = $scope AND member_user = $target;
+            {cascade}
             {ban}
             COMMIT TRANSACTION;", scope.context()), json!({"scope":scope.id(),"actor":actor,"target":target})).await
     }
@@ -576,9 +586,10 @@ impl Storage {
     ) -> anyhow::Result<()> {
         let operation = if enroll {
             "IF NOT ($enroller) OR NOT ($owns) OR ($room.kind ?? 'standard') = 'direct' { THROW 'rooms:forbidden' };
-             CREATE room_machine CONTENT { room_id: $scope, node_id: $node, added_by: $actor };"
+             CREATE room_machine CONTENT { room_id: $scope, node_id: $node, added_by: $actor, owner_user: $owner_user };"
         } else {
-            "IF NOT ($manager) AND NOT ($owns) { THROW 'rooms:forbidden' };
+            "LET $recorded_owner = array::len((SELECT VALUE node_id FROM room_machine WHERE room_id = $scope AND node_id = $node AND (owner_user = $actor OR owner_user IN $orgs))) > 0;
+             IF NOT ($manager) AND NOT ($owns) AND NOT ($recorded_owner) { THROW 'rooms:forbidden' };
              DELETE room_machine WHERE room_id = $scope AND node_id = $node;"
         };
         self.room_transaction(&format!("BEGIN TRANSACTION; {ROOM_CONTEXT}
@@ -586,7 +597,10 @@ impl Storage {
             LET $owners = array::filter([$persisted, $active_owner], |$o| $o != NONE AND $o != NULL);
             UPDATE user SET membership_revision = (membership_revision ?? 0) + 1 WHERE usr_id IN $owners AND account_type = 'organization';
             LET $orgs = (SELECT VALUE org_user FROM org_membership WHERE member_user = $actor AND role IN ['owner','admin','member']);
-            LET $owns = array::len(array::filter($owners, |$o| $o = $actor OR $o = $sub OR $o IN $orgs)) > 0;
+            LET $matching_orgs = array::filter($owners, |$o| $o IN $orgs);
+            LET $owns_personal = array::len(array::filter($owners, |$o| $o = $actor OR $o = $sub)) > 0;
+            LET $owns = $owns_personal OR array::len($matching_orgs) > 0;
+            LET $owner_user = IF array::len($matching_orgs) > 0 {{ $matching_orgs[0] }} ELSE {{ $actor }};
             {operation} COMMIT TRANSACTION;"), json!({"scope":room,"actor":caller.usr_id,"sub":caller.sub,"node":node,"active_owner":active_owner})).await
     }
 }

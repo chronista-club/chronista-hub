@@ -29,6 +29,8 @@ use crate::presence::{Audience, ViewerContext, can_view_presence};
 // 未認証 REST への非 public endpoints 漏洩を防ぐため、旧 'vp-world' も guard に含める。
 const VP_NODE_REST_GUARD: &str =
     " AND NOT (type IN ['vp-node', 'vp-world'] AND visibility != 'public')";
+// 未認証 REST 読取は種別を問わず visibility = 'public' のみに限定する（SEC-4）。
+const REST_PUBLIC_GUARD: &str = " AND visibility = 'public'";
 
 const EVENT_WRITABLE_GUARD: &str = "(owner = NONE OR owner = NULL)
     AND type NOT IN ['vp-node', 'vp-world'] AND handle IN $handles";
@@ -197,7 +199,7 @@ impl Storage {
     ) -> anyhow::Result<Vec<Resource>> {
         let (clause, limit) = filter_clause(options);
         let sql = format!(
-            "SELECT * FROM hub_resource WHERE handle = $handle{VP_NODE_REST_GUARD}{clause} ORDER BY createdAt{limit}"
+            "SELECT * FROM hub_resource WHERE handle = $handle{VP_NODE_REST_GUARD}{REST_PUBLIC_GUARD}{clause} ORDER BY createdAt{limit}"
         );
         let mut binds = Map::new();
         binds.insert("handle".into(), json!(handle));
@@ -225,7 +227,7 @@ impl Storage {
         };
         let (clause, limit) = filter_clause(options);
         let sql = format!(
-            "SELECT * FROM hub_resource WHERE handle = $handle AND string::starts_with(path, $path){VP_NODE_REST_GUARD}{clause} ORDER BY createdAt{limit}"
+            "SELECT * FROM hub_resource WHERE handle = $handle AND string::starts_with(path, $path){VP_NODE_REST_GUARD}{REST_PUBLIC_GUARD}{clause} ORDER BY createdAt{limit}"
         );
         let mut binds = Map::new();
         binds.insert("handle".into(), json!(handle));
@@ -242,7 +244,9 @@ impl Storage {
     }
 
     pub async fn get_resource_by_id(&self, id: &str) -> anyhow::Result<Option<Resource>> {
-        let sql = format!("SELECT * FROM hub_resource WHERE rid = $id{VP_NODE_REST_GUARD} LIMIT 1");
+        let sql = format!(
+            "SELECT * FROM hub_resource WHERE rid = $id{VP_NODE_REST_GUARD}{REST_PUBLIC_GUARD} LIMIT 1"
+        );
         let rows: Vec<Value> = self
             .db
             .conn()
@@ -962,24 +966,92 @@ impl Storage {
         handle: Option<&str>,
         requester_aliases: &[String],
     ) -> anyhow::Result<usize> {
-        let rid = match (node_id, handle) {
-            (Some(w), _) => format!("vp-node:{w}"),
-            (None, Some(h)) => format!("vp-node:{h}"),
+        let (removed, _) = self
+            .unregister_node_as_detailed(node_id, handle, requester_aliases)
+            .await?;
+        Ok(removed)
+    }
+
+    pub async fn unregister_node_as_detailed(
+        &self,
+        node_id: Option<&str>,
+        handle: Option<&str>,
+        requester_aliases: &[String],
+    ) -> anyhow::Result<(usize, Option<String>)> {
+        let rid_key = match (node_id, handle) {
+            (Some(w), _) => w.to_string(),
+            (None, Some(h)) => h.to_string(),
             (None, None) => anyhow::bail!("node_id or handle required for unregister"),
         };
+        let rid = format!("vp-node:{rid_key}");
+        let node_id_owned = node_id.map(str::to_string);
+        let aliases_owned = requester_aliases.to_vec();
         // owner 無しは列不在の NONE と、Option::None を bind した NULL の両方がある。
-        let removed: Vec<Value> = self
-            .db
-            .conn()
-            .query(
-                "DELETE type::record('hub_resource', $rid)
-                 WHERE owner = NONE OR owner = NULL OR owner IN $aliases RETURN BEFORE",
-            )
-            .bind(("rid", rid))
-            .bind(("aliases", requester_aliases.to_vec()))
-            .await?
-            .take(0)?;
-        Ok(removed.len())
+        // 登録解除された node_id の再登録による Room 権限引き継ぎを防ぐため、同じ transaction で room_machine も消す（SEC-3）。
+        retry_on_conflict("unregister_node_as", || async {
+            let mut response = self
+                .db
+                .conn()
+                .query(
+                    "BEGIN TRANSACTION;
+                     LET $removed = (
+                         DELETE type::record('hub_resource', $rid)
+                         WHERE owner = NONE OR owner = NULL OR owner IN $aliases
+                         RETURN BEFORE
+                     );
+                     IF array::len($removed) > 0 {
+                         LET $payload_nid = $removed[0].payload.node_id;
+                         LET $nid = IF $node_id != NONE AND $node_id != NULL {
+                             $node_id
+                         } ELSE IF $payload_nid != NONE AND $payload_nid != NULL {
+                             $payload_nid
+                         } ELSE {
+                             $rid_key
+                         };
+                         DELETE room_machine WHERE node_id = $nid;
+                     };
+                     RETURN $removed;
+                     COMMIT TRANSACTION;",
+                )
+                .bind(("rid", rid.clone()))
+                .bind(("rid_key", rid_key.clone()))
+                .bind(("node_id", node_id_owned.clone()))
+                .bind(("aliases", aliases_owned.clone()))
+                .await?;
+            let errors = response.take_errors();
+            if !errors.is_empty() {
+                let message = errors
+                    .values()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                anyhow::bail!("{message}");
+            }
+            for index in (0..response.num_statements()).rev() {
+                let value: surrealdb::types::Value = response.take(index)?;
+                if matches!(
+                    value,
+                    surrealdb::types::Value::None | surrealdb::types::Value::Null
+                ) {
+                    continue;
+                }
+                let removed: Vec<Value> = serde_json::from_value(value.into_json_value())?;
+                let removed_node_id = removed.first().and_then(|row| {
+                    row.get("payload")
+                        .and_then(|p| p.get("node_id"))
+                        .and_then(Value::as_str)
+                        .or_else(|| {
+                            row.get("rid")
+                                .and_then(Value::as_str)
+                                .and_then(|r| r.strip_prefix("vp-node:"))
+                        })
+                        .map(str::to_string)
+                });
+                return Ok((removed.len(), removed_node_id));
+            }
+            Ok((0, None))
+        })
+        .await
     }
 
     pub async fn vp_node_owner(&self, node_id: &str) -> anyhow::Result<Option<Option<String>>> {

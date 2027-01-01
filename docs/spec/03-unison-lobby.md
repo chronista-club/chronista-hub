@@ -45,8 +45,7 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
   - Organization: `CreateOrg` / `ListOrgs` / `GetOrg` / `InviteOrgMember` / `AcceptOrgInvite` /
     `CancelOrgInvite` / `RemoveOrgMember`。`GetOrg` は所属者だけ、招待一覧は owner / admin だけに返し member には空。
   - Room: `CreateRoom` / `GetRoom` / `InviteRoomMember` / `AcceptRoomInvite` / `CancelRoomInvite` /
-    `RemoveRoomMember` / `AddMachine` / `RemoveMachine`。`GetRoom` は直接/Org の active member に加え、
-    その接続で検証済みかつ在籍中の Machine にも許す。
+    `RemoveRoomMember` / `AddMachine` / `RemoveMachine`。`GetRoom` は直接/Org の active member だけに許す（Machine 在籍単体では不可）。
 - 未知のフィールド・未知のメソッドは拒否する。
 
 ### lobby-core

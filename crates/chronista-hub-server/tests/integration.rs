@@ -133,7 +133,8 @@ async fn storage_crud() {
             .await
             .unwrap()
             .len(),
-        2
+        1,
+        "private resource must be hidden from unauthenticated REST tree"
     );
     let pub_only = storage
         .get_resources_by_handle(
@@ -152,7 +153,8 @@ async fn storage_crud() {
         .get_resources_by_path("mito", "/creo-memories", &opts)
         .await
         .unwrap();
-    assert_eq!(by_path.len(), 2);
+    assert_eq!(by_path.len(), 1);
+    assert_eq!(by_path[0].id, "atlas_1");
 
     storage
         .upsert_resource(&Resource {
@@ -416,7 +418,7 @@ async fn node_register_hijack_and_delete_guards() {
 
 #[tokio::test]
 async fn rest_read_hides_nonpublic_vp_nodes() {
-    let (storage, _log, _pt) = setup_test().await;
+    let (storage, log, product_tokens) = setup_test().await;
     let opts = TreeReadOptions::default();
 
     storage
@@ -448,6 +450,13 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
         })
         .await
         .unwrap();
+    storage
+        .upsert_resource(&Resource {
+            visibility: Visibility::Shared,
+            ..sample_resource("atlas_s", "alice")
+        })
+        .await
+        .unwrap();
 
     let tree = storage
         .get_resources_by_handle("alice", &opts)
@@ -459,16 +468,22 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
         !ids.contains(&"vp-node:nd_priv"),
         "private node hidden from REST tree"
     );
-    assert!(ids.contains(&"atlas_p"), "private product unaffected");
+    assert!(
+        !ids.contains(&"atlas_p"),
+        "private resource hidden from unauthenticated REST tree (SEC-4)"
+    );
+    assert!(
+        !ids.contains(&"atlas_s"),
+        "shared resource hidden from unauthenticated REST tree (SEC-4)"
+    );
 
     let by_path = storage
         .get_resources_by_path("alice", "/", &opts)
         .await
         .unwrap();
-    assert!(
-        !by_path.iter().any(|r| r.id == "vp-node:nd_priv"),
-        "private node hidden from path read"
-    );
+    assert!(!by_path.iter().any(|r| r.id == "vp-node:nd_priv"));
+    assert!(!by_path.iter().any(|r| r.id == "atlas_p"));
+    assert!(!by_path.iter().any(|r| r.id == "atlas_s"));
 
     assert!(
         storage
@@ -491,9 +506,59 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
             .get_resource_by_id("atlas_p")
             .await
             .unwrap()
-            .is_some(),
-        "private product readable by id"
+            .is_none(),
+        "private resource hidden by id (SEC-4)"
     );
+    assert!(
+        storage
+            .get_resource_by_id("atlas_s")
+            .await
+            .unwrap()
+            .is_none(),
+        "shared resource hidden by id (SEC-4)"
+    );
+
+    // HTTP 経由で ?visibility=private / ?visibility=shared や id 直指定でも非公開リソースが漏れないこと。
+    let router = build_router(AppState {
+        storage: storage.clone(),
+        event_log: log,
+        verifier: Arc::new(StubVerifier),
+        product_tokens,
+        admin_key: None,
+        issuer: "https://id.creo-memories.in/".into(),
+        settings: None,
+        service: "chronista-hub".into(),
+        version: "0.0.1".into(),
+    });
+    for vis in ["private", "shared"] {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/tree/@alice?visibility={vis}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+        let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(body["resources"], serde_json::json!([]), "{vis}: {body}");
+    }
+    for hidden_id in ["atlas_p", "atlas_s", "vp-node:nd_priv"] {
+        let resp = router
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .uri(format!("/v1/resources/{hidden_id}"))
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "{hidden_id}");
+    }
 }
 
 #[tokio::test]

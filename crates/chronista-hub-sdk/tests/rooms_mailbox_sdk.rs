@@ -140,8 +140,6 @@ async fn organization_room_machine_mailbox_roundtrip_and_revocation() -> Result<
         detail.machine_handles.get("nd_sdk_bob").map(String::as_str),
         Some("sdk-bob-machine")
     );
-    bob.remove_organization_member("sdk-team", "me").await?;
-    assert!(bob.list_messages(&room.room_id, 0, 100).await.is_err());
     let missed = alice
         .send_message(&room.room_id, "while asleep", Some("agent@machine"))
         .await?;
@@ -190,11 +188,21 @@ async fn organization_room_machine_mailbox_roundtrip_and_revocation() -> Result<
     assert!(
         matches!(timeout(WAIT, updates.next_event()).await??, Some(RoomStreamEvent::MessageDeleted(m)) if *m == tombstone)
     );
-    alice.remove_machine(&room.room_id, "nd_sdk_bob").await?;
+    // メンバーが Org を脱退すると、個人 Machine も連動して外れ、購読が revoke される（SEC-1）。
+    bob.remove_organization_member("sdk-team", "me").await?;
+    assert!(bob.list_messages(&room.room_id, 0, 100).await.is_err());
     assert!(
         matches!(timeout(WAIT, updates.next_event()).await??, Some(RoomStreamEvent::Revoked { room_id }) if room_id == room.room_id)
     );
     assert!(timeout(WAIT, updates.next_event()).await??.is_none());
+    assert!(
+        session
+            .send_message(&room.room_id, "after leave", None, Some("nd_sdk_bob"))
+            .await
+            .is_err()
+    );
+    let detail = alice.room(&room.room_id).await?;
+    assert!(detail.machines.is_empty());
     session.close().await?;
     let independent = alice.create_room("Invited room", None).await?;
     alice
