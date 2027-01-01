@@ -60,6 +60,10 @@ private final class ListenerBridge: AppleHubListener, Sendable {
     func onEvent(event: AppleHostEvent) {
         continuation.yield(.event(event))
     }
+
+    deinit {
+        continuation.finish()
+    }
 }
 
 @MainActor
@@ -99,6 +103,20 @@ private final class SystemWebAuthSessionAdapter: WebAuthSessionControlling {
 @MainActor
 private final class WeakWebAuthSessionBox {
     weak var session: (any WebAuthSessionControlling)?
+}
+
+private final class NotificationObserverToken: @unchecked Sendable {
+    private let center: NotificationCenter
+    private let token: any NSObjectProtocol
+
+    init(center: NotificationCenter, token: any NSObjectProtocol) {
+        self.center = center
+        self.token = token
+    }
+
+    deinit {
+        center.removeObserver(token)
+    }
 }
 
 private struct ActiveWebAuth {
@@ -236,6 +254,12 @@ public final class HubStore: ObservableObject {
     private var activeStartingCallId: UInt64?
     private var pendingCancelTask: Task<Void, Never>?
     private var streamTask: Task<Void, Never>?
+    private var terminationObserver: NotificationObserverToken?
+    private var isShuttingDown: Bool = false
+    private var backgroundFlushTask: Task<Void, Never>?
+    private var backgroundFlushTaskId: UIBackgroundTaskIdentifier = .invalid
+    private var backgroundFlushGen: UInt64 = 0
+    private var backgroundFlushAssertionGen: UInt64?
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
     private var authSessionGen: UInt64 = 0
@@ -243,6 +267,17 @@ public final class HubStore: ObservableObject {
     internal var claimInitialHandleOverride: ((String) async throws -> Void)?
     internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
     internal var logoutOverride: (() async throws -> Void)?
+    internal var shutdownBlockingOverride: (() -> Void)?
+    internal var shutdownOverride: (() async -> Void)?
+    internal var waitForInFlightRefreshOverride: (() async -> Void)?
+    internal var beginBackgroundTaskOverride: ((String, @escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier)?
+    internal var endBackgroundTaskOverride: ((UIBackgroundTaskIdentifier) -> Void)?
+    internal var onBackgroundFlushFinishedForTest: ((UInt64) -> Void)?
+    internal var hasActiveStreamTaskForTest: Bool { streamTask != nil }
+
+    internal func refreshControllerForTest() async throws {
+        try await controller.refresh()
+    }
 
     public init(
         config: AppleHubConfig? = nil,
@@ -1192,11 +1227,143 @@ public final class HubStore: ObservableObject {
         controller.onForeground()
     }
 
-    public func shutdown() async {
+    public func observeApplicationTermination(center: NotificationCenter = .default) {
+        terminationObserver = nil
+        let token = center.addObserver(
+            forName: UIApplication.willTerminateNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            if Thread.isMainThread {
+                MainActor.assumeIsolated {
+                    self?.shutdownBlocking()
+                }
+            } else {
+                DispatchQueue.main.sync {
+                    MainActor.assumeIsolated {
+                        self?.shutdownBlocking()
+                    }
+                }
+            }
+        }
+        terminationObserver = NotificationObserverToken(center: center, token: token)
+    }
+
+    /// Flushes any current-generation in-flight refresh on `.background` transition without stopping the actor.
+    /// Rapid foreground->background cycles while a flush is already waiting reuse the active task (no stacking).
+    public func flushInFlightRefreshForBackground() {
+        guard !isShuttingDown,
+              backgroundFlushTask == nil,
+              backgroundFlushTaskId == .invalid else {
+            return
+        }
+        backgroundFlushGen &+= 1
+        let gen = backgroundFlushGen
+        let expiration: @Sendable () -> Void = { [weak self] in
+            MainActor.assumeIsolated {
+                self?.handleBackgroundFlushExpiration(gen: gen)
+            }
+        }
+        let taskId = beginBackgroundTaskOverride?(
+            "ChronistaHubRefreshFlush",
+            expiration
+        ) ?? UIApplication.shared.beginBackgroundTask(
+            withName: "ChronistaHubRefreshFlush",
+            expirationHandler: expiration
+        )
+        if taskId != .invalid {
+            backgroundFlushTaskId = taskId
+            backgroundFlushAssertionGen = gen
+        }
+        let ctrl = self.controller
+        let waitOverride = self.waitForInFlightRefreshOverride
+        backgroundFlushTask = Task { @MainActor [weak self] in
+            defer {
+                self?.finishBackgroundFlushTask(gen: gen)
+                self?.onBackgroundFlushFinishedForTest?(gen)
+            }
+            if let waitOverride {
+                await waitOverride()
+            } else {
+                await ctrl.waitForInFlightRefresh()
+            }
+        }
+    }
+
+    private func handleBackgroundFlushExpiration(gen: UInt64) {
+        if backgroundFlushGen == gen {
+            backgroundFlushTask?.cancel()
+            backgroundFlushTask = nil
+        }
+        // Always release the currently-held assertion if it belongs to this expiration handler
+        // (including while `shutdown()` is suspended awaiting `controller.shutdown()`).
+        if backgroundFlushAssertionGen == gen {
+            endBackgroundFlushTask()
+        }
+    }
+
+    private func finishBackgroundFlushTask(gen: UInt64) {
+        // Ignore stale completion handlers from superseded flush generations
+        // (UniFFI async calls do not propagate Swift Task cancellation).
+        guard backgroundFlushGen == gen else { return }
+        backgroundFlushTask?.cancel()
+        backgroundFlushTask = nil
+        if backgroundFlushAssertionGen == gen {
+            endBackgroundFlushTask()
+        }
+    }
+
+    private func endBackgroundFlushTask() {
+        let taskId = backgroundFlushTaskId
+        backgroundFlushTaskId = .invalid
+        backgroundFlushAssertionGen = nil
+        guard taskId != .invalid else { return }
+        if let endBackgroundTaskOverride {
+            endBackgroundTaskOverride(taskId)
+        } else {
+            UIApplication.shared.endBackgroundTask(taskId)
+        }
+    }
+
+    public func shutdownBlocking() {
+        isShuttingDown = true
         activeStartingCallId = nil
         dismissWebAuthSession()
-        await pendingCancelTask?.value
-        await controller.shutdown()
+        pendingCancelTask?.cancel()
+        pendingCancelTask = nil
+        backgroundFlushGen &+= 1
+        backgroundFlushTask?.cancel()
+        backgroundFlushTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        if let shutdownBlockingOverride {
+            shutdownBlockingOverride()
+        } else {
+            controller.shutdownBlocking()
+        }
+        // Release any active background assertion only after the blocking shutdown wait returns.
+        endBackgroundFlushTask()
+    }
+
+    public func shutdown() async {
+        isShuttingDown = true
+        activeStartingCallId = nil
+        dismissWebAuthSession()
+        backgroundFlushGen &+= 1
+        backgroundFlushTask?.cancel()
+        backgroundFlushTask = nil
+        streamTask?.cancel()
+        streamTask = nil
+        let pendingCancel = pendingCancelTask
+        pendingCancelTask = nil
+        await pendingCancel?.value
+        if let shutdownOverride {
+            await shutdownOverride()
+        } else {
+            await controller.shutdown()
+        }
+        // Release any still-active background assertion only after controller shutdown returns.
+        endBackgroundFlushTask()
     }
 
     /// スタイルだけを変える (外観モードは保つ)。

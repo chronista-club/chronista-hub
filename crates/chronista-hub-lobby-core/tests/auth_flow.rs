@@ -339,6 +339,197 @@ async fn rotating_refresh_persists_new_token_and_transient_429_preserves_store()
     Ok(())
 }
 
+#[tokio::test]
+async fn detached_refresh_persists_rotated_token_after_caller_timeout_and_deduplicates_waiters()
+-> Result<()> {
+    struct DetachedMock {
+        calls: Mutex<Vec<String>>,
+        entered: tokio::sync::Notify,
+        release: tokio::sync::Notify,
+    }
+
+    async fn detached_token(
+        State(mock): State<Arc<DetachedMock>>,
+        Form(form): Form<HashMap<String, String>>,
+    ) -> (StatusCode, Json<Value>) {
+        let rt = form.get("refresh_token").cloned().unwrap_or_default();
+        mock.calls.lock().unwrap().push(rt.clone());
+        match rt.as_str() {
+            "rt-1" => {
+                mock.entered.notify_waiters();
+                mock.release.notified().await;
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "at-rot-2",
+                        "refresh_token": "rt-2",
+                        "token_type": "Bearer",
+                        "expires_in": 5
+                    })),
+                )
+            }
+            "rt-2" => {
+                mock.entered.notify_waiters();
+                mock.release.notified().await;
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "at-rot-3",
+                        "refresh_token": "rt-3",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    })),
+                )
+            }
+            "rt-hang" => {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                (
+                    StatusCode::OK,
+                    Json(json!({
+                        "access_token": "at-never",
+                        "refresh_token": "rt-never",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    })),
+                )
+            }
+            "rt-ok" => (
+                StatusCode::OK,
+                Json(json!({
+                    "access_token": "at-ok",
+                    "refresh_token": "rt-ok-2",
+                    "token_type": "Bearer",
+                    "expires_in": 3600
+                })),
+            ),
+            _ => (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": "invalid_grant" })),
+            ),
+        }
+    }
+
+    let mock = Arc::new(DetachedMock {
+        calls: Mutex::new(Vec::new()),
+        entered: tokio::sync::Notify::new(),
+        release: tokio::sync::Notify::new(),
+    });
+    let app = Router::new()
+        .route("/tenant/oauth/token", post(detached_token))
+        .with_state(Arc::clone(&mock));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}/tenant/", listener.local_addr()?);
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+
+    let config = OidcConfig {
+        issuer,
+        ..OidcConfig::new("hub-native", "tech.anycreative.hub://callback")
+    };
+    let dir = std::env::temp_dir().join(format!(
+        "chronista-lobby-auth-detached-{}-{}",
+        std::process::id(),
+        rand_suffix()
+    ));
+    let store = Arc::new(FileTokenStore::new(dir.join("tokens.json")));
+    store.save(&TokenSet {
+        access_token: "at-rot-1".into(),
+        refresh_token: Some("rt-1".into()),
+        id_token: None,
+        token_type: "Bearer".into(),
+        scope: Some("openid offline_access".into()),
+        expires_at: Some(1),
+    })?;
+    let auth = Arc::new(Authenticator::new(config.clone(), store.clone()));
+
+    // Case 1: Caller 1 times out mid-refresh; Caller 2 joins the same in-flight task (1 HTTP call).
+    let entered_wait = mock.entered.notified();
+    let timeout_res = tokio::time::timeout(Duration::from_millis(40), auth.valid_tokens()).await;
+    assert!(timeout_res.is_err(), "caller 1 must time out");
+    entered_wait.await;
+
+    let mut waiter = std::pin::pin!(auth.valid_tokens());
+    tokio::select! {
+        biased;
+        res = &mut waiter => panic!("waiter finished before mock released: {res:?}"),
+        _ = std::future::ready(()) => {}
+    }
+    mock.release.notify_waiters();
+
+    let rot2 = tokio::time::timeout(Duration::from_secs(5), waiter)
+        .await
+        .expect("waiter completed within 5s")?;
+    assert_eq!(rot2.access_token, "at-rot-2");
+    assert_eq!(rot2.refresh_token.as_deref(), Some("rt-2"));
+    assert_eq!(store.load()?, Some(rot2));
+    assert_eq!(*mock.calls.lock().unwrap(), vec!["rt-1"]);
+
+    // Case 2: Caller 1 times out with no concurrent waiter; detached task still saves rt-3.
+    let entered_wait = mock.entered.notified();
+    let timeout_res = tokio::time::timeout(Duration::from_millis(40), auth.valid_tokens()).await;
+    assert!(timeout_res.is_err(), "caller 1 must time out on rt-2");
+    entered_wait.await;
+    mock.release.notify_waiters();
+    auth.wait_for_in_flight_refresh().await;
+
+    let saved = store.load()?.expect("rt-3 persisted");
+    assert_eq!(saved.access_token, "at-rot-3");
+    assert_eq!(saved.refresh_token.as_deref(), Some("rt-3"));
+    let cached = auth.valid_tokens().await?;
+    assert_eq!(cached.access_token, "at-rot-3");
+    assert_eq!(*mock.calls.lock().unwrap(), vec!["rt-1", "rt-2"]);
+
+    // Case 3: Bounded HTTP timeout turns a hung endpoint into Transport error, preserves store,
+    // clears in_flight, and lets a subsequent healthy refresh succeed.
+    let timed_auth = Authenticator::new(config.clone(), store.clone())
+        .with_http_timeout(Duration::from_millis(500));
+    let hung = TokenSet {
+        access_token: "at-hung".into(),
+        refresh_token: Some("rt-hang".into()),
+        id_token: None,
+        token_type: "Bearer".into(),
+        scope: None,
+        expires_at: Some(1),
+    };
+    store.save(&hung)?;
+    assert!(matches!(
+        timed_auth.valid_tokens().await,
+        Err(AuthError::Transport(_))
+    ));
+    assert_eq!(store.load()?, Some(hung));
+
+    // Confirm `timed_auth` itself cleared `in_flight` without risking a tight HTTP timeout.
+    let fresh_local = TokenSet {
+        access_token: "at-cleared".into(),
+        refresh_token: Some("rt-cleared".into()),
+        id_token: None,
+        token_type: "Bearer".into(),
+        scope: None,
+        expires_at: Some(9_999_999_999),
+    };
+    store.save(&fresh_local)?;
+    assert_eq!(timed_auth.valid_tokens().await?, fresh_local);
+
+    // Use default generous HTTP timeout for the healthy request so slow CI never flakes.
+    let healthy_auth = Authenticator::new(config, store.clone());
+    store.save(&TokenSet {
+        access_token: "at-before-ok".into(),
+        refresh_token: Some("rt-ok".into()),
+        id_token: None,
+        token_type: "Bearer".into(),
+        scope: None,
+        expires_at: Some(1),
+    })?;
+    let ok = healthy_auth.valid_tokens().await?;
+    assert_eq!(ok.access_token, "at-ok");
+    assert_eq!(ok.refresh_token.as_deref(), Some("rt-ok-2"));
+
+    server.abort();
+    std::fs::remove_dir_all(dir)?;
+    Ok(())
+}
+
 fn rand_suffix() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

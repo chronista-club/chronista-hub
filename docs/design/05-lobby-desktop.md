@@ -27,11 +27,11 @@ flowchart LR
 
 - **状態と通知**: `LobbyHostState` は `auth`（`loggedOut` / `loggingIn` / `loggedIn` + `error`）、`hub`（Unison 接続先と公開 Web URL）、`features`（`{ fields }` — `CHRONISTA_HUB_FIELDS_UI_ENABLED` 由来の UI 機能フラグ、既定 `false`）、`theme`（`ui-prefs.json` に原子的保存）、`snapshot`（`LobbySnapshot`）、`activeRoomDetail`（`RoomDetail`）、`orgDetails`、`roomProgress`（Room ごとの既読・最新 seq）を 1 つの値にまとめる。出力は `HostPush`（`state` / `event` / `commandResult`）の `mpsc::UnboundedReceiver` に流すため、`wry` の `evaluate_script` とヘッドレス統合テスト（`tests/bridge_e2e.rs`）が同一の `LobbyBridgeHost` を駆動する。
 - **単発・キャンセル安全な PKCE ログイン**: `StartLogin` は `LoopbackCallback::bind(callback_port)`（既定 `32800`、テストは `0`）を開き、確定した `redirect_uri` と一時的な `MemoryTokenStore` で `Authenticator::begin_login()` を呼んで認可 URL を `BrowserOpener` に渡す（明示ログアウト後の次回ログイン時のみ `authorize_url_with_prompt(Some("login"))` を付与し、別アカウントへ切り替えられるようにする）。進行中の `StartLogin` 再送は二重 bind を避けるため既存の待機を維持する。`CancelLogin` は callback 待機とトークン交換の双方を含む待機タスクを中断して `LoopbackCallback` を drop し、ポートを解放して `loggedOut` に戻す。トークンの `FileTokenStore` への書き込みは actor 側で `attempt_id` の一致を確認した後にのみ行う。
-- **非ブロッキング起動と失効時の降格**: 起動時に `tokens.json` が存在すれば HTTP 検証を待たずに即座に `LobbyEngine` を起動し、オフライン時でもウィンドウ表示を妨げない。接続試行時の refresh で IdP が恒久的な 4xx（一時的な HTTP 408 / 429 を除く）を返して `LobbyEvent::AuthenticationFailed` が届いた場合、別タスク（タイムアウト付き）で `AuthError::LoginRequired` を確認し、失効していればトークンを消去してエンジンを止め `loggedOut` に戻す。
+- **非ブロッキング起動と失効時の降格**: 起動時に `tokens.json` が存在すれば HTTP 検証を待たずに即座に `LobbyEngine` を起動し、オフライン時でもウィンドウ表示を妨げない。接続試行時の refresh で IdP が恒久的な 4xx（一時的な HTTP 408 / 429 を除く）を返して `LobbyEvent::AuthenticationFailed { login_required: true, .. }` が届いた場合、追加の `valid_tokens()` 再送を行わずに `token_gate` を失効させトークンを消去し、エンジンを止め `loggedOut` に戻す。HTTP 408 / 429 等（`login_required: false`）は通知のみ行い二重確認しない。
 - **FIFO 管理 RPC ワーカー**: `ClaimInitialHandle`・`CreateOrg`・`CreateRoom`・`CreateField`・`DeleteField`・`SelectRoom`・`SendMessage` などの Unison RPC はエンジン世代ごとの単一 FIFO ワーカーチャネルに流す。`SelectRoom` と `MarkRead`（対象 `roomId` 付き）の順序逆転を防ぎつつ、actor ループ自体は塞がないため通信遅延中でも `CancelLogin`・`Logout`・スナップショット反映が即応する。
 - **ログアウトと終了の区別**:
-  - `Logout`: 短時間のタイムアウト付きで `leave_my_presence_for_logout()`（保存済み `presence-prefs.json` は保持）と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
-  - アプリ終了（メニュー Quit / `LoopDestroyed`）: タイムアウト付きで `LobbyEngine::shutdown()` のみを呼び、`tokens.json`・`cursors.json`・`presence-prefs.json` は保持する（自分のカードは Hub 側の猶予期間に入る）。
+  - `Logout`: コア共有 `RevocableTokenStore`（`Mutex<bool>` で失効確認と `FileTokenStore` I/O を直列化）を即座に失効させてから、短時間のタイムアウト付きで `leave_my_presence_for_logout()`（保存済み `presence-prefs.json` は保持）と `LobbyEngine::shutdown()` を呼び、`tokens.json` を削除する。
+  - アプリ終了（メニュー Quit / `LoopDestroyed`）: `token_gate` を失効させずにタイムアウト付きで `LobbyEngine::shutdown()`（上限 2 秒）の後に `wait_for_in_flight_refresh()`（上限 5 秒、`shell.rs` 全体上限 8 秒）を待ち、進行中の rotating refresh token 保存完了を待ってから `tokens.json`・`cursors.json`・`presence-prefs.json` を保持する（自分のカードは Hub 側の猶予期間に入る）。5 秒を超える遅延応答や OS 強制終了時はハングを避けて終了し、Auth0 の 30 秒 leeway 超過後は再ログインとなる。
 
 ## セキュリティ境界
 
@@ -80,3 +80,4 @@ bin 名に合わせて既定の保存先を `<OS local data dir>/chronista-hub` 
 - 2026-12-31 (`mem_1CiZMNgYqNjtvgYQAQDibo`): `upEdge` 左端を座布団なしの透過ブランドマーク `HubBrandIcon`（`28×28px`, `currentColor`）＋ `Hub`（案 A）へ変更。Step 1 ログイン画面（3 機能紹介・Creo ID 説明・単一ボタン「Creo ID で続ける」・既定本番エンドポイント非表示）と Step 2 初回 `@handle` 必須オンボーディング（3 単語フレーズ候補・ライブ URL プレビュー・任意表示名・`prompt=login` 対応アカウント切替）を追加し、`UserProfilePopover` から初回 claim フォームと自動オープンを撤去。
 - 2026-12-31: `v0.22.0` としてリリース出荷。
 - 2027-01-01 (`mem_1Cia7wxbn3s3K2tphkra7W`): `shell.rs` で認証が `LoggingIn` から遷移したときおよびトレイから再表示したときにウィンドウを自動前面フォーカス（macOS `activateIgnoringOtherApps(true)`）するよう追加。
+- 2027-01-01 (`mem_1CiZg2BgRWLMh2pd48HiRa`): `RevocableTokenStore` をコアの `Mutex<bool>` 版へ統一して `AtomicBool` の TOCTOU 競合を解消。`EngineStopMode` で通常終了とログアウト／失効の `revoke()` を分離（通常終了時は `REFRESH_SHUTDOWN_TIMEOUT` 5 秒、`shell.rs` 全体 8 秒まで `wait_for_in_flight_refresh()` を待機）し、`AuthCheckFinished` 二重確認を廃止して `AuthenticationFailed { login_required }` で即判定するよう変更。

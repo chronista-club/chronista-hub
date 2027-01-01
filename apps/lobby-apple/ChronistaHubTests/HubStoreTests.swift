@@ -1387,6 +1387,405 @@ final class HubStoreTests: XCTestCase {
         )
         XCTAssertEqual(overrideClientCfg.oidcClientId, "override-client")
     }
+
+    func testApplicationWillTerminateNotificationRunsShutdownBlockingSynchronously() async throws {
+        final class TrackingNotificationCenter: NotificationCenter, @unchecked Sendable {
+            var removeCount = 0
+            override func removeObserver(_ observer: Any) {
+                removeCount += 1
+                super.removeObserver(observer)
+            }
+        }
+
+        // 1. Real controller path (no override): synchronous shutdown on notification post & idempotent repeat.
+        let dir1 = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir1) }
+        let center1 = TrackingNotificationCenter()
+        var realStore: HubStore? = try HubStore(config: defaultAppleHubConfig(dataDir: dir1.path))
+        weak var weakRealStore = realStore
+        realStore?.observeApplicationTermination(center: center1)
+        XCTAssertTrue(realStore!.hasActiveStreamTaskForTest)
+        center1.post(name: UIApplication.willTerminateNotification, object: nil)
+        XCTAssertFalse(realStore!.hasActiveStreamTaskForTest)
+        do {
+            try await realStore!.refreshControllerForTest()
+            XCTFail("expected controller to be shut down synchronously by willTerminateNotification")
+        } catch let error as AppleFfiError {
+            if case .InvalidState(let message) = error {
+                XCTAssertEqual(message, "controller is shut down")
+            } else {
+                XCTFail("unexpected AppleFfiError: \(error)")
+            }
+        }
+        realStore?.shutdownBlocking()
+        await realStore?.shutdown()
+        realStore = nil
+        XCTAssertNil(weakRealStore)
+        XCTAssertEqual(center1.removeCount, 1, "observer must be removed on deinit")
+
+        // 2. Re-registration replaces the old observer (only invoked once), off-main post is safe, and deinit unregisters it.
+        let dir2 = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let center2 = TrackingNotificationCenter()
+        var invokeCount = 0
+        var mockStore: HubStore? = try HubStore(config: defaultAppleHubConfig(dataDir: dir2.path))
+        weak var weakMockStore = mockStore
+        mockStore?.shutdownBlockingOverride = { invokeCount += 1 }
+        mockStore?.observeApplicationTermination(center: center2)
+        mockStore?.observeApplicationTermination(center: center2)
+        XCTAssertEqual(center2.removeCount, 1, "re-registration must remove the previous observer")
+        center2.post(name: UIApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(invokeCount, 1)
+        let offMainDone = expectation(description: "off-main willTerminateNotification posted")
+        DispatchQueue.global().async {
+            center2.post(name: UIApplication.willTerminateNotification, object: nil)
+            offMainDone.fulfill()
+        }
+        await fulfillment(of: [offMainDone], timeout: 2.0)
+        XCTAssertEqual(invokeCount, 2)
+        await mockStore?.shutdown()
+        mockStore = nil
+        XCTAssertNil(weakMockStore)
+        XCTAssertEqual(center2.removeCount, 2, "deinit must remove the active observer")
+        center2.post(name: UIApplication.willTerminateNotification, object: nil)
+        XCTAssertEqual(invokeCount, 2)
+    }
+
+    func testBackgroundFlushGenerationGuardsExpirationAndIsIdempotent() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+
+        var waitCalls = 0
+        var continuations: [CheckedContinuation<Void, Never>] = []
+        var beginIds: [UIBackgroundTaskIdentifier] = [
+            UIBackgroundTaskIdentifier(rawValue: 101),
+            UIBackgroundTaskIdentifier(rawValue: 202),
+            .invalid,
+            .invalid,
+            UIBackgroundTaskIdentifier(rawValue: 303),
+        ]
+        var expirations: [@Sendable () -> Void] = []
+        var endedIds: [UIBackgroundTaskIdentifier] = []
+        let startedExpectations: [XCTestExpectation] = (1...5).map {
+            expectation(description: "flush \($0) started")
+        }
+        var finishedExpectations: [UInt64: XCTestExpectation] = [:]
+        for gen: UInt64 in 1...5 {
+            finishedExpectations[gen] = expectation(description: "flush gen \(gen) defer finished")
+        }
+
+        store.waitForInFlightRefreshOverride = {
+            waitCalls += 1
+            let idx = waitCalls - 1
+            await withCheckedContinuation { cont in
+                continuations.append(cont)
+                startedExpectations[idx].fulfill()
+            }
+        }
+        store.beginBackgroundTaskOverride = { _, expiration in
+            expirations.append(expiration)
+            return beginIds.removeFirst()
+        }
+        store.endBackgroundTaskOverride = { id in
+            endedIds.append(id)
+        }
+        store.onBackgroundFlushFinishedForTest = { gen in
+            finishedExpectations[gen]?.fulfill()
+        }
+
+        // Flush A (gen 1) starts; repeated call while active is ignored.
+        store.flushInFlightRefreshForBackground()
+        store.flushInFlightRefreshForBackground()
+        await fulfillment(of: [startedExpectations[0]], timeout: 2.0)
+        XCTAssertEqual(waitCalls, 1)
+        XCTAssertEqual(expirations.count, 1)
+        XCTAssertTrue(endedIds.isEmpty)
+
+        // Expire A -> ends task 101 immediately (and clears handle so B can start).
+        expirations[0]()
+        XCTAssertEqual(endedIds, [UIBackgroundTaskIdentifier(rawValue: 101)])
+
+        // Flush B (gen 2) starts with task 202 before A's UniFFI call returns.
+        store.flushInFlightRefreshForBackground()
+        await fulfillment(of: [startedExpectations[1]], timeout: 2.0)
+        XCTAssertEqual(waitCalls, 2)
+        XCTAssertEqual(expirations.count, 2)
+
+        // Stale expiration of A (gen 1) must NOT clear B or end task 202.
+        expirations[0]()
+        XCTAssertEqual(endedIds, [UIBackgroundTaskIdentifier(rawValue: 101)])
+        store.flushInFlightRefreshForBackground()
+        XCTAssertEqual(waitCalls, 2)
+        XCTAssertEqual(expirations.count, 2)
+
+        // Stale completion of A (gen 1) must finish its defer WITHOUT clearing B or ending task 202.
+        continuations[0].resume()
+        await fulfillment(of: [finishedExpectations[1]!], timeout: 2.0)
+        XCTAssertEqual(endedIds, [UIBackgroundTaskIdentifier(rawValue: 101)])
+        // B must still be considered active (no duplicate C started).
+        store.flushInFlightRefreshForBackground()
+        XCTAssertEqual(waitCalls, 2)
+        XCTAssertEqual(expirations.count, 2)
+
+        // Completing B (gen 2) ends task 202 exactly once.
+        continuations[1].resume()
+        await fulfillment(of: [finishedExpectations[2]!], timeout: 2.0)
+        XCTAssertEqual(
+            endedIds,
+            [UIBackgroundTaskIdentifier(rawValue: 101), UIBackgroundTaskIdentifier(rawValue: 202)]
+        )
+
+        // Flush C (gen 3) receiving `.invalid` keeps task active (backgroundFlushTask == nil guard)
+        // and ignores stale expiration from A (gen 1) without passing `.invalid` to endBackgroundTask.
+        store.flushInFlightRefreshForBackground()
+        await fulfillment(of: [startedExpectations[2]], timeout: 2.0)
+        // Directly tests `backgroundFlushTask == nil` when taskId == `.invalid`.
+        store.flushInFlightRefreshForBackground()
+        XCTAssertEqual(expirations.count, 3)
+        // Directly tests `if backgroundFlushGen == gen` on expiration when taskId == `.invalid`.
+        expirations[0]()
+        store.flushInFlightRefreshForBackground()
+        XCTAssertEqual(expirations.count, 3)
+        // Expire C -> clears task handle without passing `.invalid` to endBackgroundTask.
+        expirations[2]()
+        XCTAssertEqual(
+            endedIds,
+            [UIBackgroundTaskIdentifier(rawValue: 101), UIBackgroundTaskIdentifier(rawValue: 202)]
+        )
+
+        // Flush D (gen 4) receiving `.invalid` starts while C's continuation is still suspended.
+        store.flushInFlightRefreshForBackground()
+        await fulfillment(of: [startedExpectations[3]], timeout: 2.0)
+        continuations[2].resume()
+        await fulfillment(of: [finishedExpectations[3]!], timeout: 2.0)
+        // Directly tests `guard backgroundFlushGen == gen` on completion when taskId == `.invalid`.
+        store.flushInFlightRefreshForBackground()
+        XCTAssertEqual(expirations.count, 4)
+        continuations[3].resume()
+        await fulfillment(of: [finishedExpectations[4]!], timeout: 2.0)
+        XCTAssertEqual(waitCalls, 4)
+        XCTAssertEqual(
+            endedIds,
+            [UIBackgroundTaskIdentifier(rawValue: 101), UIBackgroundTaskIdentifier(rawValue: 202)]
+        )
+
+        // Flush E (gen 5) starts, confirming D released backgroundFlushTask.
+        store.flushInFlightRefreshForBackground()
+        await fulfillment(of: [startedExpectations[4]], timeout: 2.0)
+        continuations[4].resume()
+        await fulfillment(of: [finishedExpectations[5]!], timeout: 2.0)
+        XCTAssertEqual(waitCalls, 5)
+        XCTAssertEqual(
+            endedIds,
+            [
+                UIBackgroundTaskIdentifier(rawValue: 101),
+                UIBackgroundTaskIdentifier(rawValue: 202),
+                UIBackgroundTaskIdentifier(rawValue: 303),
+            ]
+        )
+
+        store.onForeground()
+        XCTAssertTrue(store.hasActiveStreamTaskForTest)
+        await store.shutdown()
+        XCTAssertFalse(store.hasActiveStreamTaskForTest)
+    }
+
+    func testShutdownBlockingReleasesBackgroundTaskAfterControllerReturns() async throws {
+        let tempDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: tempDir.path))
+
+        var continuation: CheckedContinuation<Void, Never>?
+        var beginCalls = 0
+        var endedIds: [UIBackgroundTaskIdentifier] = []
+        let started = expectation(description: "background flush started")
+        let finished = expectation(description: "orphaned background flush finished")
+
+        store.waitForInFlightRefreshOverride = {
+            await withCheckedContinuation { cont in
+                continuation = cont
+                started.fulfill()
+            }
+        }
+        store.beginBackgroundTaskOverride = { _, _ in
+            beginCalls += 1
+            return UIBackgroundTaskIdentifier(rawValue: 707)
+        }
+        store.endBackgroundTaskOverride = { id in
+            endedIds.append(id)
+        }
+        store.onBackgroundFlushFinishedForTest = { _ in
+            finished.fulfill()
+        }
+
+        store.flushInFlightRefreshForBackground()
+        await fulfillment(of: [started], timeout: 2.0)
+        XCTAssertTrue(endedIds.isEmpty)
+
+        var endedDuringControllerShutdown: [UIBackgroundTaskIdentifier]?
+        store.shutdownBlockingOverride = {
+            endedDuringControllerShutdown = endedIds
+        }
+        store.shutdownBlocking()
+
+        XCTAssertEqual(endedDuringControllerShutdown, [])
+        XCTAssertEqual(endedIds, [UIBackgroundTaskIdentifier(rawValue: 707)])
+        XCTAssertFalse(store.hasActiveStreamTaskForTest)
+
+        // Directly tests `!isShuttingDown` after shutdownBlocking() returns.
+        store.flushInFlightRefreshForBackground()
+        XCTAssertEqual(beginCalls, 1)
+
+        continuation?.resume()
+        await fulfillment(of: [finished], timeout: 2.0)
+        XCTAssertEqual(endedIds, [UIBackgroundTaskIdentifier(rawValue: 707)])
+
+        await store.shutdown()
+    }
+
+    func testAsyncShutdownBlocksReentrancyAndHonorsExpirationWhileHoldingAssertion() async throws {
+        // Part 1: re-entrant flush suppressed, orphaned flush defer ignored, valid expiration honored during await.
+        let dir1 = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir1) }
+        let store1 = try HubStore(config: defaultAppleHubConfig(dataDir: dir1.path))
+
+        var flushCont: CheckedContinuation<Void, Never>?
+        var shutdownCont: CheckedContinuation<Void, Never>?
+        var expirations: [@Sendable () -> Void] = []
+        var beginIds: [UIBackgroundTaskIdentifier] = [
+            UIBackgroundTaskIdentifier(rawValue: 101),
+            UIBackgroundTaskIdentifier(rawValue: 999),
+        ]
+        var endedIds: [UIBackgroundTaskIdentifier] = []
+        let flushStarted = expectation(description: "flush 1 started")
+        let flushFinished = expectation(description: "flush 1 defer finished")
+        let shutdownEntered = expectation(description: "async shutdown 1 entered override")
+
+        store1.waitForInFlightRefreshOverride = {
+            await withCheckedContinuation { cont in
+                flushCont = cont
+                flushStarted.fulfill()
+            }
+        }
+        store1.beginBackgroundTaskOverride = { _, expiration in
+            expirations.append(expiration)
+            return beginIds.removeFirst()
+        }
+        store1.endBackgroundTaskOverride = { id in
+            endedIds.append(id)
+        }
+        store1.onBackgroundFlushFinishedForTest = { _ in
+            flushFinished.fulfill()
+        }
+
+        store1.flushInFlightRefreshForBackground()
+        await fulfillment(of: [flushStarted], timeout: 2.0)
+        XCTAssertTrue(endedIds.isEmpty)
+
+        store1.shutdownOverride = {
+            await withCheckedContinuation { cont in
+                shutdownCont = cont
+                shutdownEntered.fulfill()
+            }
+        }
+        let shutdownTask = Task { @MainActor in
+            await store1.shutdown()
+        }
+        await fulfillment(of: [shutdownEntered], timeout: 2.0)
+        XCTAssertTrue(endedIds.isEmpty)
+        XCTAssertFalse(store1.hasActiveStreamTaskForTest)
+
+        // Re-entrant flush call during suspended shutdown() must be rejected.
+        store1.flushInFlightRefreshForBackground()
+        XCTAssertEqual(expirations.count, 1)
+        XCTAssertTrue(endedIds.isEmpty)
+
+        // Orphaned flush defer must NOT release assertion 101 while shutdown() is still running.
+        flushCont?.resume()
+        await fulfillment(of: [flushFinished], timeout: 2.0)
+        XCTAssertTrue(endedIds.isEmpty)
+
+        // Valid expiration for held assertion 101 during suspended shutdown() must end it immediately.
+        expirations[0]()
+        XCTAssertEqual(endedIds, [UIBackgroundTaskIdentifier(rawValue: 101)])
+
+        // Directly tests `!isShuttingDown` after assertion 101 is released while shutdown() is still suspended.
+        store1.flushInFlightRefreshForBackground()
+        XCTAssertEqual(expirations.count, 1)
+
+        // Resuming shutdown() must not double-end assertion 101.
+        shutdownCont?.resume()
+        await shutdownTask.value
+        XCTAssertEqual(endedIds, [UIBackgroundTaskIdentifier(rawValue: 101)])
+
+        store1.shutdownOverride = nil
+        await store1.shutdown()
+
+        // Part 2: without expiration, assertion is released strictly AFTER controller shutdown returns,
+        // and any post-shutdown stale expiration is a no-op.
+        let dir2 = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir2) }
+        let store2 = try HubStore(config: defaultAppleHubConfig(dataDir: dir2.path))
+
+        var flush2Cont: CheckedContinuation<Void, Never>?
+        var shutdown2Cont: CheckedContinuation<Void, Never>?
+        var exp2: (@Sendable () -> Void)?
+        var ended2: [UIBackgroundTaskIdentifier] = []
+        var endedDuringShutdown: [UIBackgroundTaskIdentifier]?
+        let flush2Started = expectation(description: "flush 2 started")
+        let flush2Finished = expectation(description: "flush 2 defer finished")
+        let shutdown2Entered = expectation(description: "async shutdown 2 entered override")
+
+        store2.waitForInFlightRefreshOverride = {
+            await withCheckedContinuation { cont in
+                flush2Cont = cont
+                flush2Started.fulfill()
+            }
+        }
+        store2.beginBackgroundTaskOverride = { _, expiration in
+            exp2 = expiration
+            return UIBackgroundTaskIdentifier(rawValue: 202)
+        }
+        store2.endBackgroundTaskOverride = { id in
+            ended2.append(id)
+        }
+        store2.onBackgroundFlushFinishedForTest = { _ in
+            flush2Finished.fulfill()
+        }
+
+        store2.flushInFlightRefreshForBackground()
+        await fulfillment(of: [flush2Started], timeout: 2.0)
+
+        store2.shutdownOverride = {
+            endedDuringShutdown = ended2
+            await withCheckedContinuation { cont in
+                shutdown2Cont = cont
+                shutdown2Entered.fulfill()
+            }
+        }
+        let shutdownTask2 = Task { @MainActor in
+            await store2.shutdown()
+        }
+        await fulfillment(of: [shutdown2Entered], timeout: 2.0)
+        XCTAssertEqual(endedDuringShutdown, [])
+        XCTAssertTrue(ended2.isEmpty)
+
+        shutdown2Cont?.resume()
+        await shutdownTask2.value
+        XCTAssertEqual(ended2, [UIBackgroundTaskIdentifier(rawValue: 202)])
+
+        // Stale expiration after shutdown() returned must be a no-op.
+        exp2?()
+        XCTAssertEqual(ended2, [UIBackgroundTaskIdentifier(rawValue: 202)])
+
+        flush2Cont?.resume()
+        await fulfillment(of: [flush2Finished], timeout: 2.0)
+        XCTAssertEqual(ended2, [UIBackgroundTaskIdentifier(rawValue: 202)])
+
+        store2.shutdownOverride = nil
+        await store2.shutdown()
+    }
 }
 
 private extension AppleHostState {

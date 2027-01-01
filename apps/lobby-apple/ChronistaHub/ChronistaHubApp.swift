@@ -10,6 +10,7 @@ struct ChronistaHubApp: App {
         let initialStore: HubStore
         do {
             initialStore = try HubStore()
+            initialStore.observeApplicationTermination()
         } catch {
             fatalError("Failed to initialize ChronistaHub store: \(error)")
         }
@@ -21,8 +22,15 @@ struct ChronistaHubApp: App {
             RootView(store: store)
                 .hubTheme(store.currentThemeSelection)
                 .onChange(of: scenePhase) { _, newPhase in
-                    if newPhase == .active {
+                    switch newPhase {
+                    case .active:
                         store.onForeground()
+                    case .background:
+                        store.flushInFlightRefreshForBackground()
+                    case .inactive:
+                        break
+                    @unknown default:
+                        break
                     }
                 }
         }
