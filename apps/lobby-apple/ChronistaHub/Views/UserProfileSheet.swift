@@ -259,6 +259,16 @@ struct UserProfileSheet: View {
             RoundedRectangle(cornerRadius: CreoUITokens.radiusXs)
                 .stroke(exposure.isPublic ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
         )
+
+        HStack(spacing: CreoUITokens.spacingS) {
+            CreoButton("プライバシー", variant: .ghost, size: .s) {
+                store.openPrivacyPolicyInBrowser()
+            }
+            CreoButton("サポート", variant: .ghost, size: .s) {
+                store.openSupportInBrowser()
+            }
+            Spacer(minLength: 0)
+        }
     }
 
     @ViewBuilder

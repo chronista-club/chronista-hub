@@ -103,6 +103,8 @@ struct RootView: View {
                     .accessibilityLabel("Hub メニュー")
             } content: {
                 CreoMenuItem("更新") { store.refresh() }
+                CreoMenuItem("プライバシー") { store.openPrivacyPolicyInBrowser() }
+                CreoMenuItem("サポート") { store.openSupportInBrowser() }
                 CreoMenuItem("ログアウト", variant: .destructive) { store.logout() }
             }
         }

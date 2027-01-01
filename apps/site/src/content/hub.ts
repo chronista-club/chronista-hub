@@ -456,8 +456,8 @@ export const hubPortal: PortalSpec = {
           en: 'Used to display your availability, short status note, and front door profile strictly to the audience you select.',
         },
         detail: {
-          ja: '在席ステータスは「オフ」「自分のみ」「指定公開（参加グループ限定）」「全体公開」から選択でき、ログアウト時は即座に離席処理されます。公開玄関の在席・公開 Channel・Follow・窓口もトグルごとに非公開へ切り替えられます。',
-          en: 'Choose between Off, Only Me, Selected Groups, or Public for presence, and toggle individual front door sections on or off at any time. Signing out immediately clears active presence.',
+          ja: '在席ステータスは「オフ」「自分のみ」「指定公開（参加グループ限定）」「全体公開」から選択でき、ログアウト時は即座に離席処理されます。未選択の初回ログイン時は、参加中の Organization / Channel があれば「指定公開」、なければ「自分のみ」が初期値として適用され、いつでも変更・オフにできます。公開玄関の在席・公開 Channel・Follow・窓口もトグルごとに非公開へ切り替えられます。',
+          en: 'Choose between Off, Only Me, Selected Groups, or Public for presence, and toggle individual front door sections on or off at any time. On initial sign-in without an explicit preference, presence defaults to Selected Groups if you already belong to an Organization or Channel, or Only Me otherwise, and can be changed or turned off immediately. Signing out immediately clears active presence.',
         },
       },
       {
@@ -467,12 +467,12 @@ export const hubPortal: PortalSpec = {
           en: 'Channel Messages & Registered Machine Metadata',
         },
         purpose: {
-          ja: '参加メンバー間のメッセージ同期、未読カーソル管理、および登録された Machine ノードの接続状態表示に使用します。',
-          en: 'Used to synchronize messages and read cursors across your devices and display liveness/lane metadata for registered Machine nodes.',
+          ja: '参加メンバー間のメッセージ同期、端末ごとの未読カーソル管理、および登録された Machine ノードの接続状態表示に使用します。',
+          en: 'Used to synchronize messages, manage per-device read cursors, and display liveness/lane metadata for registered Machine nodes.',
         },
         detail: {
-          ja: '非公開 Channel のメッセージは参加メンバー（およびメンバーが在籍させた検証済み Machine）のみが読み書きできます。管理者が公開に設定した公開 Channel のみ、公開玄関や Web から閲覧可能になります。',
-          en: 'Private Channel messages are accessible strictly to active members and enrolled verified Machines. Only Channels explicitly marked public by an owner/admin are readable publicly.',
+          ja: '非公開 Channel のメッセージは参加中の active メンバーのみが読み書きできます（Machine 名義の投稿・削除にも、所有アカウントの active membership と所有権検証が必要です）。管理者が公開に設定した公開 Channel のみ、公開玄関や Web から閲覧可能になります。',
+          en: 'Private Channel messages are accessible strictly to active members (Machine-authored sends and deletes also require the owning account’s active membership and ownership verification). Only Channels explicitly marked public by an owner/admin are readable publicly.',
         },
       },
       {
@@ -491,6 +491,21 @@ export const hubPortal: PortalSpec = {
         },
       },
       {
+        id: 'processors-and-retention',
+        title: {
+          ja: '外部委託先・サーバーログ・保持期間',
+          en: 'Service Processors, Server Logs & Retention',
+        },
+        purpose: {
+          ja: 'サービスの認証・配信・障害調査・不正利用防止のために外部事業者の基盤と最小限の運用ログを使用します。',
+          en: 'We rely on infrastructure processors and minimal operational logs for authentication, delivery, reliability, and abuse investigation.',
+        },
+        detail: {
+          ja: '外部委託先: **Auth0 (Okta)**（`id.creo-memories.in` による Creo ID OAuth2 + PKCE 認証）、**Cloudflare**（`hub.anycreative.tech` ポータルのホスティングおよび observability）、**ANYCREATIVE, K.K. Hub サーバー**（`hub.chronista.club` SurrealDB および運用ログ。障害対応・不正調査のため `handle` / `node_id` / `usr_id` 等を記録）。保持期間: 在席ステータスはメモリ上のみで離席・ログアウト時は即消去（切断時は 60 秒の猶予後に消去）、Channel メッセージは削除操作（本文・`target` を即消去し `seq` tombstone のみ保持）または Room / アカウント削除まで保持、`hub_event` 等の運用・イベントログは配信監査・障害調査目的で保持し、定期的な削除またはアカウント削除時に整理します。',
+          en: 'Processors: **Auth0 (Okta)** (`id.creo-memories.in` for Creo ID OAuth2 + PKCE authentication), **Cloudflare** (`hub.anycreative.tech` portal hosting and observability), and **ANYCREATIVE, K.K. Hub servers** (`hub.chronista.club` SurrealDB and operational logs recording `handle`, `node_id`, and `usr_id` for reliability and abuse investigation). Retention: presence lives strictly in memory and is cleared immediately on leave/logout (or after a 60s disconnect grace); Channel messages remain until deleted by author/manager (immediately erasing body/target while keeping the `seq` tombstone) or until Room/account deletion; `hub_event` and operational logs are retained for delivery auditing and troubleshooting and purged periodically or upon account deletion.',
+        },
+      },
+      {
         id: 'account-deletion',
         title: {
           ja: 'データの保持・削除およびお問い合わせ',
@@ -501,8 +516,8 @@ export const hubPortal: PortalSpec = {
           en: 'You may turn off presence, delete your messages, sign out, or request deletion of your account and associated Hub data at any time.',
         },
         detail: {
-          ja: 'アカウント削除や個人データの開示・消去のご依頼は、アプリ設定からのアカウント案内または ANYCREATIVE, K.K. お問い合わせ窓口（anycreative.tech/contact）にて受け付けています。',
-          en: 'To request full account and Hub data deletion or ask privacy questions, follow the account settings link or contact ANYCREATIVE, K.K. at anycreative.tech/contact.',
+          ja: 'アカウント削除や個人データの開示・消去のご依頼は、ANYCREATIVE, K.K. お問い合わせ窓口（anycreative.tech/contact）にて受け付けています（アプリ内からのアカウント削除手続きも順次整備中です）。',
+          en: 'To request account and Hub data deletion or ask privacy questions, please contact ANYCREATIVE, K.K. at anycreative.tech/contact (in-app account deletion is currently in preparation).',
         },
       },
     ],
