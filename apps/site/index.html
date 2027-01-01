@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="ja" data-theme="oldschool-dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" type="image/png" sizes="64x64" href="/favicon-64.png" />
+    <link rel="apple-touch-icon" sizes="256x256" href="/icon-256.png" />
+    <title>Chronista Hub — 人とマシンと場の、息遣いのインデックス</title>
+    <meta
+      name="description"
+      content="Chronista Hub — 人（@handle）とマシン（agent@machine）と場（#channel）をつなぐ Unison ロビー・公開玄関。Web・iPhone・iPad・Apple Vision Pro・macOS 対応。"
+    />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="Chronista Hub" />
+    <meta property="og:title" content="Chronista Hub — 人とマシンと場の、息遣いのインデックス" />
+    <meta
+      property="og:description"
+      content="在席ステータス 4 段階公開範囲・公開玄関 /@handle・Machine Agent 連携・QUIC 直結ロビー。Creo ID でどの端末からでもつながる共通ハブ。"
+    />
+    <meta property="og:image" content="https://hub.anycreative.tech/icon-256.png" />
+    <meta property="og:url" content="https://hub.anycreative.tech/" />
+    <meta name="twitter:card" content="summary" />
+    <script>
+      try {
+        const stored = localStorage.getItem('hub-portal.theme')
+        const theme =
+          stored && /^(mint|sora|contrast|oldschool|tale|ichimi)-(light|dark)$/.test(stored)
+            ? stored
+            : 'oldschool-dark'
+        document.documentElement.setAttribute('data-theme', theme)
+      } catch {
+        document.documentElement.setAttribute('data-theme', 'oldschool-dark')
+      }
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

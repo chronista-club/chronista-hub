@@ -29,6 +29,7 @@ python3 scripts/brand_assets.py --check   # コミット済みとの差（DRIFT�
 | `apps/lobby-desktop/native/assets/AppIcon.icns` | macOS `.app`（`scripts/build-macos-app.sh`） | `icon-macos` の 16〜1024 を PNG エントリで格納 |
 | `apps/lobby-desktop/native/assets/icon.ico` | Windows（インストーラ・exe リソース用） | 16/24/32/48/64/128/256 の PNG エントリ |
 | `apps/lobby-desktop/native/assets/icon-window-64.png` | Windows ウィンドウアイコン | 64、角丸 |
+| `apps/site/public/favicon-64.png` / `icon-256.png` | 製品ポータル `hub.anycreative.tech`（favicon / Hero・OGP） | 64 / 256、角丸 |
 
 ## プラットフォームごとの理由
 

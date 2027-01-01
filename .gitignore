@@ -6,6 +6,11 @@
 apps/lobby-desktop/ui/node_modules/
 apps/lobby-desktop/ui/dist/
 
+# Product Portal (Bun / Vite / Cloudflare Workers output)
+apps/site/node_modules/
+apps/site/dist/
+apps/site/.cloudflare/
+
 # Apple App (XcodeGen / SPM symlink / UniFFI bindings / generated visionOS icon stack)
 apps/lobby-apple/*.xcodeproj
 apps/lobby-apple/.deps/
