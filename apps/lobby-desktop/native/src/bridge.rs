@@ -7,18 +7,17 @@
 use std::collections::BTreeMap;
 use std::process::Command as ProcessCommand;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use chronista_hub_lobby_core::auth::{
     AuthError, Authenticator, FileTokenStore, LoopbackCallback, MemoryTokenStore, OidcConfig,
-    TokenSet, TokenStore,
+    RevocableTokenStore, TokenSet, TokenStore,
 };
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::presence::{FilePresencePrefStore, PresencePrefStore};
 use chronista_hub_lobby_core::{
     Audience, CreateFieldRequest, HumanSummary, LobbyConfig, LobbyEngine, LobbyEvent,
-    LobbySnapshot, OrganizationDetail, RoomDetail, StoreError, Visibility,
+    LobbySnapshot, OrganizationDetail, RoomDetail, Visibility,
 };
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
@@ -414,11 +413,6 @@ enum ActorMsg {
         generation: u64,
         event: LobbyEvent,
     },
-    AuthCheckFinished {
-        generation: u64,
-        message: String,
-        login_required: bool,
-    },
     RoomDetailFetched {
         generation: u64,
         room_id: String,
@@ -440,6 +434,8 @@ enum ActorMsg {
 #[derive(Clone)]
 pub struct LobbyBridgeHandle {
     tx: mpsc::UnboundedSender<ActorMsg>,
+    #[cfg(test)]
+    last_authenticator: Arc<std::sync::Mutex<Option<Arc<Authenticator>>>>,
 }
 
 impl LobbyBridgeHandle {
@@ -464,6 +460,14 @@ impl LobbyBridgeHandle {
             let _ = rx.await;
         }
     }
+
+    #[cfg(test)]
+    fn last_authenticator(&self) -> Option<Arc<Authenticator>> {
+        self.last_authenticator
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
 }
 
 struct ActiveLogin {
@@ -482,48 +486,13 @@ impl ActiveLogin {
 }
 
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const REFRESH_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 
-/// Per-engine-generation write fence around `FileTokenStore` so an in-flight OIDC token refresh
-/// from a stopped or logged-out engine generation can never recreate `tokens.json` after `Logout`.
-struct RevocableTokenStore {
-    inner: Arc<FileTokenStore>,
-    revoked: AtomicBool,
-}
-
-impl RevocableTokenStore {
-    fn new(inner: Arc<FileTokenStore>) -> Self {
-        Self {
-            inner,
-            revoked: AtomicBool::new(false),
-        }
-    }
-
-    fn revoke(&self) {
-        self.revoked.store(true, Ordering::SeqCst);
-    }
-}
-
-impl TokenStore for RevocableTokenStore {
-    fn load(&self) -> Result<Option<TokenSet>, StoreError> {
-        if self.revoked.load(Ordering::SeqCst) {
-            return Ok(None);
-        }
-        self.inner.load()
-    }
-
-    fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
-        if self.revoked.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        self.inner.save(tokens)
-    }
-
-    fn clear(&self) -> Result<(), StoreError> {
-        if self.revoked.load(Ordering::SeqCst) {
-            return Ok(());
-        }
-        self.inner.clear()
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EngineStopMode {
+    Logout,
+    AuthInvalidated,
+    GracefulShutdown,
 }
 
 struct ActiveEngine {
@@ -538,8 +507,13 @@ struct ActiveEngine {
 }
 
 impl ActiveEngine {
-    async fn stop(mut self, clear_presence: bool) {
-        self.token_gate.revoke();
+    async fn stop(mut self, mode: EngineStopMode) {
+        if matches!(
+            mode,
+            EngineStopMode::Logout | EngineStopMode::AuthInvalidated
+        ) {
+            self.token_gate.revoke();
+        }
         for w in self.watchers {
             w.abort();
         }
@@ -548,7 +522,7 @@ impl ActiveEngine {
         let _ = self.stop_tx.send(true);
         let _ = tokio::time::timeout(Duration::from_millis(250), self.worker).await;
 
-        if clear_presence {
+        if matches!(mode, EngineStopMode::Logout) {
             let _ = tokio::time::timeout(
                 ENGINE_STOP_TIMEOUT,
                 self.engine.leave_my_presence_for_logout(),
@@ -556,6 +530,13 @@ impl ActiveEngine {
             .await;
         }
         let _ = tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.shutdown()).await;
+        if matches!(mode, EngineStopMode::GracefulShutdown) {
+            let _ = tokio::time::timeout(
+                REFRESH_SHUTDOWN_TIMEOUT,
+                self.authenticator.wait_for_in_flight_refresh(),
+            )
+            .await;
+        }
     }
 }
 
@@ -574,6 +555,8 @@ pub struct LobbyBridgeHost {
     force_login_prompt: bool,
     engine_gen: u64,
     active_engine: Option<ActiveEngine>,
+    #[cfg(test)]
+    last_authenticator: Arc<std::sync::Mutex<Option<Arc<Authenticator>>>>,
 }
 
 impl LobbyBridgeHost {
@@ -611,6 +594,10 @@ impl LobbyBridgeHost {
             room_progress: BTreeMap::new(),
         };
 
+        #[cfg(test)]
+        let last_authenticator = Arc::new(std::sync::Mutex::new(None));
+        #[cfg(test)]
+        let last_auth_for_host = Arc::clone(&last_authenticator);
         let mut host = Self {
             config,
             browser,
@@ -626,12 +613,21 @@ impl LobbyBridgeHost {
             force_login_prompt: false,
             engine_gen: 0,
             active_engine: None,
+            #[cfg(test)]
+            last_authenticator: last_auth_for_host,
         };
 
         host.restore_saved_session();
         tokio::spawn(host.run());
 
-        Ok((LobbyBridgeHandle { tx: self_tx }, out_rx))
+        Ok((
+            LobbyBridgeHandle {
+                tx: self_tx,
+                #[cfg(test)]
+                last_authenticator,
+            },
+            out_rx,
+        ))
     }
 
     fn restore_saved_session(&mut self) {
@@ -763,6 +759,14 @@ impl LobbyBridgeHost {
                 }
             }
         });
+
+        #[cfg(test)]
+        {
+            *self
+                .last_authenticator
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&authenticator));
+        }
 
         self.active_engine = Some(ActiveEngine {
             generation,
@@ -935,37 +939,7 @@ impl LobbyBridgeHost {
                     {
                         continue;
                     }
-                    self.on_engine_event(generation, event);
-                }
-                ActorMsg::AuthCheckFinished {
-                    generation,
-                    message,
-                    login_required,
-                } => {
-                    if self
-                        .active_engine
-                        .as_ref()
-                        .is_none_or(|e| e.generation != generation)
-                    {
-                        continue;
-                    }
-                    if login_required {
-                        if let Some(active) = self.active_engine.take() {
-                            active.stop(false).await;
-                        }
-                        let _ = self.token_store.clear();
-                        self.state.auth = AuthView {
-                            status: AuthStatus::LoggedOut,
-                            error: Some(message),
-                        };
-                        self.state.snapshot = LobbySnapshot::default();
-                        self.state.active_room_detail = None;
-                        self.state.org_details.clear();
-                        self.state.room_progress.clear();
-                        self.push_state();
-                    } else {
-                        self.push_event(LobbyEvent::AuthenticationFailed { message });
-                    }
+                    self.on_engine_event(event).await;
                 }
                 ActorMsg::RoomDetailFetched {
                     generation,
@@ -1022,7 +996,7 @@ impl LobbyBridgeHost {
                         login.cancel();
                     }
                     if let Some(active) = self.active_engine.take() {
-                        active.stop(false).await;
+                        active.stop(EngineStopMode::GracefulShutdown).await;
                     }
                     let _ = done.send(());
                     return;
@@ -1031,52 +1005,53 @@ impl LobbyBridgeHost {
         }
     }
 
-    fn on_engine_event(&mut self, generation: u64, event: LobbyEvent) {
-        match &event {
+    async fn on_engine_event(&mut self, event: LobbyEvent) {
+        match event {
             LobbyEvent::RoomRevoked { room_id } => {
                 if self
                     .state
                     .active_room_detail
                     .as_ref()
-                    .is_some_and(|d| d.room.room_id == *room_id)
+                    .is_some_and(|d| d.room.room_id == room_id)
                 {
                     self.state.active_room_detail = None;
                 }
-                self.state.room_progress.remove(room_id);
+                self.state.room_progress.remove(&room_id);
                 self.push_state();
-                self.push_event(event);
+                self.push_event(LobbyEvent::RoomRevoked { room_id });
             }
-            LobbyEvent::AuthenticationFailed { message } => {
-                let Some(active) = self.active_engine.as_mut() else {
-                    return;
-                };
-                if active.generation != generation {
-                    return;
-                }
-                let authenticator = Arc::clone(&active.authenticator);
-                let timeout_dur = self.config.connect_timeout;
-                let tx = self.self_tx.clone();
-                let msg = message.clone();
-                let check_task = tokio::spawn(async move {
-                    let login_required = matches!(
-                        tokio::time::timeout(timeout_dur, authenticator.valid_tokens()).await,
-                        Ok(Err(AuthError::LoginRequired))
-                    );
-                    let _ = tx.send(ActorMsg::AuthCheckFinished {
-                        generation,
-                        message: msg,
-                        login_required,
+            LobbyEvent::AuthenticationFailed {
+                message,
+                login_required,
+            } => {
+                if login_required {
+                    if let Some(active) = self.active_engine.take() {
+                        active.stop(EngineStopMode::AuthInvalidated).await;
+                    }
+                    let _ = self.token_store.clear();
+                    self.state.auth = AuthView {
+                        status: AuthStatus::LoggedOut,
+                        error: Some(message),
+                    };
+                    self.state.snapshot = LobbySnapshot::default();
+                    self.state.active_room_detail = None;
+                    self.state.org_details.clear();
+                    self.state.room_progress.clear();
+                    self.push_state();
+                } else {
+                    self.push_event(LobbyEvent::AuthenticationFailed {
+                        message,
+                        login_required: false,
                     });
-                });
-                active.watchers.push(check_task.abort_handle());
+                }
             }
             LobbyEvent::MessageReceived { room_id, message } => {
                 let entry = self.state.room_progress.entry(room_id.clone()).or_default();
                 entry.last_seq = entry.last_seq.max(message.seq);
-                self.push_event(event);
+                self.push_event(LobbyEvent::MessageReceived { room_id, message });
             }
-            _ => {
-                self.push_event(event);
+            other => {
+                self.push_event(other);
             }
         }
     }
@@ -1146,7 +1121,7 @@ impl LobbyBridgeHost {
                     login.cancel();
                 }
                 if let Some(active) = self.active_engine.take() {
-                    active.stop(true).await;
+                    active.stop(EngineStopMode::Logout).await;
                 }
                 self.force_login_prompt = true;
                 let clear_res = self.token_store.clear().map_err(|e| e.to_string());
@@ -1748,6 +1723,312 @@ mod tests {
             "revoked token gate must prevent in-flight refresh from recreating tokens.json"
         );
         assert_eq!(file_store.load().unwrap(), None);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_waits_for_in_flight_rotating_refresh_and_persists_new_token() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+
+        for is_logout in [false, true] {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let entered_route = Arc::clone(&entered);
+            let release_route = Arc::clone(&release);
+
+            let app = Router::new().route(
+                "/oauth/token",
+                post(move || {
+                    let entered = Arc::clone(&entered_route);
+                    let release = Arc::clone(&release_route);
+                    async move {
+                        entered.notify_waiters();
+                        release.notified().await;
+                        Json(json!({
+                            "access_token": "at-rot-2",
+                            "refresh_token": "rt-2",
+                            "token_type": "Bearer",
+                            "expires_in": 3600
+                        }))
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let issuer = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let dir = std::env::temp_dir().join(format!(
+                "chronista-lobby-shutdown-rt-{is_logout}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let tokens_path = dir.join("tokens.json");
+            let file_store = FileTokenStore::new(&tokens_path);
+            file_store
+                .save(&TokenSet {
+                    access_token: "at-rot-1".into(),
+                    refresh_token: Some("rt-1".into()),
+                    id_token: None,
+                    token_type: "Bearer".into(),
+                    scope: None,
+                    expires_at: Some(1),
+                })
+                .unwrap();
+
+            let cfg = DesktopConfig {
+                data_dir: dir.clone(),
+                unison_endpoint: "127.0.0.1:1".into(),
+                oidc_issuer: issuer,
+                connect_timeout: Duration::from_secs(5),
+                ..DesktopConfig::default()
+            };
+            let entered_wait = entered.notified();
+            let (handle, mut rx) =
+                LobbyBridgeHost::spawn(cfg, Arc::new(RecordingOpener::default()))
+                    .await
+                    .unwrap();
+            entered_wait.await;
+
+            if is_logout {
+                handle.dispatch(UiEnvelope {
+                    request_id: Some("logout-1".into()),
+                    command: UiCommand::Logout,
+                });
+                let mut logout_ok = false;
+                while let Some(push) = rx.recv().await {
+                    if let HostPush::CommandResult { request_id, ok, .. } = push
+                        && request_id == "logout-1"
+                    {
+                        logout_ok = ok;
+                        break;
+                    }
+                }
+                assert!(logout_ok);
+                assert!(!tokens_path.exists());
+                let auth = handle
+                    .last_authenticator()
+                    .expect("engine authenticator recorded");
+                release.notify_waiters();
+                auth.wait_for_in_flight_refresh().await;
+                assert!(
+                    !tokens_path.exists(),
+                    "Logout must prevent in-flight rotating refresh from recreating tokens.json"
+                );
+                handle.shutdown().await;
+            } else {
+                let shutdown_handle = handle.clone();
+                let mut shutdown_task =
+                    tokio::spawn(async move { shutdown_handle.shutdown().await });
+                tokio::select! {
+                    _ = &mut shutdown_task => panic!("graceful shutdown returned before in-flight refresh finished"),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                release.notify_waiters();
+                shutdown_task.await.unwrap();
+                let saved = file_store
+                    .load()
+                    .unwrap()
+                    .expect("graceful shutdown must persist rotated refresh token");
+                assert_eq!(saved.access_token, "at-rot-2");
+                assert_eq!(saved.refresh_token.as_deref(), Some("rt-2"));
+            }
+
+            server.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_waits_past_2s_for_delayed_rotating_refresh() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                async move {
+                    entered.notify_waiters();
+                    tokio::time::sleep(Duration::from_millis(2200)).await;
+                    Json(json!({
+                        "access_token": "at-slow-2",
+                        "refresh_token": "rt-slow-2",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-lobby-slow-shutdown-rt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tokens_path = dir.join("tokens.json");
+        let file_store = FileTokenStore::new(&tokens_path);
+        file_store
+            .save(&TokenSet {
+                access_token: "at-slow-1".into(),
+                refresh_token: Some("rt-slow-1".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+
+        let cfg = DesktopConfig {
+            data_dir: dir.clone(),
+            unison_endpoint: "127.0.0.1:1".into(),
+            oidc_issuer: issuer,
+            connect_timeout: Duration::from_secs(5),
+            ..DesktopConfig::default()
+        };
+        let entered_wait = entered.notified();
+        let (handle, _rx) = LobbyBridgeHost::spawn(cfg, Arc::new(RecordingOpener::default()))
+            .await
+            .unwrap();
+        entered_wait.await;
+
+        handle.shutdown().await;
+        let saved = file_store
+            .load()
+            .unwrap()
+            .expect("graceful shutdown must persist delayed (>2s) rotated refresh token");
+        assert_eq!(saved.access_token, "at-slow-2");
+        assert_eq!(saved.refresh_token.as_deref(), Some("rt-slow-2"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn transient_429_refresh_does_not_trigger_duplicate_token_check_or_logout() {
+        use axum::{Json, Router, http::StatusCode, routing::post};
+        use serde_json::json;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_route = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let calls = Arc::clone(&calls_route);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "error": "rate_limited" })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-lobby-429-dedup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tokens_path = dir.join("tokens.json");
+        let file_store = FileTokenStore::new(&tokens_path);
+        let initial = TokenSet {
+            access_token: "at-429".into(),
+            refresh_token: Some("rt-1".into()),
+            id_token: None,
+            token_type: "Bearer".into(),
+            scope: None,
+            expires_at: Some(1),
+        };
+        file_store.save(&initial).unwrap();
+
+        let cfg = DesktopConfig {
+            data_dir: dir.clone(),
+            unison_endpoint: "127.0.0.1:1".into(),
+            oidc_issuer: issuer,
+            connect_timeout: Duration::from_secs(5),
+            reconnect: chronista_hub_lobby_core::ReconnectPolicy {
+                initial: Duration::from_secs(30),
+                max: Duration::from_secs(30),
+                jitter: 0.0,
+            },
+            ..DesktopConfig::default()
+        };
+        let (handle, mut rx) = LobbyBridgeHost::spawn(cfg, Arc::new(RecordingOpener::default()))
+            .await
+            .unwrap();
+
+        let mut saw_transient_auth_fail = false;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout_at(deadline, rx.recv()).await {
+                Ok(Some(HostPush::State { state })) => {
+                    assert_ne!(
+                        state.auth.status,
+                        AuthStatus::LoggedOut,
+                        "transient 429 must not log out"
+                    );
+                }
+                Ok(Some(HostPush::Event {
+                    event:
+                        LobbyEvent::AuthenticationFailed {
+                            login_required: false,
+                            ..
+                        },
+                })) => {
+                    saw_transient_auth_fail = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(
+            saw_transient_auth_fail,
+            "must emit transient AuthenticationFailed"
+        );
+
+        handle.shutdown().await;
+        while let Ok(push) = rx.try_recv() {
+            if let HostPush::State { state } = push {
+                assert_ne!(state.auth.status, AuthStatus::LoggedOut);
+            }
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "transient 429 must not trigger a second valid_tokens() check"
+        );
+        assert_eq!(file_store.load().unwrap(), Some(initial));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

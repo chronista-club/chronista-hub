@@ -730,3 +730,40 @@ async fn stale_device_claiming_already_set_handle_refreshes_me() -> Result<()> {
     server.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lobby_engine_shutdown_interrupts_stalled_token_refresh_promptly() -> Result<()> {
+    struct StalledTokenSource {
+        entered: Arc<tokio::sync::Notify>,
+    }
+
+    impl chronista_hub_lobby_core::auth::AccessTokenSource for StalledTokenSource {
+        fn access_token(&self) -> chronista_hub_lobby_core::auth::TokenFuture<'_> {
+            let entered = Arc::clone(&self.entered);
+            Box::pin(async move {
+                entered.notify_waiters();
+                std::future::pending::<Result<String, _>>().await
+            })
+        }
+    }
+
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let entered_wait = entered.notified();
+    let eng = LobbyEngine::start(
+        LobbyConfig::new(
+            "127.0.0.1:1",
+            Arc::new(StalledTokenSource {
+                entered: Arc::clone(&entered),
+            }),
+        )
+        .with_connect_timeout(Duration::from_secs(15)),
+    );
+    entered_wait.await;
+
+    let res = tokio::time::timeout(Duration::from_millis(500), eng.shutdown()).await;
+    assert!(
+        matches!(res, Ok(Ok(()))),
+        "shutdown must interrupt stalled try_connect promptly, got: {res:?}"
+    );
+    Ok(())
+}

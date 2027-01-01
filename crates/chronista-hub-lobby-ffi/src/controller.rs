@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use chronista_hub_lobby_core::auth::{
     AccessTokenSource, AuthError, Authenticator, FileTokenStore, LoopbackCallback,
-    MemoryTokenStore, OidcConfig, PkceFlow, TokenSet, TokenStore,
+    MemoryTokenStore, OidcConfig, PkceFlow, RevocableTokenStore, TokenSet, TokenStore,
 };
 use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::presence::{FilePresencePrefStore, PresencePrefStore};
 use chronista_hub_lobby_core::{
     Audience, CreateFieldRequest, HumanSummary, LobbyConfig, LobbyEngine, LobbyError, LobbyEvent,
-    LobbySnapshot, OrganizationDetail, ReconnectPolicy, RoomDetail, StoreError, Visibility,
+    LobbySnapshot, OrganizationDetail, ReconnectPolicy, RoomDetail, Visibility,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
@@ -26,52 +26,14 @@ use crate::types::{
 };
 
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
+const REFRESH_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const CONTROLLER_DROP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
 
-/// Per-engine-generation write fence around `FileTokenStore` so an in-flight OIDC token refresh
-/// from a stopped or logged-out engine generation can never recreate `tokens.json` after `logout()`.
-pub(crate) struct RevocableTokenStore {
-    inner: Arc<FileTokenStore>,
-    revoked: Mutex<bool>,
-}
-
-impl RevocableTokenStore {
-    pub(crate) fn new(inner: Arc<FileTokenStore>) -> Self {
-        Self {
-            inner,
-            revoked: Mutex::new(false),
-        }
-    }
-
-    pub(crate) fn revoke(&self) {
-        let mut guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
-        *guard = true;
-    }
-}
-
-impl TokenStore for RevocableTokenStore {
-    fn load(&self) -> Result<Option<TokenSet>, StoreError> {
-        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
-        if *guard {
-            return Ok(None);
-        }
-        self.inner.load()
-    }
-
-    fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
-        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
-        if *guard {
-            return Ok(());
-        }
-        self.inner.save(tokens)
-    }
-
-    fn clear(&self) -> Result<(), StoreError> {
-        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
-        if *guard {
-            return Ok(());
-        }
-        self.inner.clear()
-    }
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum EngineStopMode {
+    Logout,
+    AuthInvalidated,
+    GracefulShutdown,
 }
 
 enum ListenerPush {
@@ -221,11 +183,6 @@ enum ActorMsg {
         generation: u64,
         event: LobbyEvent,
     },
-    AuthCheckFinished {
-        generation: u64,
-        message: String,
-        login_required: bool,
-    },
     RoomDetailFetched {
         generation: u64,
         room_id: String,
@@ -290,8 +247,13 @@ struct ActiveEngine {
 }
 
 impl ActiveEngine {
-    async fn stop(mut self, clear_presence: bool) {
-        self.token_gate.revoke();
+    async fn stop(mut self, mode: EngineStopMode) {
+        if matches!(
+            mode,
+            EngineStopMode::Logout | EngineStopMode::AuthInvalidated
+        ) {
+            self.token_gate.revoke();
+        }
         for w in self.watchers {
             w.abort();
         }
@@ -299,7 +261,7 @@ impl ActiveEngine {
         let _ = self.stop_tx.send(true);
         let _ = tokio::time::timeout(Duration::from_millis(250), self.worker).await;
 
-        if clear_presence {
+        if matches!(mode, EngineStopMode::Logout) {
             let _ = tokio::time::timeout(
                 ENGINE_STOP_TIMEOUT,
                 self.engine.leave_my_presence_for_logout(),
@@ -307,6 +269,13 @@ impl ActiveEngine {
             .await;
         }
         let _ = tokio::time::timeout(ENGINE_STOP_TIMEOUT, self.engine.shutdown()).await;
+        if matches!(mode, EngineStopMode::GracefulShutdown) {
+            let _ = tokio::time::timeout(
+                REFRESH_SHUTDOWN_TIMEOUT,
+                self.authenticator.wait_for_in_flight_refresh(),
+            )
+            .await;
+        }
     }
 }
 
@@ -326,6 +295,8 @@ struct AppleHubActor {
     force_login_prompt: bool,
     engine_gen: u64,
     active_engine: Option<ActiveEngine>,
+    #[cfg(test)]
+    last_authenticator: Arc<Mutex<Option<Arc<Authenticator>>>>,
 }
 
 impl AppleHubActor {
@@ -449,6 +420,14 @@ impl AppleHubActor {
                 }
             }
         });
+
+        #[cfg(test)]
+        {
+            *self
+                .last_authenticator
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) = Some(Arc::clone(&authenticator));
+        }
 
         self.active_engine = Some(ActiveEngine {
             generation,
@@ -600,7 +579,7 @@ impl AppleHubActor {
                         login.cancel().await;
                     }
                     if let Some(active) = self.active_engine.take() {
-                        active.stop(true).await;
+                        active.stop(EngineStopMode::Logout).await;
                     }
                     self.force_login_prompt = true;
                     let clear_res = self
@@ -727,38 +706,7 @@ impl AppleHubActor {
                     {
                         continue;
                     }
-                    self.on_engine_event(generation, event);
-                }
-                ActorMsg::AuthCheckFinished {
-                    generation,
-                    message,
-                    login_required,
-                } => {
-                    if self
-                        .active_engine
-                        .as_ref()
-                        .is_none_or(|e| e.generation != generation)
-                    {
-                        continue;
-                    }
-                    if login_required {
-                        if let Some(active) = self.active_engine.take() {
-                            active.stop(false).await;
-                        }
-                        let _ = self.token_store.clear();
-                        self.state.auth = AppleAuthView {
-                            status: AppleAuthStatus::LoggedOut,
-                            attempt_id: self.login_seq,
-                            error: Some(message),
-                        };
-                        self.state.snapshot = AppleSnapshot::default();
-                        self.state.active_room_detail = None;
-                        self.state.org_details.clear();
-                        self.state.room_progress.clear();
-                        self.push_state();
-                    } else {
-                        self.push_event(LobbyEvent::AuthenticationFailed { message });
-                    }
+                    self.on_engine_event(event).await;
                 }
                 ActorMsg::RoomDetailFetched {
                     generation,
@@ -800,7 +748,7 @@ impl AppleHubActor {
                         login.cancel().await;
                     }
                     if let Some(active) = self.active_engine.take() {
-                        active.stop(false).await;
+                        active.stop(EngineStopMode::GracefulShutdown).await;
                     }
                     self.notify_tx.take();
                     if let Some(worker) = self.notify_worker.take() {
@@ -813,53 +761,55 @@ impl AppleHubActor {
         }
     }
 
-    fn on_engine_event(&mut self, generation: u64, event: LobbyEvent) {
-        match &event {
+    async fn on_engine_event(&mut self, event: LobbyEvent) {
+        match event {
             LobbyEvent::RoomRevoked { room_id } => {
                 if self
                     .state
                     .active_room_detail
                     .as_ref()
-                    .is_some_and(|d| d.room.room_id == *room_id)
+                    .is_some_and(|d| d.room.room_id == room_id)
                 {
                     self.state.active_room_detail = None;
                 }
-                self.state.room_progress.remove(room_id);
+                self.state.room_progress.remove(&room_id);
                 self.push_state();
-                self.push_event(event);
+                self.push_event(LobbyEvent::RoomRevoked { room_id });
             }
-            LobbyEvent::AuthenticationFailed { message } => {
-                let Some(active) = self.active_engine.as_mut() else {
-                    return;
-                };
-                if active.generation != generation {
-                    return;
-                }
-                let authenticator = Arc::clone(&active.authenticator);
-                let timeout_dur = self.config.connect_timeout;
-                let tx = self.self_tx.clone();
-                let msg = message.clone();
-                let check_task = tokio::spawn(async move {
-                    let login_required = matches!(
-                        tokio::time::timeout(timeout_dur, authenticator.valid_tokens()).await,
-                        Ok(Err(AuthError::LoginRequired))
-                    );
-                    let _ = tx.send(ActorMsg::AuthCheckFinished {
-                        generation,
-                        message: msg,
-                        login_required,
+            LobbyEvent::AuthenticationFailed {
+                message,
+                login_required,
+            } => {
+                if login_required {
+                    if let Some(active) = self.active_engine.take() {
+                        active.stop(EngineStopMode::AuthInvalidated).await;
+                    }
+                    let _ = self.token_store.clear();
+                    self.state.auth = AppleAuthView {
+                        status: AppleAuthStatus::LoggedOut,
+                        attempt_id: self.login_seq,
+                        error: Some(message),
+                    };
+                    self.state.snapshot = AppleSnapshot::default();
+                    self.state.active_room_detail = None;
+                    self.state.org_details.clear();
+                    self.state.room_progress.clear();
+                    self.push_state();
+                } else {
+                    self.push_event(LobbyEvent::AuthenticationFailed {
+                        message,
+                        login_required: false,
                     });
-                });
-                active.watchers.push(check_task.abort_handle());
+                }
             }
             LobbyEvent::MessageReceived { room_id, message } => {
                 let entry = self.state.room_progress.entry(room_id.clone()).or_default();
                 entry.last_seq = entry.last_seq.max(message.seq);
                 self.sync_shared_state();
-                self.push_event(event);
+                self.push_event(LobbyEvent::MessageReceived { room_id, message });
             }
-            _ => {
-                self.push_event(event);
+            other => {
+                self.push_event(other);
             }
         }
     }
@@ -1397,6 +1347,8 @@ pub struct AppleHubController {
     shared_state: Arc<RwLock<AppleHostState>>,
     tx: mpsc::UnboundedSender<ActorMsg>,
     runtime: Mutex<Option<tokio::runtime::Runtime>>,
+    #[cfg(test)]
+    last_authenticator: Arc<Mutex<Option<Arc<Authenticator>>>>,
 }
 
 impl AppleHubController {
@@ -1471,6 +1423,10 @@ impl AppleHubController {
         let (self_tx, rx) = mpsc::unbounded_channel();
         let tx = self_tx.clone();
         let shared_for_actor = Arc::clone(&shared_state);
+        #[cfg(test)]
+        let last_authenticator = Arc::new(Mutex::new(None));
+        #[cfg(test)]
+        let last_auth_for_actor = Arc::clone(&last_authenticator);
 
         runtime.spawn(async move {
             let mut actor = AppleHubActor {
@@ -1489,6 +1445,8 @@ impl AppleHubController {
                 force_login_prompt: false,
                 engine_gen: 0,
                 active_engine: None,
+                #[cfg(test)]
+                last_authenticator: last_auth_for_actor,
             };
             actor.restore_saved_session();
             actor.run().await;
@@ -1500,6 +1458,8 @@ impl AppleHubController {
             shared_state,
             tx,
             runtime: Mutex::new(Some(runtime)),
+            #[cfg(test)]
+            last_authenticator,
         }))
     }
 
@@ -1853,20 +1813,26 @@ impl AppleHubController {
 
 impl Drop for AppleHubController {
     fn drop(&mut self) {
-        let (reply, _rx) = oneshot::channel();
-        let _ = self.tx.send(ActorMsg::Shutdown { reply });
+        let (reply, rx) = oneshot::channel();
+        let sent = self.tx.send(ActorMsg::Shutdown { reply }).is_ok();
         if let Some(rt) = self
             .runtime
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
         {
-            if tokio::runtime::Handle::try_current().is_ok() {
-                std::thread::spawn(move || {
-                    rt.shutdown_timeout(Duration::from_millis(250));
-                });
-            } else {
+            let shutdown_rt = move || {
+                if sent {
+                    rt.block_on(async move {
+                        let _ = tokio::time::timeout(CONTROLLER_DROP_SHUTDOWN_TIMEOUT, rx).await;
+                    });
+                }
                 rt.shutdown_timeout(Duration::from_millis(250));
+            };
+            if tokio::runtime::Handle::try_current().is_ok() {
+                std::thread::spawn(shutdown_rt);
+            } else {
+                shutdown_rt();
             }
         }
     }
@@ -1956,6 +1922,324 @@ mod tests {
             "revoked token gate must prevent in-flight refresh from recreating tokens.json"
         );
         assert_eq!(file_store.load().unwrap(), None);
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct ChannelListener {
+        state_tx: mpsc::UnboundedSender<AppleHostState>,
+        event_tx: mpsc::UnboundedSender<AppleHostEvent>,
+    }
+
+    impl AppleHubListener for ChannelListener {
+        fn on_state(&self, state: AppleHostState) {
+            let _ = self.state_tx.send(state);
+        }
+
+        fn on_event(&self, event: AppleHostEvent) {
+            let _ = self.event_tx.send(event);
+        }
+    }
+
+    #[tokio::test]
+    async fn graceful_shutdown_waits_for_in_flight_rotating_refresh_and_persists_new_token() {
+        for is_logout in [false, true] {
+            let entered = Arc::new(tokio::sync::Notify::new());
+            let release = Arc::new(tokio::sync::Notify::new());
+            let entered_route = Arc::clone(&entered);
+            let release_route = Arc::clone(&release);
+
+            let app = Router::new().route(
+                "/oauth/token",
+                post(move || {
+                    let entered = Arc::clone(&entered_route);
+                    let release = Arc::clone(&release_route);
+                    async move {
+                        entered.notify_waiters();
+                        release.notified().await;
+                        Json(json!({
+                            "access_token": "at-rot-2",
+                            "refresh_token": "rt-2",
+                            "token_type": "Bearer",
+                            "expires_in": 3600
+                        }))
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let issuer = format!("http://{}/", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let _ = axum::serve(listener, app).await;
+            });
+
+            let dir = std::env::temp_dir().join(format!(
+                "chronista-apple-shutdown-rt-{is_logout}-{}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&dir).unwrap();
+            let tokens_path = dir.join("tokens.json");
+            let file_store = FileTokenStore::new(&tokens_path);
+            file_store
+                .save(&TokenSet {
+                    access_token: "at-rot-1".into(),
+                    refresh_token: Some("rt-1".into()),
+                    id_token: None,
+                    token_type: "Bearer".into(),
+                    scope: None,
+                    expires_at: Some(1),
+                })
+                .unwrap();
+
+            let mut cfg = AppleHubConfig::with_data_dir(dir.to_string_lossy().into_owned());
+            cfg.unison_endpoint = "127.0.0.1:1".into();
+            cfg.oidc_issuer = issuer;
+            cfg.connect_timeout_secs = 5;
+
+            let (state_tx, _state_rx) = mpsc::unbounded_channel();
+            let (event_tx, _event_rx) = mpsc::unbounded_channel();
+            let entered_wait = entered.notified();
+            let ctrl = AppleHubController::with_reconnect(
+                cfg,
+                Box::new(ChannelListener { state_tx, event_tx }),
+                ReconnectPolicy::default(),
+            )
+            .unwrap();
+            entered_wait.await;
+
+            if is_logout {
+                ctrl.logout().await.unwrap();
+                assert!(!tokens_path.exists());
+                let auth = ctrl
+                    .last_authenticator
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone()
+                    .expect("engine authenticator recorded");
+                release.notify_waiters();
+                auth.wait_for_in_flight_refresh().await;
+                assert!(
+                    !tokens_path.exists(),
+                    "logout() must prevent in-flight rotating refresh from recreating tokens.json"
+                );
+                ctrl.shutdown().await;
+            } else {
+                let shutdown_ctrl = Arc::clone(&ctrl);
+                let mut shutdown_task = tokio::spawn(async move { shutdown_ctrl.shutdown().await });
+                tokio::select! {
+                    _ = &mut shutdown_task => panic!("graceful shutdown returned before in-flight refresh finished"),
+                    _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                release.notify_waiters();
+                shutdown_task.await.unwrap();
+                let saved = file_store
+                    .load()
+                    .unwrap()
+                    .expect("graceful shutdown must persist rotated refresh token");
+                assert_eq!(saved.access_token, "at-rot-2");
+                assert_eq!(saved.refresh_token.as_deref(), Some("rt-2"));
+            }
+
+            server.abort();
+            let _ = std::fs::remove_dir_all(&dir);
+        }
+    }
+
+    #[tokio::test]
+    async fn drop_without_explicit_shutdown_waits_for_in_flight_rotating_refresh() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                let release = Arc::clone(&release_route);
+                async move {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    Json(json!({
+                        "access_token": "at-drop-2",
+                        "refresh_token": "rt-drop-2",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-apple-drop-rt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tokens_path = dir.join("tokens.json");
+        let file_store = FileTokenStore::new(&tokens_path);
+        file_store
+            .save(&TokenSet {
+                access_token: "at-drop-1".into(),
+                refresh_token: Some("rt-drop-1".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+
+        let mut cfg = AppleHubConfig::with_data_dir(dir.to_string_lossy().into_owned());
+        cfg.unison_endpoint = "127.0.0.1:1".into();
+        cfg.oidc_issuer = issuer;
+        cfg.connect_timeout_secs = 5;
+
+        let (state_tx, _state_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let entered_wait = entered.notified();
+        let ctrl = AppleHubController::with_reconnect(
+            cfg,
+            Box::new(ChannelListener { state_tx, event_tx }),
+            ReconnectPolicy::default(),
+        )
+        .unwrap();
+        entered_wait.await;
+
+        // Drop on a dedicated non-Tokio thread without calling shutdown() explicitly.
+        let (dropped_tx, mut dropped_rx) = oneshot::channel();
+        let drop_thread = std::thread::spawn(move || {
+            drop(ctrl);
+            let _ = dropped_tx.send(());
+        });
+        tokio::select! {
+            _ = &mut dropped_rx => panic!("Drop returned before in-flight rotating refresh finished"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        release.notify_waiters();
+        tokio::time::timeout(Duration::from_secs(2), dropped_rx)
+            .await
+            .expect("drop completed within 2s")
+            .expect("drop thread completed without panic");
+        tokio::task::spawn_blocking(move || drop_thread.join().unwrap())
+            .await
+            .unwrap();
+
+        let saved = file_store
+            .load()
+            .unwrap()
+            .expect("Drop must persist rotated refresh token");
+        assert_eq!(saved.access_token, "at-drop-2");
+        assert_eq!(saved.refresh_token.as_deref(), Some("rt-drop-2"));
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn transient_429_refresh_does_not_trigger_duplicate_token_check_or_logout() {
+        use axum::http::StatusCode;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let calls = Arc::new(AtomicUsize::new(0));
+        let calls_route = Arc::clone(&calls);
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let calls = Arc::clone(&calls_route);
+                async move {
+                    calls.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Json(json!({ "error": "rate_limited" })),
+                    )
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-apple-429-dedup-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tokens_path = dir.join("tokens.json");
+        let file_store = FileTokenStore::new(&tokens_path);
+        let initial = TokenSet {
+            access_token: "at-429".into(),
+            refresh_token: Some("rt-1".into()),
+            id_token: None,
+            token_type: "Bearer".into(),
+            scope: None,
+            expires_at: Some(1),
+        };
+        file_store.save(&initial).unwrap();
+
+        let mut cfg = AppleHubConfig::with_data_dir(dir.to_string_lossy().into_owned());
+        cfg.unison_endpoint = "127.0.0.1:1".into();
+        cfg.oidc_issuer = issuer;
+        cfg.connect_timeout_secs = 5;
+
+        let (state_tx, mut state_rx) = mpsc::unbounded_channel();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel();
+        let ctrl = AppleHubController::with_reconnect(
+            cfg,
+            Box::new(ChannelListener { state_tx, event_tx }),
+            ReconnectPolicy {
+                initial: Duration::from_secs(30),
+                max: Duration::from_secs(30),
+                jitter: 0.0,
+            },
+        )
+        .unwrap();
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        let mut saw_auth_fail = false;
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout_at(deadline, event_rx.recv()).await {
+                Ok(Some(AppleHostEvent::AuthenticationFailed { .. })) => {
+                    saw_auth_fail = true;
+                    break;
+                }
+                Ok(Some(_)) => {}
+                _ => break,
+            }
+        }
+        assert!(saw_auth_fail, "must emit transient AuthenticationFailed");
+
+        ctrl.shutdown().await;
+        while let Ok(state) = state_rx.try_recv() {
+            assert_ne!(
+                state.auth.status,
+                AppleAuthStatus::LoggedOut,
+                "transient 429 must not log out"
+            );
+        }
+        assert_eq!(
+            calls.load(Ordering::SeqCst),
+            1,
+            "transient 429 must not trigger a second valid_tokens() check"
+        );
+        assert_eq!(file_store.load().unwrap(), Some(initial));
 
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);

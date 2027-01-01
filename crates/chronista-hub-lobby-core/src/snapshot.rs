@@ -159,8 +159,11 @@ pub enum LobbyEvent {
     RoomRevoked {
         room_id: String,
     },
+    #[serde(rename_all = "camelCase")]
     AuthenticationFailed {
         message: String,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        login_required: bool,
     },
     Error {
         message: String,
@@ -525,5 +528,34 @@ mod tests {
         assert_eq!(off[0].grace_until, None);
         assert_eq!(off[0].occupancy, None);
         assert_eq!(off[0].performer, None);
+    }
+
+    #[test]
+    fn authentication_failed_event_serde_keeps_wire_compatibility() {
+        let transient = LobbyEvent::AuthenticationFailed {
+            message: "rate limited".into(),
+            login_required: false,
+        };
+        let transient_json = serde_json::to_string(&transient).unwrap();
+        assert!(!transient_json.contains("loginRequired"));
+
+        let legacy: LobbyEvent =
+            serde_json::from_str(r#"{"type":"authenticationFailed","message":"err"}"#).unwrap();
+        assert_eq!(
+            legacy,
+            LobbyEvent::AuthenticationFailed {
+                message: "err".into(),
+                login_required: false,
+            }
+        );
+
+        let required = LobbyEvent::AuthenticationFailed {
+            message: "revoked".into(),
+            login_required: true,
+        };
+        let required_json = serde_json::to_string(&required).unwrap();
+        assert!(required_json.contains(r#""loginRequired":true"#));
+        let roundtrip: LobbyEvent = serde_json::from_str(&required_json).unwrap();
+        assert_eq!(roundtrip, required);
     }
 }

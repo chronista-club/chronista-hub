@@ -210,6 +210,7 @@ enum Command {
 
 pub struct LobbyEngine {
     commands: mpsc::Sender<Command>,
+    shutdown_tx: watch::Sender<bool>,
     snapshot: watch::Receiver<LobbySnapshot>,
     events: broadcast::Sender<LobbyEvent>,
     link: Arc<RwLock<Option<Arc<Link>>>>,
@@ -220,12 +221,14 @@ impl LobbyEngine {
     /// tokio runtime の中で呼ぶ。接続は背景で始まり、`snapshot().connection` で状態が見える。
     pub fn start(config: LobbyConfig) -> Self {
         let (commands, rx) = mpsc::channel(64);
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
         let (snapshot_tx, snapshot) = watch::channel(LobbySnapshot::default());
         let (events, _) = broadcast::channel(256);
         let link = Arc::new(RwLock::new(None));
         let actor = Actor {
             cfg: config,
             commands: rx,
+            shutdown_rx,
             snapshot: snapshot_tx,
             events: events.clone(),
             link_slot: Arc::clone(&link),
@@ -243,6 +246,7 @@ impl LobbyEngine {
         let task = tokio::spawn(actor.run());
         Self {
             commands,
+            shutdown_tx,
             snapshot,
             events,
             link,
@@ -520,6 +524,7 @@ impl LobbyEngine {
 
     /// 接続を閉じてエンジンを止める。自分の在席は Hub 側で猶予に入る（扉を閉じるなら先に `clear_my_presence`）。
     pub async fn shutdown(&self) -> Result<(), LobbyError> {
+        let _ = self.shutdown_tx.send(true);
         let result = self.request(Command::Shutdown).await;
         let task = self.task.lock().unwrap_or_else(|p| p.into_inner()).take();
         if let Some(task) = task {
@@ -580,6 +585,7 @@ enum Flow {
 struct Actor {
     cfg: LobbyConfig,
     commands: mpsc::Receiver<Command>,
+    shutdown_rx: watch::Receiver<bool>,
     snapshot: watch::Sender<LobbySnapshot>,
     events: broadcast::Sender<LobbyEvent>,
     link_slot: Arc<RwLock<Option<Arc<Link>>>>,
@@ -645,10 +651,15 @@ impl Actor {
                     e = next_room(&mut self.room_sub) => Step::Room(e),
                     e = next_connection(&mut self.conn_events) => Step::Connection(e),
                 },
-                Phase::Waiting { at, .. } => tokio::select! {
-                    c = self.commands.recv() => Step::Command(c),
-                    _ = tokio::time::sleep_until(at) => Step::Connect,
-                },
+                Phase::Waiting { at, .. } => {
+                    let mut shutdown_rx = self.shutdown_rx.clone();
+                    tokio::select! {
+                        biased;
+                        c = self.commands.recv() => Step::Command(c),
+                        _ = shutdown_rx.wait_for(|&s| s) => Step::Command(None),
+                        _ = tokio::time::sleep_until(at) => Step::Connect,
+                    }
+                }
                 Phase::Suspended => Step::Command(self.commands.recv().await),
             };
             let flow = match step {
@@ -757,14 +768,27 @@ impl Actor {
     }
 
     async fn try_connect(&mut self) {
+        if *self.shutdown_rx.borrow() {
+            return;
+        }
         let Phase::Waiting { attempt, .. } = self.phase else {
             return;
         };
-        let result =
-            match tokio::time::timeout(self.cfg.connect_timeout, self.run_connection()).await {
-                Ok(r) => r,
-                Err(_) => Err(LobbyError::Transport("connect timed out".into())),
-            };
+        let mut shutdown_rx = self.shutdown_rx.clone();
+        let result = tokio::select! {
+            biased;
+            _ = shutdown_rx.wait_for(|&s| s) => None,
+            timed = tokio::time::timeout(self.cfg.connect_timeout, self.run_connection()) => {
+                Some(match timed {
+                    Ok(r) => r,
+                    Err(_) => Err(LobbyError::Transport("connect timed out".into())),
+                })
+            }
+        };
+        let Some(result) = result else {
+            self.drop_link().await;
+            return;
+        };
         match result {
             Ok(()) => {
                 let event = if self.ever_connected {
@@ -782,11 +806,13 @@ impl Actor {
                 if let LobbyError::Auth(a) = &e {
                     self.emit(LobbyEvent::AuthenticationFailed {
                         message: a.to_string(),
+                        login_required: matches!(a, AuthError::LoginRequired),
                     });
                 } else if matches!(&e, LobbyError::Transport(m) if m.contains("authentication denied"))
                 {
                     self.emit(LobbyEvent::AuthenticationFailed {
                         message: e.to_string(),
+                        login_required: false,
                     });
                 }
                 self.schedule_reconnect(attempt.saturating_add(1));

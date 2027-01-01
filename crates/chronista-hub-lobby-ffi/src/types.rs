@@ -694,7 +694,9 @@ impl From<LobbyEvent> for AppleHostEvent {
                 message: message.into(),
             },
             LobbyEvent::RoomRevoked { room_id } => Self::RoomRevoked { room_id },
-            LobbyEvent::AuthenticationFailed { message } => Self::AuthenticationFailed { message },
+            LobbyEvent::AuthenticationFailed { message, .. } => {
+                Self::AuthenticationFailed { message }
+            }
             LobbyEvent::Error { message } => Self::Error { message },
         }
     }

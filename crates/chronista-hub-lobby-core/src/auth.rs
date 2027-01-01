@@ -25,6 +25,15 @@ pub const DEFAULT_AUDIENCE: &str = "https://hub.chronista.club";
 pub const DEFAULT_SCOPE: &str = "openid profile email offline_access";
 /// 期限の手前この時間を切ったら更新する。
 pub const DEFAULT_REFRESH_MARGIN: Duration = Duration::from_secs(60);
+/// `Authenticator` の token endpoint HTTP 呼び出しの上限時間。
+pub const DEFAULT_HTTP_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn build_http_client(timeout: Duration) -> reqwest::Client {
+    reqwest::Client::builder()
+        .timeout(timeout)
+        .build()
+        .expect("failed to build reqwest client with timeout")
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthError {
@@ -603,6 +612,54 @@ impl TokenStore for FileTokenStore {
     }
 }
 
+/// エンジン世代ごとのトークン書き込みフェンス。
+///
+/// ログアウト・失効で `revoke()` した後は、進行中の refresh が後から届いても
+/// `tokens.json` を再生成しない。`revoked` 確認と `inner` の I/O を同一 `Mutex` で直列化する。
+pub struct RevocableTokenStore<S = FileTokenStore> {
+    inner: Arc<S>,
+    revoked: Mutex<bool>,
+}
+
+impl<S> RevocableTokenStore<S> {
+    pub fn new(inner: Arc<S>) -> Self {
+        Self {
+            inner,
+            revoked: Mutex::new(false),
+        }
+    }
+
+    pub fn revoke(&self) {
+        *self.revoked.lock().unwrap_or_else(|p| p.into_inner()) = true;
+    }
+}
+
+impl<S: TokenStore> TokenStore for RevocableTokenStore<S> {
+    fn load(&self) -> Result<Option<TokenSet>, StoreError> {
+        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard {
+            return Ok(None);
+        }
+        self.inner.load()
+    }
+
+    fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
+        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard {
+            return Ok(());
+        }
+        self.inner.save(tokens)
+    }
+
+    fn clear(&self) -> Result<(), StoreError> {
+        let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
+        if *guard {
+            return Ok(());
+        }
+        self.inner.clear()
+    }
+}
+
 pub type TokenFuture<'a> = Pin<Box<dyn Future<Output = Result<String, AuthError>> + Send + 'a>>;
 
 /// 接続のたびに呼ばれ、Unison の credential になる access token を返す。
@@ -620,13 +677,40 @@ impl AccessTokenSource for StaticToken {
     }
 }
 
+struct InFlightRefresh {
+    id: u64,
+    rx: tokio::sync::watch::Receiver<Option<Result<TokenSet, AuthError>>>,
+}
+
+struct RefreshState {
+    generation: u64,
+    next_id: u64,
+    in_flight: Option<InFlightRefresh>,
+}
+
+struct ClearInFlightOnDrop {
+    state: Arc<Mutex<RefreshState>>,
+    id: u64,
+}
+
+impl Drop for ClearInFlightOnDrop {
+    fn drop(&mut self) {
+        let mut guard = self.state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.in_flight.as_ref().is_some_and(|f| f.id == self.id) {
+            guard.in_flight = None;
+        }
+    }
+}
+
 /// 保存済みトークンを読み、期限が近ければ refresh して保存し直す。
+/// refresh 本体は独立タスク（single-flight）で完走させるため、呼び出し側のタイムアウトや
+/// キャンセルで新 rotating refresh token の保存が中断されない。
 pub struct Authenticator {
     config: OidcConfig,
     store: Arc<dyn TokenStore>,
     http: reqwest::Client,
     margin: Duration,
-    refresh_gate: tokio::sync::Mutex<()>,
+    refresh_state: Arc<Mutex<RefreshState>>,
 }
 
 impl Authenticator {
@@ -634,14 +718,23 @@ impl Authenticator {
         Self {
             config,
             store,
-            http: reqwest::Client::new(),
+            http: build_http_client(DEFAULT_HTTP_TIMEOUT),
             margin: DEFAULT_REFRESH_MARGIN,
-            refresh_gate: tokio::sync::Mutex::new(()),
+            refresh_state: Arc::new(Mutex::new(RefreshState {
+                generation: 0,
+                next_id: 0,
+                in_flight: None,
+            })),
         }
     }
 
     pub fn with_refresh_margin(mut self, margin: Duration) -> Self {
         self.margin = margin;
+        self
+    }
+
+    pub fn with_http_timeout(mut self, timeout: Duration) -> Self {
+        self.http = build_http_client(timeout);
         self
     }
 
@@ -661,36 +754,114 @@ impl Authenticator {
     ) -> Result<TokenSet, AuthError> {
         let code = flow.parse_callback(callback_url)?;
         let tokens = flow.exchange_code(&self.http, &code).await?;
+        let mut guard = self.refresh_state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.in_flight = None;
         self.store.save(&tokens)?;
         Ok(tokens)
     }
 
     pub async fn valid_tokens(&self) -> Result<TokenSet, AuthError> {
-        let _gate = self.refresh_gate.lock().await;
-        let tokens = self.store.load()?.ok_or(AuthError::LoginRequired)?;
-        if !tokens.expires_within(self.margin, SystemTime::now()) {
-            return Ok(tokens);
+        let (mut rx, spawn_job) = {
+            let mut guard = self.refresh_state.lock().unwrap_or_else(|p| p.into_inner());
+            if let Some(existing) = guard.in_flight.as_ref() {
+                (existing.rx.clone(), None)
+            } else {
+                let tokens = self.store.load()?.ok_or(AuthError::LoginRequired)?;
+                if !tokens.expires_within(self.margin, SystemTime::now()) {
+                    return Ok(tokens);
+                }
+                if tokens.refresh_token.is_none() {
+                    self.store.clear()?;
+                    return Err(AuthError::LoginRequired);
+                }
+                let started_gen = guard.generation;
+                guard.next_id = guard.next_id.wrapping_add(1);
+                let refresh_id = guard.next_id;
+                let (tx, rx) = tokio::sync::watch::channel(None);
+                guard.in_flight = Some(InFlightRefresh {
+                    id: refresh_id,
+                    rx: rx.clone(),
+                });
+                let http = self.http.clone();
+                let config = self.config.clone();
+                let store = Arc::clone(&self.store);
+                // Construct before spawn so even an unpolled dropped task clears in_flight.
+                let clear_guard = ClearInFlightOnDrop {
+                    state: Arc::clone(&self.refresh_state),
+                    id: refresh_id,
+                };
+                (
+                    rx.clone(),
+                    Some((tx, http, config, store, tokens, started_gen, clear_guard)),
+                )
+            }
+        };
+
+        // Release refresh_state lock BEFORE tokio::spawn so synchronous future drop on a closing
+        // Tokio runtime can never re-enter refresh_state on the same thread and self-deadlock.
+        if let Some((tx, http, config, store, tokens, started_gen, clear_guard)) = spawn_job {
+            tokio::spawn(async move {
+                let http_result = refresh_tokens(&http, &config, &tokens).await;
+                let result = {
+                    let state = clear_guard.state.lock().unwrap_or_else(|p| p.into_inner());
+                    if state.generation != started_gen {
+                        Err(AuthError::LoginRequired)
+                    } else {
+                        match http_result {
+                            Ok(fresh) => match store.save(&fresh) {
+                                Ok(()) => Ok(fresh),
+                                Err(e) => Err(AuthError::Store(e)),
+                            },
+                            Err(AuthError::Http { status, .. })
+                                if (400..500).contains(&status) && !matches!(status, 408 | 429) =>
+                            {
+                                match store.clear() {
+                                    Ok(()) => Err(AuthError::LoginRequired),
+                                    Err(e) => Err(AuthError::Store(e)),
+                                }
+                            }
+                            Err(AuthError::LoginRequired) => match store.clear() {
+                                Ok(()) => Err(AuthError::LoginRequired),
+                                Err(e) => Err(AuthError::Store(e)),
+                            },
+                            Err(e) => Err(e),
+                        }
+                    }
+                };
+                // Single clearing point: drop clear_guard BEFORE broadcasting so a woken caller
+                // never joins the already-completed entry and no double-clear can wipe a newer one.
+                drop(clear_guard);
+                let _ = tx.send(Some(result));
+            });
         }
-        match refresh_tokens(&self.http, &self.config, &tokens).await {
-            Ok(fresh) => {
-                self.store.save(&fresh)?;
-                Ok(fresh)
-            }
-            Err(AuthError::Http { status, .. })
-                if (400..500).contains(&status) && !matches!(status, 408 | 429) =>
-            {
-                self.store.clear()?;
-                Err(AuthError::LoginRequired)
-            }
-            Err(AuthError::LoginRequired) => {
-                self.store.clear()?;
-                Err(AuthError::LoginRequired)
-            }
-            Err(e) => Err(e),
+
+        match rx.wait_for(|v| v.is_some()).await {
+            Ok(val) => val
+                .clone()
+                .unwrap_or_else(|| Err(AuthError::Transport("token refresh task aborted".into()))),
+            Err(_) => Err(AuthError::Transport("token refresh task aborted".into())),
         }
     }
 
+    /// 現世代で実行中の refresh タスクがあれば保存または削除の完了まで待つ（新規 refresh は起こさない）。
+    /// `logout()` / `complete_login()` は世代を進めて旧 `in_flight` を切り離すため、後続呼び出しや
+    /// この待機が旧世代の不要な refresh（世代検査で保存拒否される）へ合流することはない。
+    pub async fn wait_for_in_flight_refresh(&self) {
+        let mut rx = {
+            let guard = self.refresh_state.lock().unwrap_or_else(|p| p.into_inner());
+            match guard.in_flight.as_ref() {
+                Some(existing) => existing.rx.clone(),
+                None => return,
+            }
+        };
+        let _ = rx.wait_for(|v| v.is_some()).await;
+    }
+
     pub fn logout(&self) -> Result<(), AuthError> {
+        let mut guard = self.refresh_state.lock().unwrap_or_else(|p| p.into_inner());
+        guard.generation = guard.generation.wrapping_add(1);
+        guard.in_flight = None;
         Ok(self.store.clear()?)
     }
 }
@@ -959,5 +1130,378 @@ mod tests {
             assert!(!err.contains("alert(1)"));
             assert!(!err.contains("<script"));
         }
+    }
+
+    #[test]
+    fn revocable_token_store_serializes_in_flight_save_against_revoke_and_clear() {
+        #[derive(Clone, Copy)]
+        enum Op {
+            Save,
+            Load,
+            Clear,
+        }
+
+        struct BlockingTokenStore {
+            inner: FileTokenStore,
+            block_op: Mutex<Option<Op>>,
+            entered: std::sync::mpsc::Sender<()>,
+            release: Mutex<std::sync::mpsc::Receiver<()>>,
+        }
+
+        impl BlockingTokenStore {
+            fn maybe_block(&self, op: Op) {
+                let should_block = {
+                    let mut guard = self.block_op.lock().unwrap_or_else(|p| p.into_inner());
+                    if matches!(*guard, Some(target) if std::mem::discriminant(&target) == std::mem::discriminant(&op))
+                    {
+                        *guard = None;
+                        true
+                    } else {
+                        false
+                    }
+                };
+                if should_block {
+                    let _ = self.entered.send(());
+                    let _ = self
+                        .release
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .recv();
+                }
+            }
+        }
+
+        impl TokenStore for BlockingTokenStore {
+            fn load(&self) -> Result<Option<TokenSet>, StoreError> {
+                self.maybe_block(Op::Load);
+                self.inner.load()
+            }
+            fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
+                self.maybe_block(Op::Save);
+                self.inner.save(tokens)
+            }
+            fn clear(&self) -> Result<(), StoreError> {
+                self.maybe_block(Op::Clear);
+                self.inner.clear()
+            }
+        }
+
+        let tokens = TokenSet {
+            access_token: "at-race".into(),
+            refresh_token: Some("rt-race".into()),
+            id_token: None,
+            token_type: "Bearer".into(),
+            scope: None,
+            expires_at: Some(9_999_999_999),
+        };
+
+        for op in [Op::Save, Op::Load, Op::Clear] {
+            let dir = test_dir("revocable-serialize");
+            let path = dir.join("tokens.json");
+            let file_store = FileTokenStore::new(&path);
+            if matches!(op, Op::Load | Op::Clear) {
+                file_store.save(&tokens).unwrap();
+            }
+            let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+            let (release_tx, release_rx) = std::sync::mpsc::channel();
+            let blocking = Arc::new(BlockingTokenStore {
+                inner: FileTokenStore::new(&path),
+                block_op: Mutex::new(Some(op)),
+                entered: entered_tx,
+                release: Mutex::new(release_rx),
+            });
+            let gate = Arc::new(RevocableTokenStore::new(Arc::clone(&blocking)));
+
+            let gate_op = Arc::clone(&gate);
+            let tokens_op = tokens.clone();
+            let op_thread = std::thread::spawn(move || match op {
+                Op::Save => gate_op.save(&tokens_op).map(|_| None),
+                Op::Load => gate_op.load(),
+                Op::Clear => gate_op.clear().map(|_| None),
+            });
+            entered_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("op entered");
+            assert!(
+                gate.revoked.try_lock().is_err(),
+                "revoked mutex must stay locked while inner op is in-flight"
+            );
+
+            let (revoked_tx, revoked_rx) = std::sync::mpsc::channel();
+            let gate_revoke = Arc::clone(&gate);
+            let revoke_thread = std::thread::spawn(move || {
+                gate_revoke.revoke();
+                let _ = revoked_tx.send(());
+            });
+
+            assert!(
+                revoked_rx.recv_timeout(Duration::from_millis(50)).is_err(),
+                "revoke() must wait until in-flight op releases the mutex"
+            );
+
+            let _ = release_tx.send(());
+            let op_res = op_thread.join().unwrap().unwrap();
+            revoke_thread.join().unwrap();
+            revoked_rx
+                .recv_timeout(Duration::from_secs(2))
+                .expect("revoke completed");
+
+            match op {
+                Op::Save => {
+                    assert_eq!(file_store.load().unwrap(), Some(tokens.clone()));
+                    file_store.clear().unwrap();
+                    gate.save(&tokens).unwrap();
+                    assert!(!path.exists());
+                    assert_eq!(file_store.load().unwrap(), None);
+                }
+                Op::Load => {
+                    assert_eq!(op_res, Some(tokens.clone()));
+                    assert_eq!(gate.load().unwrap(), None);
+                }
+                Op::Clear => {
+                    assert!(!path.exists());
+                    file_store.save(&tokens).unwrap();
+                    gate.clear().unwrap();
+                    assert_eq!(file_store.load().unwrap(), Some(tokens.clone()));
+                }
+            }
+
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+
+    #[test]
+    fn clear_in_flight_drop_guard_never_clears_a_newer_refresh() {
+        let (_tx2, rx2) = tokio::sync::watch::channel(None);
+        let state = Arc::new(Mutex::new(RefreshState {
+            generation: 0,
+            next_id: 2,
+            in_flight: Some(InFlightRefresh { id: 2, rx: rx2 }),
+        }));
+        drop(ClearInFlightOnDrop {
+            state: Arc::clone(&state),
+            id: 1,
+        });
+        assert_eq!(
+            state.lock().unwrap().in_flight.as_ref().map(|f| f.id),
+            Some(2)
+        );
+        drop(ClearInFlightOnDrop {
+            state: Arc::clone(&state),
+            id: 2,
+        });
+        assert!(state.lock().unwrap().in_flight.is_none());
+    }
+
+    #[tokio::test]
+    async fn authenticator_complete_login_blocks_stale_detached_refresh() {
+        use axum::{Form, Json, Router, routing::post};
+        use serde_json::json;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+        let app = Router::new().route(
+            "/oauth/token",
+            post(
+                move |Form(form): Form<std::collections::HashMap<String, String>>| {
+                    let entered = Arc::clone(&entered_route);
+                    let release = Arc::clone(&release_route);
+                    async move {
+                        if form.get("grant_type").map(String::as_str) == Some("refresh_token") {
+                            entered.notify_waiters();
+                            release.notified().await;
+                            Json(json!({
+                                "access_token": "at-stale-refresh",
+                                "refresh_token": "rt-stale-refresh",
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            }))
+                        } else {
+                            Json(json!({
+                                "access_token": "at-new-login",
+                                "refresh_token": "rt-new-login",
+                                "token_type": "Bearer",
+                                "expires_in": 3600
+                            }))
+                        }
+                    }
+                },
+            ),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = test_dir("auth-complete-login-gen");
+        let path = dir.join("tokens.json");
+        let store = Arc::new(FileTokenStore::new(&path));
+        store
+            .save(&TokenSet {
+                access_token: "stale".into(),
+                refresh_token: Some("rt-old".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+
+        let mut cfg = config();
+        cfg.issuer = issuer;
+        let auth = Arc::new(Authenticator::new(cfg, store.clone()));
+
+        let entered_wait = entered.notified();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), auth.valid_tokens())
+                .await
+                .is_err()
+        );
+        entered_wait.await;
+
+        let mut stale_rx = auth
+            .refresh_state
+            .lock()
+            .unwrap()
+            .in_flight
+            .as_ref()
+            .expect("in-flight refresh registered")
+            .rx
+            .clone();
+
+        let flow = auth.begin_login();
+        let callback = format!(
+            "club.chronista.lobby:/oauth/callback?code=new-code&state={}",
+            flow.state()
+        );
+        let logged_in = auth.complete_login(&flow, &callback).await.unwrap();
+        assert_eq!(logged_in.access_token, "at-new-login");
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            auth.wait_for_in_flight_refresh(),
+        )
+        .await
+        .expect("wait_for_in_flight_refresh must not wait on superseded refresh");
+        let immediate = tokio::time::timeout(Duration::from_millis(500), auth.valid_tokens())
+            .await
+            .expect("valid_tokens must not join superseded refresh")
+            .unwrap();
+        assert_eq!(immediate.access_token, "at-new-login");
+
+        release.notify_waiters();
+        let stale_res = stale_rx
+            .wait_for(|v| v.is_some())
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(stale_res, Err(AuthError::LoginRequired));
+        let saved = store.load().unwrap().expect("new login tokens preserved");
+        assert_eq!(saved.access_token, "at-new-login");
+        assert_eq!(saved.refresh_token.as_deref(), Some("rt-new-login"));
+
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn authenticator_logout_blocks_detached_refresh_from_recreating_plain_file_store() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                let release = Arc::clone(&release_route);
+                async move {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    Json(json!({
+                        "access_token": "at-after-logout",
+                        "refresh_token": "rt-after-logout",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = test_dir("auth-logout-gen");
+        let path = dir.join("tokens.json");
+        let store = Arc::new(FileTokenStore::new(&path));
+        store
+            .save(&TokenSet {
+                access_token: "stale".into(),
+                refresh_token: Some("rt-1".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+
+        let mut cfg = config();
+        cfg.issuer = issuer;
+        let auth = Arc::new(Authenticator::new(cfg, store.clone()));
+
+        let entered_wait = entered.notified();
+        assert!(
+            tokio::time::timeout(Duration::from_millis(40), auth.valid_tokens())
+                .await
+                .is_err()
+        );
+        entered_wait.await;
+
+        let mut stale_rx = auth
+            .refresh_state
+            .lock()
+            .unwrap()
+            .in_flight
+            .as_ref()
+            .expect("in-flight refresh registered")
+            .rx
+            .clone();
+
+        auth.logout().unwrap();
+        assert!(!path.exists());
+
+        tokio::time::timeout(
+            Duration::from_millis(500),
+            auth.wait_for_in_flight_refresh(),
+        )
+        .await
+        .expect("wait_for_in_flight_refresh must not wait on superseded refresh after logout");
+        let immediate = tokio::time::timeout(Duration::from_millis(500), auth.valid_tokens())
+            .await
+            .expect("valid_tokens must not join superseded refresh after logout");
+        assert_eq!(immediate, Err(AuthError::LoginRequired));
+
+        release.notify_waiters();
+        let stale_res = stale_rx
+            .wait_for(|v| v.is_some())
+            .await
+            .unwrap()
+            .clone()
+            .unwrap();
+        assert_eq!(stale_res, Err(AuthError::LoginRequired));
+        assert!(!path.exists());
+        assert_eq!(store.load().unwrap(), None);
+
+        server.abort();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

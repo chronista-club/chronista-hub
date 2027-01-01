@@ -61,8 +61,8 @@ flowchart LR
 7. 選択中の Room があれば `subscribe_room` で開き直す。権限喪失なら `purge_room`。
 8. `Link` を公開し `Connected`。初回は `LobbyEvent::Connected`、以後は `Reconnected`。
 
-全体を `connect_timeout` で打ち切る。失敗したら途中の接続を閉じ、`attempt + 1` の遅延で `Waiting` に戻す。
-`AuthError` と Hub の認証拒否は `AuthenticationFailed` として通知し、同じバックオフで再試行する。
+全体を `connect_timeout` で打ち切り、`shutdown()` 時は即座に待機を中断する。失敗したら途中の接続を閉じ、`attempt + 1` の遅延で `Waiting` に戻す。
+`AuthError` と Hub の認証拒否は `AuthenticationFailed { message, login_required }` として通知し（`AuthError::LoginRequired` のときのみ `login_required: true`、JSON では `false` を省略して後方互換）、同じバックオフで再試行する。
 
 ### 切断検知
 
@@ -97,8 +97,8 @@ flowchart LR
 `PkceFlow` は verifier 64 文字・state 32 文字を unreserved 文字から作る。endpoint は Web `/settings` と同じく
 issuer 相対の `authorize` / `oauth/token`。`authorize_url_with_prompt(prompt)` は明示ログアウト後のアカウント切替（`prompt=login`）で使い、空文字・`None` のときは `prompt` を付けない。`parse_callback` は純粋関数で、`error` を先に見てから `state`・`code` を確かめる。
 `LoopbackCallback` は `127.0.0.1` に bind し、`/callback` 以外には 404 を返して待ち続ける。`/callback` の応答は外部通信・JavaScript なしの自己完結静的 HTML（ブランドマーク SVG・ダーク／ライト自動追従、非空 `error` クエリ時のみ未完了画面へ切替、クエリ文字列はエコーしない）に、`Cache-Control: no-store`・`Referrer-Policy: no-referrer`・`X-Content-Type-Options: nosniff`・厳格 CSP を付けて返す。要求ヘッダは 8 KiB、
-1 接続 5 秒で打ち切る。`wait` を drop すると listener も閉じる。`Authenticator` は refresh を Mutex で直列化し、
-IdP の 4xx 応答（一時的な HTTP 408 / 429 を除く）では保存トークンを消して `LoginRequired` を返し、408 / 429 では保存トークンを保持したままエラーを返す。
+1 接続 5 秒で打ち切る。`wait` を drop すると listener も閉じる。`Authenticator` は refresh を独立タスク（single-flight・`DEFAULT_HTTP_TIMEOUT` 30 秒付き）で実行し、呼び出し側の `connect_timeout` や `LobbyEngine::shutdown()` による中断で新 rotating refresh token の保存を打ち切らない（`wait_for_in_flight_refresh()` で保存・削除の完了を待機可能）。`logout()` および `complete_login()` は世代カウンタを進めて `in_flight` を切り離すため、素の `FileTokenStore` 構成でもログアウト後に旧 refresh タスクが `tokens.json` を再生成することはない。
+IdP の 4xx 応答（一時的な HTTP 408 / 429 を除く）では保存トークンを消して `LoginRequired` を返し、408 / 429 では保存トークンを保持したままエラーを返す。`RevocableTokenStore`（Desktop / Apple 共通）は `Mutex<bool>` で失効確認と `load` / `save` / `clear` 全体を直列化する。終了時の待機は有界（Desktop は `REFRESH_SHUTDOWN_TIMEOUT` = 5 秒・`shell.rs` 外側上限 8 秒、Apple FFI `AppleHubController` はホストが `shutdown()` を呼ぶかコントローラを解放した `Drop` 時に最大 5 秒・`Drop` 外側上限 8 秒）。現行の SwiftUI アプリ（`ChronistaHubApp`）は終了時に `HubStore.shutdown()` を呼ばず `deinit` も走らないため、Apple アプリ終了時の待機未配線・5 秒超の遅延応答・OS 強制終了（SIGKILL / Jetsam）は残存制約であり、ハングさせず終了する（Auth0 側の `leeway: 30` 秒を過ぎると再ログインになる）。
 
 ## 信頼境界と非対象
 
@@ -114,3 +114,4 @@ IdP の 4xx 応答（一時的な HTTP 408 / 429 を除く）では保存トー�
 - 2026-12-31: `v0.22.0` としてリリース出荷。
 - 2026-12-31 (`mem_1CiZdqVaergxZd4fhnGRR6`): `Authenticator::valid_tokens` が一時的な HTTP 408 / 429 で `tokens.json` を消去せず保持して再試行できるよう更新（rotating refresh token + 408/429 回帰テスト追加）。
 - 2027-01-01 (`mem_1Cia7wxbn3s3K2tphkra7W`): `LoopbackCallback` の完了 HTML をブランドマーク付き自己完結カード（成功／`?error=` 出し分け、厳格 CSP・`Referrer-Policy: no-referrer`、クエリ非エコー）へ刷新。
+- 2027-01-01 (`mem_1CiZg2BgRWLMh2pd48HiRa`): `Authenticator::valid_tokens` の refresh を独立タスク（single-flight + 既定 30 秒 HTTP タイムアウト + `logout()` / `complete_login()` 世代ガード + `wait_for_in_flight_refresh()`）へ分離し、`RevocableTokenStore`（`Mutex<bool>` 直列化）をコアへ集約。`LobbyEngine::shutdown` が `try_connect` / `Phase::Waiting` を即中断し、`LobbyEvent::AuthenticationFailed` に `login_required`（JSON 省略で後方互換）を追加。終了時の待機は有界（5 秒・外側上限 8 秒。Auth0 30 秒 leeway 超過時・OS 強制終了時は再ログイン退避、Apple SwiftUI アプリの終了時配線は残存制約）。

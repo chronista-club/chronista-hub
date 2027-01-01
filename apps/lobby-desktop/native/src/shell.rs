@@ -25,7 +25,18 @@ pub const APP_SCHEME: &str = "lobby";
 pub const INITIAL_URL: &str = "lobby://localhost/";
 pub const WEBVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'";
 
-const SHELL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(3);
+const SHELL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
+
+fn shutdown_bridge(
+    runtime: &tokio::runtime::Runtime,
+    bridge_handle: &crate::bridge::LobbyBridgeHandle,
+) {
+    // Construct tokio::time::timeout inside `async` so non-Tokio UI threads never panic.
+    let handle = bridge_handle.clone();
+    runtime.block_on(async move {
+        let _ = tokio::time::timeout(SHELL_SHUTDOWN_TIMEOUT, handle.shutdown()).await;
+    });
+}
 
 const INIT_CONSOLE_BRIDGE_JS: &str = r#"
 (function () {
@@ -435,10 +446,7 @@ pub fn run() -> anyhow::Result<()> {
                     if !shutting_down {
                         shutting_down = true;
                         window.set_visible(false);
-                        let _ = runtime.block_on(tokio::time::timeout(
-                            SHELL_SHUTDOWN_TIMEOUT,
-                            bridge_handle.shutdown(),
-                        ));
+                        shutdown_bridge(&runtime, &bridge_handle);
                     }
                     *control_flow = ControlFlow::Exit;
                 }
@@ -469,20 +477,14 @@ pub fn run() -> anyhow::Result<()> {
                     shutting_down = true;
                     window.set_visible(false);
                     tray_handles.take();
-                    let _ = runtime.block_on(tokio::time::timeout(
-                        SHELL_SHUTDOWN_TIMEOUT,
-                        bridge_handle.shutdown(),
-                    ));
+                    shutdown_bridge(&runtime, &bridge_handle);
                 }
                 *control_flow = ControlFlow::Exit;
             }
             Event::LoopDestroyed if !shutting_down => {
                 shutting_down = true;
                 tray_handles.take();
-                let _ = runtime.block_on(tokio::time::timeout(
-                    SHELL_SHUTDOWN_TIMEOUT,
-                    bridge_handle.shutdown(),
-                ));
+                shutdown_bridge(&runtime, &bridge_handle);
             }
             _ => {}
         }
@@ -492,6 +494,35 @@ pub fn run() -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shutdown_bridge_does_not_panic_from_non_tokio_thread() {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .enable_all()
+            .build()
+            .unwrap();
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-shell-shutdown-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let cfg = DesktopConfig {
+            data_dir: dir.clone(),
+            ..DesktopConfig::default()
+        };
+        let (handle, _rx) = runtime
+            .block_on(LobbyBridgeHost::spawn(
+                cfg,
+                Arc::new(crate::bridge::SystemBrowserOpener),
+            ))
+            .unwrap();
+        shutdown_bridge(&runtime, &handle);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn navigation_handler_locks_to_custom_protocol_origin_only() {
