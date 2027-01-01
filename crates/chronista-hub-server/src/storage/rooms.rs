@@ -477,6 +477,8 @@ impl Storage {
             {ban_guard}
             UPDATE type::record('user', $target) SET membership_revision = (membership_revision ?? 0) + 1;
             IF array::len((SELECT VALUE usr_id FROM user WHERE usr_id = $target AND account_type = 'user')) = 0 {{ THROW 'rooms:bad_request' }};
+            IF array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$actor, $target]))) > 0
+               OR array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$target, $actor]))) > 0 {{ THROW 'rooms:forbidden' }};
             IF array::len((SELECT VALUE role FROM {members} WHERE {key} = $scope AND member_user = $target)) > 0 {extra_member} {{ THROW 'rooms:conflict' }};
             CREATE {invites} CONTENT {{ {key}: $scope, invitee_user: $target, inviter_user: $actor {role_field} }};
             COMMIT TRANSACTION;", scope.context()), json!({"scope":scope.id(),"actor":actor,"target":target,"role":role})).await

@@ -1107,3 +1107,208 @@ async fn apple_ffi_controller_delete_account_wipes_local_state_without_ghost_row
     let _ = std::fs::remove_dir_all(&data_dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn apple_ffi_terms_block_and_report_e2e() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "lobby-apple-ffi-moderation-e2e").await?;
+    run_pending_migrations(
+        &db,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let st = Storage::new(db);
+    let hub = PresenceHub::default();
+    let hub_server = spawn_unison_with_presence(
+        "[::1]:0",
+        UnisonCert::Dev,
+        None,
+        Arc::new(StubVerifier),
+        true,
+        st.clone(),
+        hub,
+    )
+    .await?;
+    let idp = Arc::new(MockIdp::default());
+    let app = Router::new()
+        .route("/oauth/token", post(mock_token_endpoint))
+        .with_state(idp.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let idp_addr = listener.local_addr()?;
+    let idp_task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let data_dir = std::env::temp_dir().join(format!(
+        "chronista-hub-ffi-mod-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    let alice_dir = data_dir.join("alice");
+    let bob_dir = data_dir.join("bob");
+    std::fs::create_dir_all(&alice_dir)?;
+    std::fs::create_dir_all(&bob_dir)?;
+    let cfg = AppleHubConfig {
+        unison_endpoint: hub_server.local_addr().to_string(),
+        oidc_issuer: format!("http://127.0.0.1:{}/", idp_addr.port()),
+        oidc_client_id: "test-lobby-apple".into(),
+        oidc_audience: "https://id.anycreative.tech".into(),
+        public_web_url: "https://hub.chronista.club".into(),
+        data_dir: alice_dir.to_string_lossy().into_owned(),
+        callback_port: 0,
+        custom_redirect_uri: Some("tech.anycreative.hub://callback".into()),
+        login_timeout_secs: 15,
+        connect_timeout_secs: 5,
+        insecure_local_tls: true,
+        fields_ui_enabled: false,
+    };
+
+    *idp.subject.lock().unwrap() = "ffi-mod-bob".into();
+    let mut bob_cfg = cfg.clone();
+    bob_cfg.data_dir = bob_dir.to_string_lossy().into_owned();
+    let (bob_listener, mut bob_drain) = StateDrain::channel();
+    let bob_ctrl = AppleHubController::with_reconnect(bob_cfg, bob_listener, fast_reconnect())?;
+    let bob_start = bob_ctrl.start_login().await?;
+    let (_, bob_state) = register_authorize_params(&idp, &bob_start.authorize_url)?;
+    bob_ctrl
+        .complete_callback_url(format!(
+            "tech.anycreative.hub://callback?code=pkce_apple_code&state={bob_state}"
+        ))
+        .await?;
+    let bob_st = bob_drain
+        .wait_state("bob connected", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+                && s.snapshot.me.is_some()
+        })
+        .await?;
+    let bob_id = bob_st.snapshot.me.as_ref().unwrap().usr_id.clone();
+    bob_ctrl.claim_initial_handle("ffi-bob".into()).await?;
+    bob_ctrl.create_room("ffi-mod-room".into(), None).await?;
+    let bob_room_st = bob_drain
+        .wait_state("bob room created", |s| {
+            s.snapshot.rooms.iter().any(|r| r.name == "ffi-mod-room")
+        })
+        .await?;
+    let room_id = bob_room_st
+        .snapshot
+        .rooms
+        .iter()
+        .find(|r| r.name == "ffi-mod-room")
+        .unwrap()
+        .room_id
+        .clone();
+
+    *idp.subject.lock().unwrap() = "ffi-mod-alice".into();
+    let (listener, mut drain) = StateDrain::channel();
+    let ctrl = AppleHubController::with_reconnect(cfg, listener, fast_reconnect())?;
+    let start = ctrl.start_login().await?;
+    let (_, state_param) = register_authorize_params(&idp, &start.authorize_url)?;
+    ctrl.complete_callback_url(format!(
+        "tech.anycreative.hub://callback?code=pkce_apple_code&state={state_param}"
+    ))
+    .await?;
+    drain
+        .wait_state("alice connected", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+                && s.snapshot.me.is_some()
+        })
+        .await?;
+    assert_eq!(
+        ctrl.state()
+            .snapshot
+            .me
+            .as_ref()
+            .and_then(|m| m.required_terms_version.as_deref()),
+        Some("1.0")
+    );
+    ctrl.accept_terms(Some("1.0".into())).await?;
+    drain
+        .wait_state("terms accepted", |s| {
+            s.snapshot
+                .me
+                .as_ref()
+                .and_then(|m| m.terms_version.as_deref())
+                == Some("1.0")
+        })
+        .await?;
+
+    ctrl.claim_initial_handle("ffi-alice".into()).await?;
+    bob_ctrl
+        .invite_room_member(room_id.clone(), "ffi-alice".into())
+        .await?;
+    ctrl.accept_room_invite(room_id.clone()).await?;
+    bob_ctrl.select_room(Some(room_id.clone())).await?;
+    bob_ctrl
+        .send_message(room_id.clone(), "check me".into(), None)
+        .await?;
+    let bob_msg_st = bob_drain
+        .wait_state("bob msg stored", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|r| r.room_id == room_id && !r.messages.is_empty())
+        })
+        .await?;
+    let msg_id = bob_msg_st.snapshot.active_room.as_ref().unwrap().messages[0]
+        .msg_id
+        .clone();
+    ctrl.select_room(Some(room_id.clone())).await?;
+    drain
+        .wait_state("bob msg received", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|r| r.messages.iter().any(|m| m.msg_id == msg_id))
+        })
+        .await?;
+
+    let receipt = ctrl
+        .report_message(
+            room_id.clone(),
+            msg_id.clone(),
+            chronista_hub_lobby_ffi::AppleReportReason::Inappropriate,
+            Some("test detail".into()),
+        )
+        .await?;
+    assert!(!receipt.duplicate);
+    let user_receipt = ctrl
+        .report_user(
+            bob_id.clone(),
+            chronista_hub_lobby_ffi::AppleReportReason::Harassment,
+            None,
+        )
+        .await?;
+    assert!(!user_receipt.duplicate);
+
+    ctrl.block_user(bob_id.clone()).await?;
+    drain
+        .wait_state("bob blocked and stripped", |s| {
+            s.snapshot.blocked_users.iter().any(|u| u.usr_id == bob_id)
+                && s.snapshot
+                    .active_room
+                    .as_ref()
+                    .is_some_and(|r| r.messages.iter().all(|m| m.msg_id != msg_id))
+        })
+        .await?;
+
+    ctrl.unblock_user(bob_id.clone()).await?;
+    drain
+        .wait_state("bob unblocked and reloaded", |s| {
+            s.snapshot.blocked_users.iter().all(|u| u.usr_id != bob_id)
+                && s.snapshot
+                    .active_room
+                    .as_ref()
+                    .is_some_and(|r| r.messages.iter().any(|m| m.msg_id == msg_id))
+        })
+        .await?;
+
+    ctrl.shutdown().await;
+    bob_ctrl.shutdown().await;
+    idp_task.abort();
+    hub_server.shutdown().await?;
+    let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
+}

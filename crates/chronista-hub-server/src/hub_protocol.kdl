@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.20.0" {
+protocol "chronista-hub" version="0.21.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -300,7 +300,7 @@ protocol "chronista-hub" version="0.20.0" {
                 field "senderHandle" type="string" description="0.14.0/0.16.0: display-only handle of the sender (user.handle for Human senders, registered nodes handle for Machine senders; absent when unresolvable). senderId stays the identity."
             }
         }
-        request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100. Guest-safe for public standard rooms." {
+        request "ListMessages" description="Store and forward recovery: strictly greater seq, ascending; limit 1..200, default 100. Guest-safe for public standard rooms. When the caller has active user blocks, lastSeq reflects the latest visible seq." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             field "limit" type="json"
@@ -328,7 +328,7 @@ protocol "chronista-hub" version="0.20.0" {
                 field "senderHandle" type="string" description="0.14.0/0.16.0: display-only handle of the sender (user.handle for Human senders, registered nodes handle for Machine senders; absent when unresolvable). senderId stays the identity."
             }
         }
-        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0/0.16.0) like RoomMessage." {
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. When the caller's bidirectional user-block peer set changes, emits visibility_changed { roomId, reason: 'block_changed' } without rewinding the cursor or dropping pending messages; clients re-fetch filtered history. When the caller has active user blocks, lastSeq reflects the latest visible seq. Access is rechecked before pending data; revoked Event ends subscription on loss of membership, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0/0.16.0) like RoomMessage." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             returns "RoomSnapshot" {
@@ -421,6 +421,9 @@ protocol "chronista-hub" version="0.20.0" {
                 field "creoSub" type="json"
                 field "handleChangedAt" type="json"
                 field "reservedHandle" type="json"
+                field "termsAcceptedAt" type="json"
+                field "termsVersion" type="json"
+                field "requiredTermsVersion" type="string"
             }
         }
         request "UpdateDisplayName" description="display_name is required (string or null). Trimmed; blank clears it; more than 80 Unicode scalar values is rejected." {
@@ -433,6 +436,9 @@ protocol "chronista-hub" version="0.20.0" {
                 field "creoSub" type="json"
                 field "handleChangedAt" type="json"
                 field "reservedHandle" type="json"
+                field "termsAcceptedAt" type="json"
+                field "termsVersion" type="json"
+                field "requiredTermsVersion" type="string"
             }
         }
         request "ClaimInitialHandle" description="First @handle claim only, for a user without a handle. Re-sending the current handle is a no-op; any other handle is rejected with 'handle already set; use /settings to rename'." {
@@ -445,6 +451,9 @@ protocol "chronista-hub" version="0.20.0" {
                 field "creoSub" type="json"
                 field "handleChangedAt" type="json"
                 field "reservedHandle" type="json"
+                field "termsAcceptedAt" type="json"
+                field "termsVersion" type="json"
+                field "requiredTermsVersion" type="string"
             }
         }
         request "ChangeHandle" description="Claim (no handle yet) or rename the caller's @handle with the same rules as PUT /v1/me/handle: the old handle is held for the caller for 100 days and guides to the new one; after a change the handle is fixed for 30 days. Re-sending the current handle is a no-op. During the cooldown the reply is { error, reason: 'cooldown', until }." {
@@ -457,6 +466,58 @@ protocol "chronista-hub" version="0.20.0" {
                 field "creoSub" type="json"
                 field "handleChangedAt" type="json"
                 field "reservedHandle" type="json"
+                field "termsAcceptedAt" type="json"
+                field "termsVersion" type="json"
+                field "requiredTermsVersion" type="string"
+            }
+        }
+        request "AcceptTerms" description="Record the caller's acceptance of the current Terms of Use / EULA (0.21.0, STORE-2). version defaults to the current required version; mismatches are rejected." {
+            field "version" type="string"
+            returns "MeProfile" {
+                field "usrId" type="string" required=#true
+                field "handle" type="json"
+                field "displayName" type="json"
+                field "canonicalPath" type="json"
+                field "creoSub" type="json"
+                field "handleChangedAt" type="json"
+                field "reservedHandle" type="json"
+                field "termsAcceptedAt" type="json"
+                field "termsVersion" type="json"
+                field "requiredTermsVersion" type="string"
+            }
+        }
+        request "BlockUser" description="Bidirectionally block a personal user (@handle or usr_ id) (0.21.0, STORE-2). Removes mutual follows and pending invites between the two users, hides messages and presence immediately, and blocks DMs and invites." {
+            field "user" type="string" required=#true
+            returns "BlockedUser" {
+                field "usrId" type="string" required=#true
+                field "handle" type="json"
+                field "displayName" type="json"
+                field "createdAt" type="string" required=#true
+            }
+        }
+        request "UnblockUser" description="Remove a user block created by the caller (0.21.0, STORE-2). Idempotent." {
+            field "user" type="string" required=#true
+            returns "Unblocked" {
+                field "unblocked" type="json" required=#true
+            }
+        }
+        request "ListBlockedUsers" description="List users currently blocked by the caller, newest first (0.21.0, STORE-2)." {
+            returns "BlockedUserList" {
+                field "blockedUsers" type="json" required=#true
+            }
+        }
+        request "ReportContent" description="Submit a UGC abuse report against a room message or user (0.21.0, STORE-2). Message snapshots are read from the database after authorization. Duplicate open reports by the same caller return the existing report with duplicate=true." {
+            field "target_kind" type="string" required=#true
+            field "room_id" type="string"
+            field "msg_id" type="string"
+            field "target_user" type="string"
+            field "reason" type="string" required=#true
+            field "detail" type="string"
+            returns "ReportReceipt" {
+                field "reportId" type="string" required=#true
+                field "status" type="string" required=#true
+                field "createdAt" type="string" required=#true
+                field "duplicate" type="json" required=#true
             }
         }
         request "GetPersona" description="The caller's own CreoPersona v1 (0.13.0), or null when unset. Unreadable stored rows are reported as null." {

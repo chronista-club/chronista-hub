@@ -80,7 +80,25 @@ export interface MeProfile {
   creoSub: string | null;
   handleChangedAt: string | null;
   reservedHandle: ReservedHandle | null;
+  termsAcceptedAt?: string | null;
+  termsVersion?: string | null;
+  requiredTermsVersion?: string | null;
 }
+
+export interface BlockedUser {
+  usrId: string;
+  handle?: string | null;
+  displayName?: string | null;
+  createdAt: string;
+}
+
+export type ReportReason =
+  | "spam"
+  | "harassment"
+  | "hate_speech"
+  | "inappropriate"
+  | "illegal"
+  | "other";
 
 export interface Organization {
   usrId: string;
@@ -203,6 +221,7 @@ export interface LobbySnapshot {
   roomMachines?: Record<string, string[]>;
   fields: FieldEntry[];
   fieldRecords?: FieldRecord[];
+  blockedUsers?: BlockedUser[];
   myPresence: DesiredPresence | null;
   frontDoorShowPresence?: boolean | null;
   activeRoom: ActiveRoom | null;
@@ -313,6 +332,23 @@ export type UiCommandPayload =
       roomId: string | null;
     }
   | { cmd: "deleteField"; field: string }
+  | { cmd: "acceptTerms"; version?: string | null }
+  | { cmd: "blockUser"; user: string }
+  | { cmd: "unblockUser"; user: string }
+  | {
+      cmd: "reportMessage";
+      roomId: string;
+      msgId: string;
+      reason: ReportReason;
+      detail?: string | null;
+    }
+  | {
+      cmd: "reportUser";
+      user: string;
+      reason: ReportReason;
+      detail?: string | null;
+    }
+  | { cmd: "openExternal"; url: string }
   | { cmd: "openFieldWeb"; canonicalAddress: string }
   | { cmd: "openFrontDoorWeb"; handle: string };
 
@@ -552,6 +588,12 @@ export function describeHubError(
       return "この @handle はすでに使われているか予約されています。別の候補をお試しください。";
     case "handle already set; use /settings to rename":
       return "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。";
+    case "message rejected by content filter":
+      return "不適切な表現または使用できない文字が含まれているため送信できませんでした。";
+    case "message rate limit exceeded":
+      return "短時間に送信しすぎています。少し待ってからお試しください。";
+    case "report rate limit exceeded":
+      return "通報の送信回数が上限に達しました。しばらくしてからお試しください。";
     default:
       return trimmed;
   }
@@ -571,6 +613,7 @@ export function createEmptySnapshot(): LobbySnapshot {
     roomMachines: {},
     fields: [],
     fieldRecords: [],
+    blockedUsers: [],
     myPresence: null,
     frontDoorShowPresence: null,
     activeRoom: null,

@@ -40,6 +40,11 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
 - `account.ClaimInitialHandle` は handle を持たない本人だけが成功する。同じ handle の再送は変更なしで成功
   （再送に冪等）。別の handle は改名せず `handle already set; use /settings to rename` を返す。
 - `account.DeleteAccount`（protocol `0.20.0`、HTTP `DELETE /v1/me` と共通、STORE-1）は Hub 側の `user` 行と紐づく個人データを削除・匿名化する（共通の Creo ID 本体は維持）。あなたが `owner` の Organization は、他メンバーがいれば最古の `admin`（いなければ最古の `member`）へ `owner` を自動継承し、他にメンバーがいなければ配下データごと自動削除する。`direct` Room は相手側の表示名・`direct_key` を匿名化し、performer として LIVE 中の Field セッションも除去する。削除前の接続からの再作成を防ぎ（`account deleted` フェンス）、読取・Leave 系は `get_user_by_sub` で幽霊行を作らない。再送は冪等（`alreadyDeleted: true`）。
+- UGC モデレーション（protocol `0.21.0`、`STORE-2` / Guideline 1.2、migration `023_ugc_moderation.surql`）:
+  - 利用規約同意: `account.AcceptTerms` / HTTP `POST /v1/me/terms`（`MeProfile` に `termsAcceptedAt`・`termsVersion`・`requiredTermsVersion`）。人間向けクライアント（Apple / Desktop / Web）は未同意時に同意確認を行い、既存 CLI / Machine Agent 互換のためサーバー `SendMessage` 自体は規約未同意で拒否しない。
+  - 双方向ユーザーブロック: `account.BlockUser` / `UnblockUser` / `ListBlockedUsers`（HTTP `GET`/`POST /v1/me/blocks`、`DELETE /v1/me/blocks/{user}`）。双方の `hub_follow` と保留中招待を原子的に削除し、メッセージ（本人・個人所有 Machine 含む）・Presence（`removed` 通知含む）を非表示化し、`OpenDirectContact`・個人 `direct` Room 送信・`Follow`・Org/Room 招待を双方向で拒否する。ブロック相手の発言は `SubscribeRoom` を `revoked` せずにスキップする。
+  - 通報・運営対応: `account.ReportContent` / HTTP `POST /v1/reports`（DB 確認済みの `message_snapshot`、自己通報拒否、重複 open 通報の冪等返却、1 時間 20 件上限）。受理時に本文抜きの構造化警告ログと任意 Webhook（`HUB_MODERATION_WEBHOOK_URL`）を発火し、`HUB_ADMIN_KEY` 保護の `GET /v1/admin/reports`・`PATCH /v1/admin/reports/{report_id}`（`deleteMessage: true` で tombstone 削除＆購読通知）で 24 時間以内に処理する。
+  - 軽量コンテンツフィルタ: `HUB_CONTENT_FILTER_WORDS`・最小限の重大禁止語・制御/BiDi 偽装文字・Zalgo 結合文字過多・10 秒あたり連投上限（`HUB_MESSAGE_BURST_LIMIT`、既定 20）。
 - `rooms` の既存 5 RPC（`ListRooms` / `SendMessage` / `ListMessages` / `DeleteMessage` / `SubscribeRoom`）は互換を保つ。
 - 追加 RPC は HTTP と同じ認可・入力検証・トランザクションを共有し、membership を変える操作
   （Org 作成・招待承認・退出/除名・Room 作成・Machine 追加/除外）は membership 世代を進めて購読を再評価させる。

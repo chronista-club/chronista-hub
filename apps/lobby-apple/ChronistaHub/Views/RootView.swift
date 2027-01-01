@@ -12,6 +12,8 @@ struct RootView: View {
                 LoginView(store: store)
             } else if store.needsHandleOnboarding {
                 OnboardingHandleView(store: store)
+            } else if store.needsTermsAgreement {
+                TermsAgreementView(store: store)
             } else if store.activeMachineView != nil {
                 MachineDetailView(store: store)
             } else if usesWideLayout || store.activeRoom != nil {
@@ -21,7 +23,7 @@ struct RootView: View {
             }
         } upEdge: {
             VStack(spacing: 0) {
-                if store.hostState.auth.status == .loggedIn && !store.needsHandleOnboarding {
+                if store.hostState.auth.status == .loggedIn && !store.needsHandleOnboarding && !store.needsTermsAgreement {
                     appHeader
                 }
                 if let notice = store.notice {
@@ -29,7 +31,7 @@ struct RootView: View {
                 }
             }
         } leftEdge: {
-            if usesWideLayout && store.hostState.auth.status == .loggedIn && !store.needsHandleOnboarding {
+            if usesWideLayout && store.hostState.auth.status == .loggedIn && !store.needsHandleOnboarding && !store.needsTermsAgreement {
                 HStack(spacing: 0) {
                     SidebarView(store: store)
                         .frame(width: 350)
@@ -52,7 +54,10 @@ struct RootView: View {
             isPresented: Binding(
                 get: { store.activeOtherProfile != nil },
                 set: { if !$0 { store.activeOtherProfile = nil } }
-            )
+            ),
+            onDismiss: {
+                store.consumePendingReportTargetAfterProfileDismiss()
+            }
         ) {
             if let other = store.activeOtherProfile {
                 UserProfileSheet(store: store, subject: .other(other))
@@ -60,6 +65,32 @@ struct RootView: View {
                     .presentationDragIndicator(.visible)
                     .hubTheme(store.currentThemeSelection)
             }
+        }
+        .sheet(
+            item: $store.reportTarget,
+            onDismiss: {
+                store.consumePendingPostReportBlockCandidate()
+            }
+        ) { target in
+            ReportContentSheet(store: store, target: target)
+                .hubTheme(store.currentThemeSelection)
+        }
+        .alert(
+            "このユーザーをブロックしますか？",
+            isPresented: Binding(
+                get: { store.postReportBlockCandidate != nil },
+                set: { if !$0 { store.postReportBlockCandidate = nil } }
+            ),
+            presenting: store.postReportBlockCandidate
+        ) { candidate in
+            Button("ブロック", role: .destructive) {
+                store.blockUser(usrId: candidate.usrId, label: candidate.label)
+            }
+            Button("今はしない", role: .cancel) {
+                store.postReportBlockCandidate = nil
+            }
+        } message: { candidate in
+            Text("\(candidate.label) からのメッセージ・DM・招待・在席表示を非表示にします。")
         }
     }
 
@@ -103,6 +134,7 @@ struct RootView: View {
                     .accessibilityLabel("Hub メニュー")
             } content: {
                 CreoMenuItem("更新") { store.refresh() }
+                CreoMenuItem("利用規約") { store.openTermsInBrowser() }
                 CreoMenuItem("プライバシー") { store.openPrivacyPolicyInBrowser() }
                 CreoMenuItem("サポート") { store.openSupportInBrowser() }
                 CreoMenuItem("ログアウト", variant: .destructive) { store.logout() }

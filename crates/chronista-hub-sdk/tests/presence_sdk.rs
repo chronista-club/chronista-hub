@@ -79,6 +79,7 @@ impl LiveHub {
                 settings: None,
                 service: "chronista-hub".into(),
                 version: "0.11.3".into(),
+                moderation: Default::default(),
             },
             presence,
         );

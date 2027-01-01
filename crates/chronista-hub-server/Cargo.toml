@@ -35,6 +35,8 @@ bytes = "1"
 futures-channel = { version = "0.3", features = ["sink"] }
 # aws-lc-rs と ring の共存で自動検出が panic するため、club-unison 既定と同じ aws-lc-rs provider を明示する。
 rustls = { version = "0.23", features = ["aws-lc-rs"] }
+# UGC コンテンツフィルタの公式 Unicode 属性判定（BiDi / 結合文字 / Format 文字）。Cargo.lock に既存。
+icu_properties = "2.2.0"
 
 [dev-dependencies]
 tokio = { version = "1", features = ["full", "test-util"] }

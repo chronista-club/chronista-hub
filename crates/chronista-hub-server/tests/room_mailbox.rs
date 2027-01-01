@@ -76,6 +76,7 @@ async fn hub() -> Hub {
             settings: None,
             service: "test".into(),
             version: "0".into(),
+            moderation: Default::default(),
         },
         presence.clone(),
     );

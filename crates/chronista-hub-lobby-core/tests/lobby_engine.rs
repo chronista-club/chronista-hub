@@ -804,3 +804,109 @@ async fn resume_after_delete_account_stays_disconnected_without_ghost_user() -> 
     server.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconnect_and_select_room_resync_block_visibility() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "lobby-block-resync").await?;
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    run_pending_migrations(&db, &migrations).await?;
+    let storage = Storage::new(db);
+    let presence = PresenceHub::default();
+    let server = spawn_hub("[::1]:0", &storage, &presence).await?;
+    let addr = server.local_addr().to_string();
+
+    let alice = engine(
+        &addr,
+        "alice-blk-sub",
+        Arc::new(FileCursorStore::open(temp_cursor_file("blk-alice"))?),
+    );
+    let bob = engine(
+        &addr,
+        "bob-blk-sub",
+        Arc::new(FileCursorStore::open(temp_cursor_file("blk-bob"))?),
+    );
+
+    until(&alice, "alice connected", connected).await?;
+    until(&bob, "bob connected", connected).await?;
+    let alice_me = alice.claim_initial_handle("aliceblk").await?;
+    let bob_me = bob.claim_initial_handle("bobblk").await?;
+
+    let room = alice.create_room("BlockSync", None).await?;
+    alice.invite_room_member(&room.room_id, "@bobblk").await?;
+    bob.refresh().await?;
+    bob.accept_room_invite(&room.room_id).await?;
+    alice.select_room(Some(&room.room_id)).await?;
+    bob.select_room(Some(&room.room_id)).await?;
+
+    let first = bob
+        .send_message(&room.room_id, "before-block", None)
+        .await?;
+    until(&alice, "alice sees bob's initial message", |s| {
+        bodies(s).contains(&Some("before-block".into()))
+    })
+    .await?;
+    alice.mark_active_room_read(first.seq).await?;
+
+    // Codex R5 #1: While Alice is offline, Bob blocks Alice. On reconnect, Alice's RoomBuffer
+    // must be rebuilt from server-filtered history so Bob's past message disappears.
+    alice.suspend().await?;
+    until(&alice, "alice disconnected", |s| {
+        s.connection == ConnectionStatus::Disconnected
+    })
+    .await?;
+    bob.block_user(&alice_me.usr_id).await?;
+    alice.resume().await?;
+    let a_reconnected = until(&alice, "alice reconnected and rebuilt buffer", |s| {
+        connected(s)
+            && s.active_room
+                .as_ref()
+                .is_some_and(|r| r.room_id == room.room_id && r.subscribed)
+    })
+    .await?;
+    assert!(
+        a_reconnected
+            .active_room
+            .as_ref()
+            .unwrap()
+            .messages
+            .iter()
+            .all(|m| m.sender_id != bob_me.usr_id),
+        "bob's messages must be dropped after reconnecting while blocked"
+    );
+
+    // Codex R5 #2: Alice blocks Bob, deselects the room, then both blocks are lifted out-of-band.
+    // Re-selecting the room must refresh blocked_users so Bob's new human messages are not dropped.
+    alice.block_user(&bob_me.usr_id).await?;
+    until(&alice, "alice cached bob in blocked_users", |s| {
+        s.blocked_users.iter().any(|u| u.usr_id == bob_me.usr_id)
+    })
+    .await?;
+    alice.select_room(None).await?;
+    storage
+        .unblock_user(&alice_me.usr_id, &bob_me.usr_id)
+        .await?;
+    storage
+        .unblock_user(&bob_me.usr_id, &alice_me.usr_id)
+        .await?;
+    alice.select_room(Some(&room.room_id)).await?;
+    assert!(
+        alice
+            .snapshot()
+            .blocked_users
+            .iter()
+            .all(|u| u.usr_id != bob_me.usr_id),
+        "select_room must refresh blocked_users"
+    );
+    bob.send_message(&room.room_id, "after-unblock", None)
+        .await?;
+    until(&alice, "alice receives bob's post-unblock message", |s| {
+        bodies(s).contains(&Some("after-unblock".into()))
+    })
+    .await?;
+
+    alice.shutdown().await?;
+    bob.shutdown().await?;
+    server.shutdown().await?;
+    Ok(())
+}

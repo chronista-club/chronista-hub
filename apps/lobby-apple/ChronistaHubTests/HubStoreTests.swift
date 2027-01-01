@@ -462,7 +462,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_me",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         state.snapshot.orgs = [
             AppleOrganization(
@@ -699,7 +702,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "auth0|mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         expState.snapshot.rooms = [stdRoom, extraRoom, dmRoom]
         expState.snapshot.machines = [
@@ -776,7 +782,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         state.snapshot.myPresence = nil
         store.applyHostState(state)
@@ -802,7 +811,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: nil,
             creoSub: "sub_new",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         newUserStore.applyHostState(newUserState)
         XCTAssertTrue(newUserStore.needsHandleOnboarding, "logged-in user without @handle must enter Step 2 onboarding")
@@ -862,7 +874,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         state.snapshot.orgs = [
             AppleOrganization(
@@ -1000,7 +1015,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         let room = AppleRoom(
             roomId: "rm_1",
@@ -1183,7 +1201,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: nil,
             creoSub: "sub_onboard",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         store.applyHostState(state)
         XCTAssertTrue(store.needsHandleOnboarding)
@@ -1820,7 +1841,10 @@ final class HubStoreTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         store.applyHostState(loggedIn)
         store.showDeleteAccount = true
@@ -1895,6 +1919,170 @@ final class HubStoreTests: XCTestCase {
         XCTAssertNil(store.deleteAccountError)
         XCTAssertEqual(store.notice?.tone, .error)
         XCTAssertTrue(store.notice?.text.contains("cursors.json") == true)
+        await store.shutdown()
+    }
+
+    func testTermsGateOnboardingAndModerationReportBlockFlows() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: dir.path))
+        try await Task.sleep(nanoseconds: 50_000_000)
+
+        var state = store.hostState
+        state.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        state.snapshot.connection = .connected
+
+        // 1. Legacy server without requiredTermsVersion does NOT trigger gate.
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
+        )
+        store.applyHostState(state)
+        XCTAssertFalse(store.needsTermsAgreement)
+
+        // 2. Matching termsVersion passes gate; mismatched triggers gate.
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil,
+            termsAcceptedAt: "2027-01-01T00:00:00Z",
+            termsVersion: "1.0",
+            requiredTermsVersion: "1.0"
+        )
+        store.applyHostState(state)
+        XCTAssertFalse(store.needsTermsAgreement)
+
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: nil,
+            displayName: nil,
+            canonicalPath: nil,
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: "1.0"
+        )
+        store.applyHostState(state)
+        XCTAssertTrue(store.needsHandleOnboarding)
+        XCTAssertTrue(store.needsTermsAgreement)
+
+        // 3. claimInitialHandle refuses without termsAcceptedDraft, then accepts BEFORE claim.
+        var calls: [String] = []
+        store.acceptTermsOverride = { ver in calls.append("accept:\(ver ?? "nil")") }
+        store.claimInitialHandleOverride = { h in calls.append("claim:\(h)") }
+        store.handleDraft = "mako-test"
+        store.termsAcceptedDraft = false
+        store.claimInitialHandle()
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(calls, [])
+        XCTAssertEqual(store.notice?.tone, .error)
+
+        store.termsAcceptedDraft = true
+        store.claimInitialHandle()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(calls, ["accept:1.0", "claim:mako-test"])
+
+        // 4. acceptTerms() standalone calls override with requiredTermsVersion.
+        calls.removeAll()
+        store.termsAcceptedDraft = true
+        store.acceptTerms()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(calls, ["accept:1.0"])
+
+        // 5. Reporting hides message immediately and offers blocking human sender.
+        state.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil,
+            termsAcceptedAt: "2027-01-01T00:00:00Z",
+            termsVersion: "1.0",
+            requiredTermsVersion: "1.0"
+        )
+        let msgBob = AppleRoomMessage(
+            msgId: "msg_bob",
+            roomId: "rm_1",
+            seq: 1,
+            senderKind: .human,
+            senderId: "usr_bob",
+            body: "bad",
+            target: nil,
+            deleted: false,
+            createdAt: "2027-01-01T00:00:00Z",
+            deletedAt: nil,
+            senderHandle: "bob"
+        )
+        let msgCarol = AppleRoomMessage(
+            msgId: "msg_carol",
+            roomId: "rm_1",
+            seq: 2,
+            senderKind: .human,
+            senderId: "usr_carol",
+            body: "hello",
+            target: nil,
+            deleted: false,
+            createdAt: "2027-01-01T00:00:01Z",
+            deletedAt: nil,
+            senderHandle: "carol"
+        )
+        let activeRoom = AppleActiveRoom(
+            roomId: "rm_1",
+            messages: [msgBob, msgCarol],
+            lastSeq: 2,
+            readSeq: 2,
+            subscribed: true
+        )
+        state.snapshot.activeRoom = activeRoom
+        state.snapshot.blockedUsers = [
+            AppleBlockedUser(usrId: "usr_carol", handle: "carol", displayName: "Carol", createdAt: "t")
+        ]
+        store.applyHostState(state)
+        XCTAssertEqual(store.visibleMessages(for: activeRoom).map(\.msgId), ["msg_bob"])
+
+        store.reportMessageOverride = { roomId, msgId, reason, _ in
+            calls.append("report:\(roomId):\(msgId):\(reason)")
+            return AppleReportReceipt(reportId: "rpt_1", status: "open", createdAt: "t", duplicate: false)
+        }
+        let callsBefore = calls.count
+        store.openReportMessage(msgBob, senderLabel: "@bob")
+        store.reportDetailDraft = String(repeating: "あ", count: 1001)
+        store.submitReport()
+        XCTAssertEqual(store.notice?.tone, .error)
+        XCTAssertEqual(store.notice?.text, "補足は 1,000 文字以内で入力してください。")
+        XCTAssertEqual(calls.count, callsBefore)
+        store.reportDetailDraft = ""
+        store.submitReport()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(store.visibleMessages(for: activeRoom), [])
+        XCTAssertNil(store.reportTarget)
+        XCTAssertNil(store.postReportBlockCandidate)
+        store.consumePendingPostReportBlockCandidate()
+        XCTAssertEqual(store.postReportBlockCandidate?.usrId, "usr_bob")
+
+        store.blockUserOverride = { usr in calls.append("block:\(usr)") }
+        store.unblockUserOverride = { usr in calls.append("unblock:\(usr)") }
+        store.blockUser(usrId: "usr_bob", label: "@bob")
+        store.unblockUser(usrId: "usr_carol")
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertTrue(calls.contains("block:usr_bob"))
+        XCTAssertTrue(calls.contains("unblock:usr_carol"))
         await store.shutdown()
     }
 }

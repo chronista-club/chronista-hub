@@ -161,6 +161,10 @@ describe("room events", () => {
     expect(classifyRoomEvent({ msgId: "m", roomId: "rm", seq: 3, body: "x", deleted: false }).kind).toBe(
       "message",
     );
+    expect(classifyRoomEvent({ roomId: "rm", reason: "block_changed" })).toEqual({
+      kind: "visibility_changed",
+      roomId: "rm",
+    });
     expect(classifyRoomEvent({ roomId: "rm" }).kind).toBe("revoked");
     expect(classifyRoomEvent({ nope: 1 }).kind).toBe("unknown");
   });

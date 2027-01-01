@@ -73,6 +73,10 @@ pub struct UserEntry {
     pub creo_sub: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub handle_changed_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms_accepted_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terms_version: Option<String>,
     pub account_type: String,
 }
 

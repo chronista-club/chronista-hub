@@ -772,6 +772,147 @@ async function ownersCreateFieldsAndVisitorsDiveFromVenuePage() {
 	dispose();
 }
 
+async function blockingHidesPresenceImmediatelyAndUnblockingRestoresIt() {
+	history.replaceState(null, "", "/@bob");
+	let blocked = false;
+	const presenceCard = {
+		kind: "human",
+		id: "usr_bob",
+		owner: "usr_bob",
+		visibility: "public",
+		summary: { statusText: "作業中" },
+		liveness: "connected",
+		updatedAt: 1,
+	};
+	const h = await harness(
+		{ ...CFG, route: { page: "frontdoor", handle: "bob" } },
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({ publishers: [] }),
+			ListBlockedUsers: () => ({
+				blockedUsers: blocked
+					? [{ usrId: "usr_bob", handle: "bob", displayName: "Bob", createdAt: "t" }]
+					: [],
+			}),
+			GetFrontDoor: () =>
+				door({
+					usrId: "usr_bob",
+					handle: "bob",
+					displayName: "Bob",
+					accountType: "user",
+					canonicalPath: "/@bob",
+					isFollowing: !blocked,
+					followerCount: blocked ? 0 : 1,
+					presence: blocked ? [] : [presenceCard],
+					toggles: {
+						allowFollow: true,
+						showPublicRooms: false,
+						allowDirectContact: true,
+						showPresence: true,
+						showActivity: false,
+					},
+				}),
+			BlockUser: () => {
+				blocked = true;
+				return { usrId: "usr_bob", handle: "bob", displayName: "Bob", createdAt: "t" };
+			},
+			UnblockUser: () => {
+				blocked = false;
+				return { unblocked: true };
+			},
+		},
+		{ token },
+	);
+	const dispose = mount(h.session);
+	await tick(8);
+	assert($$('[data-testid="presence-card"]').length === 1, "presence visible before block");
+	const beforeCount = h.hub.count("GetFrontDoor");
+	await click('[data-testid="door-block"]');
+	await tick(8);
+	assert($$('[data-testid="presence-card"]').length === 0, "presence hidden immediately after block");
+	assert(h.hub.count("GetFrontDoor") > beforeCount, "GetFrontDoor refetched after block");
+	const midCount = h.hub.count("GetFrontDoor");
+	await click('[data-testid="door-block"]');
+	await tick(8);
+	assert($$('[data-testid="presence-card"]').length === 1, "presence restored after unblock");
+	assert(h.hub.count("GetFrontDoor") > midCount, "GetFrontDoor refetched after unblock");
+	dispose();
+}
+
+async function remoteVisibilityChangedHidesPresenceOnFrontDoor() {
+	history.replaceState(null, "", "/@bob#center");
+	let blocked = false;
+	const presenceCard = {
+		kind: "human",
+		id: "usr_bob",
+		owner: "usr_bob",
+		visibility: "public",
+		summary: { statusText: "作業中" },
+		liveness: "connected",
+		updatedAt: 1,
+	};
+	const h = await harness(
+		{ ...CFG, route: { page: "frontdoor", handle: "bob" } },
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({ publishers: [] }),
+			ListBlockedUsers: () => ({ blockedUsers: [] }),
+			ResolveRoom: () => ({ ...CENTER, roomId: "rm_bobcenter", ownerHandle: "bob" }),
+			GetFrontDoor: () =>
+				door({
+					usrId: "usr_bob",
+					handle: "bob",
+					displayName: "Bob",
+					accountType: "user",
+					canonicalPath: "/@bob",
+					isFollowing: false,
+					followerCount: 0,
+					publicRooms: [
+						{
+							...CENTER,
+							roomId: "rm_bobcenter",
+							slug: "center",
+							name: "Center",
+							ownerHandle: "bob",
+						},
+					],
+					presence: blocked ? [] : [presenceCard],
+					toggles: {
+						allowFollow: true,
+						showPublicRooms: true,
+						allowDirectContact: true,
+						showPresence: true,
+						showActivity: false,
+					},
+				}),
+			__messages: () => (blocked ? [] : [msg(1, "hello")]),
+		},
+		{ token },
+	);
+	const dispose = mount(h.session);
+	await tick(8);
+	assert(
+		$$('[data-testid="presence-card"]').length === 1,
+		"presence visible before remote visibility_changed",
+	);
+	const beforeCount = h.hub.count("GetFrontDoor");
+	blocked = true;
+	h.hub.subscriptions[0].push({
+		kind: "visibility_changed",
+		roomId: "rm_bobcenter",
+	});
+	await tick(8);
+	assert(
+		h.hub.count("GetFrontDoor") > beforeCount,
+		"GetFrontDoor refetched on remote visibility_changed",
+	);
+	assert(
+		$$('[data-testid="presence-card"]').length === 0,
+		"presence hidden after remote visibility_changed",
+	);
+	dispose();
+}
+
 export async function runSuite() {
 	await guestSeesTheFrontDoorAndTheCenterStream();
 	await sectionsThatAreOffAreNotDrawn();
@@ -782,4 +923,6 @@ export async function runSuite() {
 	await aPendingActionWaitsWhileTheProfileCannotBeRead();
 	await thePersonaStandsAtTheFrontDoorOnlyWhenSet();
 	await ownersCreateFieldsAndVisitorsDiveFromVenuePage();
+	await blockingHidesPresenceImmediatelyAndUnblockingRestoresIt();
+	await remoteVisibilityChangedHidesPresenceOnFrontDoor();
 }

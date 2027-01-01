@@ -3,9 +3,9 @@
 use std::collections::BTreeMap;
 
 use chronista_hub_sdk::{
-    Audience, ClubFieldSummary, DiscoveredNode, FieldLiveness, FieldRecord, HumanSummary, Invite,
-    Liveness, MachineSummary, MeProfile, Organization, PresenceCard, PresenceKind, PresenceSummary,
-    Room, RoomMessage, Visibility,
+    Audience, BlockedUser, ClubFieldSummary, DiscoveredNode, FieldLiveness, FieldRecord,
+    HumanSummary, Invite, Liveness, MachineSummary, MeProfile, Organization, PresenceCard,
+    PresenceKind, PresenceSummary, Room, RoomMessage, Visibility,
 };
 use serde::{Deserialize, Serialize};
 
@@ -98,6 +98,8 @@ pub struct LobbySnapshot {
     pub fields: Vec<FieldEntry>,
     #[serde(default)]
     pub field_records: Vec<FieldRecord>,
+    #[serde(default)]
+    pub blocked_users: Vec<BlockedUser>,
     pub my_presence: Option<DesiredPresence>,
     #[serde(default)]
     pub front_door_show_presence: Option<bool>,
@@ -244,6 +246,12 @@ impl Roster {
             PresenceKind::Machine => self.machines.retain(|_, e| e.id != id),
             PresenceKind::ClubField => self.fields.retain(|_, e| e.id != id),
         }
+    }
+
+    pub(crate) fn remove_by_owner(&mut self, owner: &str) {
+        self.humans.retain(|_, e| e.owner != owner);
+        self.machines.retain(|_, e| e.owner != owner);
+        self.fields.retain(|_, e| e.owner != owner);
     }
 
     pub(crate) fn humans(&self) -> Vec<HumanEntry> {

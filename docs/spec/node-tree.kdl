@@ -932,9 +932,9 @@ room-mailbox {
         // 0.11.0 (spec 04): ResolveRoom / ListMessages / SubscribeRoom は公開 standard Room なら未ログインでも読める（guest-read）
         request "ListRooms" description="Authenticated direct and organization memberships; rooms/invites"
         request "SendMessage" description="room_id/body/target?/as_machine?。active membership必須。Machineはさらにverified+在籍+owner_user一致"
-        request "ListMessages" auth="guest-read" description="room_id/after_seq?/limit?。messages/hasMore/lastSeq。公開 standard Room は未ログインも可"
+        request "ListMessages" auth="guest-read" description="room_id/after_seq?/limit?。messages/hasMore/lastSeq（ブロック中は可視最新 seq）。公開 standard Room は未ログインも可"
         request "DeleteMessage" description="room_id/msg_id/as_machine?。現在アクセス+送信者本人(Machine発言はsender_owner一致)または管理者"
-        request "SubscribeRoom" auth="guest-read" description="room_id/after_seq?。公開 standard Room は未ログインも可（非公開化で revoked）。最大200件snapshot応答、残りcatch-upと新着message/message_deleted Event、権限失効revokedで終了"
+        request "SubscribeRoom" auth="guest-read" description="room_id/after_seq?。公開 standard Room は未ログインも可（非公開化で revoked）。最大200件snapshot応答、残りcatch-upと新着message/message_deleted Event、ブロック集合変化時はcursorを戻さず visibility_changed { roomId, reason: 'block_changed' } Event、権限失効revokedで終了。ブロック中のlastSeqは可視最新 seq"
         // 0.10.0: HTTP /v1/orgs/*・/v1/rooms/* と同じ認可・検証・トランザクション（spec 03）。membership 変更は購読を再評価させる
         request "CreateOrg" description="handle/display_name?。個人 handle 必須・所有上限 3・display_name 100 文字。Organization(role=owner)"
         request "ListOrgs" description="orgs(role 付き)/invites"
@@ -977,8 +977,8 @@ front-door {
 }
 
 account {
-    unison-channel "account" protocol-version="0.20.0" auth="user-jwt" {
-        request "GetMe" description="GET /v1/me と同じ MeProfile（usrId/handle/displayName/canonicalPath/creoSub/handleChangedAt/reservedHandle）"
+    unison-channel "account" protocol-version="0.21.0" auth="user-jwt" {
+        request "GetMe" description="GET /v1/me と同じ MeProfile（usrId/handle/displayName/canonicalPath/creoSub/handleChangedAt/reservedHandle/termsAcceptedAt/termsVersion/requiredTermsVersion）"
         request "UpdateDisplayName" description="display_name(string|null 必須)。trim 後の空はなし、80 Unicode scalar values まで"
         request "ClaimInitialHandle" description="handle。handle 未取得の本人だけ。同じ handle は冪等、別 handle は改名せず拒否（改名は ChangeHandle）"
         // 0.12.0 (spec 05): Web /settings を Unison だけで賄う
@@ -990,7 +990,16 @@ account {
         request "DeletePersona" description="冪等。{ removed, persona: null }"
         // 0.20.0 (STORE-1): Hub アカウント・個人データ削除（共通 Creo ID 本体は維持）
         request "DeleteAccount" description="Hub 側の user 行と個人データを削除・匿名化（共通 Creo ID 本体は保持）。Org は他メンバーがいれば最古の admin→member へ owner 自動継承、単独なら配下ごと自動削除。direct Room 匿名化・performer LIVE 除去・削除前接続フェンス付き。再送は冪等"
+        // 0.21.0 (STORE-2): UGC モデレーション（利用規約同意・双方向ブロック・通報・基本フィルタ）
+        request "AcceptTerms" description="利用規約への同意記録（version 省略時は現行版、不一致は拒否）。HTTP POST /v1/me/terms と共通"
+        request "BlockUser" description="個人ユーザーの双方向ブロック。mutual follow と保留中招待を削除し、メッセージ・Presence を遮断、DM・招待・Follow を拒否。HTTP POST /v1/me/blocks と共通"
+        request "UnblockUser" description="ブロック解除（冪等）。HTTP DELETE /v1/me/blocks/{user} と共通"
+        request "ListBlockedUsers" description="ブロック中のユーザー一覧（新しい順）。HTTP GET /v1/me/blocks と共通"
+        request "ReportContent" description="メッセージ・ユーザーの通報（DB 確認済み snapshot、自己通報拒否、重複 open 冪等、1h 上限 20）。本文抜きの警告ログ + 任意 Webhook。HTTP POST /v1/reports と共通"
     }
+    // 0.21.0 (STORE-2): migration 023_ugc_moderation.surql
+    storage "user_block" key="[blocker_user, blocked_user]" description="ユーザー単位ブロック（双方向効果）"
+    storage "abuse_report" key="report_id" description="UGC 通報（admin GET /v1/admin/reports, PATCH /v1/admin/reports/{report_id}）"
     // spec 06 / design 08。migration 018_user_persona.surql
     storage "user_persona" key="usr_id" description="CreoPersona v1 の正規化済み JSON 文字列（16384 文字まで）。読み出し時に再検証"
     web "GET /persona" description="CreoPersona の受け皿。未ログインでも編集・JSON コピー・?p= で持ち帰り。HUB_CLIENT_ID 未設定でも 200"

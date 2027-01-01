@@ -30,7 +30,10 @@ final class HubDisplayNamesTests: XCTestCase {
             canonicalPath: nil,
             creoSub: nil,
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
     }
 

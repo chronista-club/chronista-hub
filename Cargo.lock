@@ -999,6 +999,7 @@ dependencies = [
  "futures-channel",
  "futures-util",
  "http-body-util",
+ "icu_properties",
  "jsonwebtoken 9.3.1",
  "rand 0.9.5",
  "reqwest 0.12.28",

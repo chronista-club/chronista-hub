@@ -87,7 +87,7 @@ DB 本文は空文字、target は NONE に消し、JSON body/target は null、
 | `GET /v1/rooms/{room}/events?after_seq=N` | SSE snapshot、message、message_deleted、revoked |
 
 limit は 1..=200。範囲外や不正な入力は 400、未認証は 401、現在アクセス権なしは 403、
-Room/メッセージ不在は 404。lastSeq は Room の最新採番でありページ末尾とは異なる。
+Room/メッセージ不在は 404。lastSeq は通常 Room の最新採番でありページ末尾とは異なる（ただし呼び出し手に有効な `user_block` がある場合、非表示投稿の件数漏れと消せない未読を防ぐため可視メッセージ基準の最新 seq を返す）。
 次ページは返された最後のメッセージの seq を使う。
 
 削除は現在の Room アクセスを前提に、Human 送信者本人、Machine 発言の送信時所有アカウント（`sender_owner`、未設定の過去行は不可）に一致する人またはその Org メンバー、
@@ -111,6 +111,7 @@ Unison protocol 0.9.0 の `rooms` チャネルは認証済み user principal を
 
 Unison の入力は snake_case（room_id、after_seq、msg_id、as_machine）、応答は HTTP と同じ camelCase。
 `SubscribeRoom` は専用チャネルで snapshot 応答後、message / message_deleted Event を受け取る。
+呼び出し手の双方向 `user_block` 集合が変わった場合は、cursor を巻き戻さず未送信 `pending` も捨てずに `visibility_changed` `{roomId,reason:"block_changed"}` Event を送る（クライアント側はブロック一覧と履歴を再取得して差し替える）。
 HTTP/Unison とも、退出・除名・非公開化・Room 削除後は配送前に現在権限を再検査し、
 `revoked` `{roomId}` を送って終了する。DB 障害時も古い権限を使わず接続を閉じる。
 コミット後の購読再評価を保証し、既にソケットへ渡したデータの到着時刻は保証しない。
@@ -120,3 +121,4 @@ HTTP/Unison とも、退出・除名・非公開化・Room 削除後は配送前
 - 2026-12-09: PR 2-1 の境界と PR 2-2 の範囲を定義。
 - 2026-12-09: PR 2-2 の永続郵便受け、HTTP/SSE・Unison、共通 Rust SDK を Active 化。
 - 2026-12-27: protocol 0.16.0 で Machine 発言の `senderHandle` と `GetRoom.machineHandles`、およびマシン単位宛先ヒント `agent@<machine_handle>` を定義（`mem_1CiRN68B4vBZQ8exNaPVyi`）。
+- 2027-01-01: STORE-2（`user_block`）に伴い、ブロック集合変化時の非巻き戻し `visibility_changed` Event とブロック中の可視 `lastSeq` 契約を追記。

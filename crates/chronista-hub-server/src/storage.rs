@@ -1,12 +1,14 @@
 mod account;
 pub use account::DeleteAccountOutcome;
 mod mailbox;
+pub(crate) use mailbox::RoomMessageWithOwner;
 pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, RoomMessage};
 mod display;
 mod rooms;
 pub use rooms::{MAX_OWNED_ORGS, MembershipScope, Room, RoomFault, RoomOptions, RoomPatch};
 mod fields;
 mod front_door;
+mod moderation;
 mod persona;
 pub use fields::{
     FieldPatch, FieldRow, NewField, validate_field_description, validate_field_title,
@@ -14,6 +16,10 @@ pub use fields::{
 pub use front_door::{
     ActivityItem, ActivityPage, FrontSettings, FrontSettingsPatch, MAX_ACTIVITY_LIMIT, PinnedLink,
     valid_activity_kind, valid_item_key,
+};
+pub use moderation::{
+    AbuseReport, BlockedUser, MAX_REPORT_DETAIL_CHARS, MAX_REPORTS_PER_HOUR, REPORT_REASONS,
+    REPORT_STATUSES, ReportInput, ReportUpdate,
 };
 
 // SurrealDB の id は予約名なので、product の resource id は rid に保持する。
@@ -1203,6 +1209,10 @@ struct UserRow {
     creo_sub: Option<String>,
     #[serde(default)]
     handle_changed_at: Option<String>,
+    #[serde(default)]
+    terms_accepted_at: Option<String>,
+    #[serde(default)]
+    terms_version: Option<String>,
     account_type: String,
 }
 
@@ -1217,6 +1227,8 @@ fn rows_to_users(rows: Vec<Value>) -> anyhow::Result<Vec<UserEntry>> {
                 display_name: r.display_name,
                 creo_sub: r.creo_sub,
                 handle_changed_at: r.handle_changed_at,
+                terms_accepted_at: r.terms_accepted_at,
+                terms_version: r.terms_version,
                 account_type: r.account_type,
             })
         })

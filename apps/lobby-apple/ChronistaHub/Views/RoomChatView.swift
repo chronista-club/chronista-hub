@@ -19,6 +19,25 @@ struct RoomChatView: View {
                 RoomDetailSheet(store: store)
                     .hubTheme(store.currentThemeSelection)
             }
+            .confirmationDialog(
+                "このユーザーをブロックしますか？",
+                isPresented: Binding(
+                    get: { store.pendingBlockTarget != nil },
+                    set: { if !$0 { store.pendingBlockTarget = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let candidate = store.pendingBlockTarget {
+                    Button("\(candidate.label) をブロック", role: .destructive) {
+                        store.blockUser(usrId: candidate.usrId, label: candidate.label)
+                    }
+                }
+                Button("キャンセル", role: .cancel) {
+                    store.pendingBlockTarget = nil
+                }
+            } message: {
+                Text("相手からのメッセージ・DM・招待・在席表示を双方向で遮断します。")
+            }
         } else {
             VStack {
                 Spacer()
@@ -60,9 +79,10 @@ struct RoomChatView: View {
     }
 
     private func messagesTimeline(_ active: AppleActiveRoom) -> some View {
-        ScrollViewReader { proxy in
+        let visible = store.visibleMessages(for: active)
+        return ScrollViewReader { proxy in
             ScrollView {
-                if active.messages.isEmpty {
+                if visible.isEmpty {
                     VStack {
                         Text("メッセージはまだありません")
                             .creoText(.bodyHelper)
@@ -72,7 +92,7 @@ struct RoomChatView: View {
                     .frame(maxWidth: .infinity)
                 } else {
                     LazyVStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                        ForEach(active.messages, id: \.seq) { msg in
+                        ForEach(visible, id: \.seq) { msg in
                             messageRow(msg)
                                 .id(msg.seq)
                         }
@@ -80,14 +100,14 @@ struct RoomChatView: View {
                     .padding(CreoUITokens.spacingM)
                 }
             }
-            .onChange(of: active.messages.last?.seq) { _, lastSeq in
+            .onChange(of: visible.last?.seq) { _, lastSeq in
                 guard let lastSeq else { return }
                 withAnimation(.easeOut(duration: 0.2)) {
                     proxy.scrollTo(lastSeq, anchor: .bottom)
                 }
             }
             .onAppear {
-                if let lastSeq = active.messages.last?.seq {
+                if let lastSeq = visible.last?.seq {
                     proxy.scrollTo(lastSeq, anchor: .bottom)
                 }
             }
@@ -95,7 +115,10 @@ struct RoomChatView: View {
     }
 
     private func messageRow(_ msg: AppleRoomMessage) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let label = senderDisplay(for: msg)
+        let canModerate = store.canModerateMessage(msg)
+        let blockTarget = store.blockCandidate(for: msg, senderLabel: label)
+        return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: CreoUITokens.spacingXs) {
                 Text("#\(msg.seq)")
                     .creoText(.bodyCaption)
@@ -105,7 +128,7 @@ struct RoomChatView: View {
                     CreoBadge("Machine", variant: .info, size: .s)
                 }
 
-                Text(senderDisplay(for: msg))
+                Text(label)
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textSecondary)
 
@@ -118,6 +141,25 @@ struct RoomChatView: View {
                 if store.canDeleteMessage(msg) {
                     CreoButton("削除", variant: .ghost, size: .s) {
                         store.deleteMessage(msg)
+                    }
+                }
+
+                if canModerate {
+                    CreoMenu {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 13, weight: .semibold))
+                            .foregroundStyle(theme.textTertiary)
+                            .frame(minWidth: 32, minHeight: 32)
+                            .accessibilityLabel("メッセージの操作")
+                    } content: {
+                        CreoMenuItem("通報") {
+                            store.openReportMessage(msg, senderLabel: label)
+                        }
+                        if let blockTarget {
+                            CreoMenuItem("ブロック", variant: .destructive) {
+                                store.pendingBlockTarget = blockTarget
+                            }
+                        }
                     }
                 }
             }
@@ -141,6 +183,22 @@ struct RoomChatView: View {
                 .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
         )
         .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
+        .contextMenu {
+            if canModerate {
+                Button {
+                    store.openReportMessage(msg, senderLabel: label)
+                } label: {
+                    Label("通報", systemImage: "flag")
+                }
+                if let blockTarget {
+                    Button(role: .destructive) {
+                        store.pendingBlockTarget = blockTarget
+                    } label: {
+                        Label("ブロック", systemImage: "hand.raised")
+                    }
+                }
+            }
+        }
     }
 
     private func senderDisplay(for msg: AppleRoomMessage) -> String {

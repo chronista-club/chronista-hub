@@ -257,9 +257,30 @@ export function LobbySurface(props: LobbySurfaceProps) {
   const [onboardingDisplayNameDraft, setOnboardingDisplayNameDraft] =
     createSignal("");
   const [isClaimingHandle, setIsClaimingHandle] = createSignal(false);
+  const [termsAcceptedDraft, setTermsAcceptedDraft] = createSignal(false);
+  const [isAcceptingTerms, setIsAcceptingTerms] = createSignal(false);
   const [isLoggingOut, setIsLoggingOut] = createSignal(false);
   const [editingDisplayName, setEditingDisplayName] = createSignal(false);
   const [displayNameDraft, setDisplayNameDraft] = createSignal("");
+
+  // UGC moderation (STORE-2 / Guideline 1.2)
+  const [hiddenReportedMsgIds, setHiddenReportedMsgIds] = createSignal<
+    Set<string>
+  >(new Set());
+  const [reportTarget, setReportTarget] = createSignal<
+    | { kind: "message"; roomId: string; msgId: string; senderLabel: string; senderUsrId: string | null }
+    | { kind: "user"; usrId: string; label: string }
+    | null
+  >(null);
+  const [reportReason, setReportReason] = createSignal<
+    "spam" | "harassment" | "hate_speech" | "inappropriate" | "illegal" | "other"
+  >("inappropriate");
+  const [reportDetail, setReportDetail] = createSignal("");
+  const [isSubmittingReport, setIsSubmittingReport] = createSignal(false);
+  const [postReportBlockCandidate, setPostReportBlockCandidate] = createSignal<{
+    usrId: string;
+    label: string;
+  } | null>(null);
 
   // Door / presence & unified profile popover drafts
   const [statusDraft, setStatusDraft] = createSignal("");
@@ -986,6 +1007,130 @@ export function LobbySurface(props: LobbySurfaceProps) {
       Boolean(me()) &&
       !me()!.handle,
   );
+  const needsTermsAgreement = createMemo(() => {
+    const profile = me();
+    return Boolean(
+      hostState().auth.status === "loggedIn" &&
+        profile?.requiredTermsVersion &&
+        profile.termsVersion !== profile.requiredTermsVersion,
+    );
+  });
+  const blockedUserIds = createMemo(
+    () => new Set((snapshot().blockedUsers ?? []).map((u) => u.usrId)),
+  );
+  const visibleActiveMessages = createMemo(() => {
+    const hidden = hiddenReportedMsgIds();
+    const blocked = blockedUserIds();
+    return (activeRoom()?.messages ?? []).filter((m) => {
+      if (hidden.has(m.msgId)) return false;
+      if (m.senderKind === "human" && blocked.has(m.senderId)) return false;
+      return true;
+    });
+  });
+  const canModerateMessage = (msg: RoomMessage): boolean => {
+    if (msg.deleted) return false;
+    const myId = me()?.usrId;
+    if (!myId) return false;
+    if (msg.senderKind === "human") {
+      return msg.senderId !== myId && msg.senderId !== "deleted";
+    }
+    return !ownedMachines().some((w) => w.id === msg.senderId);
+  };
+  const openExternalLegal = (path: "/terms" | "/privacy" | "/support") => {
+    void props.bridge.send({
+      cmd: "openExternal",
+      url: `https://hub.anycreative.tech${path}`,
+    });
+  };
+  const submitAcceptTerms = async () => {
+    if (!termsAcceptedDraft() || isAcceptingTerms() || logoutInFlight) return;
+    setIsAcceptingTerms(true);
+    setNotice(null);
+    try {
+      const res = await props.bridge.send({
+        cmd: "acceptTerms",
+        version: me()?.requiredTermsVersion ?? undefined,
+      });
+      if (res.ok) {
+        setTermsAcceptedDraft(false);
+      }
+    } finally {
+      setIsAcceptingTerms(false);
+    }
+  };
+  const submitReport = async (ev: Event) => {
+    ev.preventDefault();
+    const target = reportTarget();
+    if (!target || isSubmittingReport()) return;
+    setIsSubmittingReport(true);
+    const detail = reportDetail().trim() || null;
+    try {
+      if (target.kind === "message") {
+        const res = await props.bridge.send({
+          cmd: "reportMessage",
+          roomId: target.roomId,
+          msgId: target.msgId,
+          reason: reportReason(),
+          detail,
+        });
+        if (res.ok) {
+          setHiddenReportedMsgIds((prev) => new Set([...prev, target.msgId]));
+          if (reportTarget() === target) {
+            setReportTarget(null);
+            setReportDetail("");
+            if (
+              target.senderUsrId &&
+              !blockedUserIds().has(target.senderUsrId)
+            ) {
+              setPostReportBlockCandidate({
+                usrId: target.senderUsrId,
+                label: target.senderLabel,
+              });
+            }
+          }
+          setNotice({
+            tone: "info",
+            text: "通報を受け付けました（24時間以内に確認します）。",
+          });
+        }
+      } else {
+        const res = await props.bridge.send({
+          cmd: "reportUser",
+          user: target.usrId,
+          reason: reportReason(),
+          detail,
+        });
+        if (res.ok) {
+          if (reportTarget() === target) {
+            setReportTarget(null);
+            setReportDetail("");
+            if (!blockedUserIds().has(target.usrId)) {
+              setPostReportBlockCandidate({
+                usrId: target.usrId,
+                label: target.label,
+              });
+            }
+          }
+          setNotice({
+            tone: "info",
+            text: "通報を受け付けました（24時間以内に確認します）。",
+          });
+        }
+      }
+    } finally {
+      setIsSubmittingReport(false);
+    }
+  };
+  const triggerBlockUser = async (usrId: string, label: string) => {
+    const res = await props.bridge.send({ cmd: "blockUser", user: usrId });
+    if (res.ok) {
+      setPostReportBlockCandidate(null);
+      if (activeOtherProfile()?.id === usrId) {
+        setTopOverlay({ kind: "none" });
+      }
+      setNotice({ tone: "info", text: `${label} をブロックしました。` });
+    }
+  };
   createEffect(
     () => needsHandleOnboarding(),
     (onboarding) => {
@@ -1019,6 +1164,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
     claimInFlight = false;
     logoutInFlight = true;
     setIsClaimingHandle(false);
+    setTermsAcceptedDraft(false);
+    setIsAcceptingTerms(false);
+    setHiddenReportedMsgIds(new Set<string>());
+    setReportTarget(null);
+    setReportDetail("");
+    setPostReportBlockCandidate(null);
     setIsLoggingOut(true);
     setNotice(null);
     setTopOverlay({ kind: "none" });
@@ -1040,12 +1191,33 @@ export function LobbySurface(props: LobbySurfaceProps) {
     ) {
       return;
     }
+    if (needsTermsAgreement() && !termsAcceptedDraft()) {
+      setNotice({ tone: "error", text: "利用規約への同意が必要です。" });
+      return;
+    }
+    const mustAcceptTerms = needsTermsAgreement();
+    const requiredVersion = me()?.requiredTermsVersion ?? undefined;
     const displayName = onboardingDisplayNameDraft().trim();
     const gen = claimSessionGen;
     claimInFlight = true;
     setIsClaimingHandle(true);
     setNotice(null);
     try {
+      if (mustAcceptTerms) {
+        const termsRes = await props.bridge.send({
+          cmd: "acceptTerms",
+          version: requiredVersion,
+        });
+        if (
+          !termsRes.ok ||
+          gen !== claimSessionGen ||
+          hostState().auth.status !== "loggedIn" ||
+          logoutInFlight
+        ) {
+          return;
+        }
+        setTermsAcceptedDraft(false);
+      }
       const res = await props.bridge.send({
         cmd: "claimInitialHandle",
         handle: clean,
@@ -1575,6 +1747,32 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     <p class="lobby-auth-helper">
                       ログイン後に @handle を決めて利用を始めます
                     </p>
+                    <div class="lobby-inline-row" data-testid="login-legal-links">
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="login-terms-link"
+                        onClick={() => openExternalLegal("/terms")}
+                      >
+                        利用規約
+                      </button>
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="login-privacy-link"
+                        onClick={() => openExternalLegal("/privacy")}
+                      >
+                        プライバシー
+                      </button>
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="login-support-link"
+                        onClick={() => openExternalLegal("/support")}
+                      >
+                        サポート
+                      </button>
+                    </div>
                   </div>
                 }
               >
@@ -1597,8 +1795,75 @@ export function LobbySurface(props: LobbySurfaceProps) {
         }
       >
         <Show
-          when={!needsHandleOnboarding()}
+          when={!needsHandleOnboarding() && !needsTermsAgreement()}
           fallback={
+            <Show
+              when={needsHandleOnboarding()}
+              fallback={
+                <main
+                  class="lobby-onboarding-stage"
+                  data-testid="terms-agreement-stage"
+                >
+                  <section
+                    class="lobby-onboarding-card"
+                    aria-labelledby="lobby-terms-title"
+                  >
+                    <h1
+                      id="lobby-terms-title"
+                      class="lobby-onboarding-heading"
+                    >
+                      利用規約への同意
+                    </h1>
+                    <p class="lobby-onboarding-hint">
+                      不適切な投稿、嫌がらせ、差別的表現、違法コンテンツ、スパム行為は禁止です。通報された内容は 24 時間以内に確認し、必要に応じて削除・利用停止を行います。
+                    </p>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      data-testid="terms-stage-link"
+                      onClick={() => openExternalLegal("/terms")}
+                    >
+                      利用規約全文を読む（hub.anycreative.tech/terms） ↗
+                    </button>
+                    <label class="lobby-inline-row">
+                      <input
+                        type="checkbox"
+                        data-testid="terms-stage-checkbox"
+                        checked={termsAcceptedDraft()}
+                        onChange={(ev) =>
+                          setTermsAcceptedDraft(ev.currentTarget.checked)
+                        }
+                      />
+                      <span>利用規約に同意する</span>
+                    </label>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-primary lobby-btn-full lobby-btn-lg"
+                      data-testid="terms-stage-submit"
+                      disabled={
+                        !termsAcceptedDraft() ||
+                        isAcceptingTerms() ||
+                        isLoggingOut()
+                      }
+                      onClick={() => void submitAcceptTerms()}
+                    >
+                      同意してはじめる
+                    </button>
+                    <div class="lobby-onboarding-footer">
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="terms-stage-logout"
+                        disabled={isLoggingOut()}
+                        onClick={triggerLogout}
+                      >
+                        ログアウト
+                      </button>
+                    </div>
+                  </section>
+                </main>
+              }
+            >
             <main
               class="lobby-onboarding-stage"
               data-testid="handle-onboarding-stage"
@@ -1727,12 +1992,42 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     </p>
                   </div>
 
+                  <Show when={needsTermsAgreement()}>
+                    <div
+                      class="lobby-onboarding-field"
+                      data-testid="onboarding-terms-box"
+                    >
+                      <label class="lobby-inline-row">
+                        <input
+                          type="checkbox"
+                          data-testid="onboarding-terms-checkbox"
+                          checked={termsAcceptedDraft()}
+                          onChange={(ev) =>
+                            setTermsAcceptedDraft(ev.currentTarget.checked)
+                          }
+                        />
+                        <span>
+                          利用規約（不適切投稿・嫌がらせの禁止方針を含む）に同意する
+                        </span>
+                      </label>
+                      <button
+                        type="button"
+                        class="lobby-btn lobby-btn-quiet"
+                        data-testid="onboarding-terms-link"
+                        onClick={() => openExternalLegal("/terms")}
+                      >
+                        利用規約を読む（hub.anycreative.tech/terms） ↗
+                      </button>
+                    </div>
+                  </Show>
+
                   <button
                     type="submit"
                     class="lobby-btn lobby-btn-primary lobby-btn-full lobby-btn-lg"
                     data-testid="claim-handle-submit"
                     disabled={
                       !isHandleDraftValid() ||
+                      (needsTermsAgreement() && !termsAcceptedDraft()) ||
                       isClaimingHandle() ||
                       isLoggingOut()
                     }
@@ -1754,6 +2049,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                 </div>
               </section>
             </main>
+            </Show>
           }
         >
         <div
@@ -2637,7 +2933,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                         data-testid="room-messages"
                       >
                         <For
-                          each={activeRoom()?.messages ?? []}
+                          each={visibleActiveMessages()}
                           fallback={
                             <span class="lobby-muted">
                               メッセージはまだありません
@@ -2702,6 +2998,71 @@ export function LobbySurface(props: LobbySurfaceProps) {
                                   >
                                     削除
                                   </button>
+                                </Show>
+                                <Show when={canModerateMessage(msg)}>
+                                  <button
+                                    type="button"
+                                    class="lobby-btn lobby-btn-quiet"
+                                    data-testid={`report-msg-${msg.msgId}`}
+                                    onClick={() => {
+                                      setReportReason("inappropriate");
+                                      setReportDetail("");
+                                      setReportTarget({
+                                        kind: "message",
+                                        roomId: activeRoomId,
+                                        msgId: msg.msgId,
+                                        senderLabel: senderLabel(
+                                          msg,
+                                          me(),
+                                          hostState().activeRoomDetail
+                                            ?.roomId === msg.roomId
+                                            ? hostState().activeRoomDetail
+                                                ?.members
+                                            : [],
+                                          hostState().activeRoomDetail
+                                            ?.roomId === msg.roomId
+                                            ? hostState().activeRoomDetail
+                                                ?.machineHandles
+                                            : undefined,
+                                        ),
+                                        senderUsrId:
+                                          msg.senderKind === "human" &&
+                                          msg.senderId !== "deleted"
+                                            ? msg.senderId
+                                            : null,
+                                      });
+                                    }}
+                                  >
+                                    通報
+                                  </button>
+                                  <Show
+                                    when={
+                                      msg.senderKind === "human" &&
+                                      msg.senderId !== "deleted"
+                                    }
+                                  >
+                                    <button
+                                      type="button"
+                                      class="lobby-btn lobby-btn-quiet"
+                                      data-testid={`block-msg-sender-${msg.msgId}`}
+                                      onClick={() =>
+                                        void triggerBlockUser(
+                                          msg.senderId,
+                                          senderLabel(
+                                            msg,
+                                            me(),
+                                            hostState().activeRoomDetail
+                                              ?.roomId === msg.roomId
+                                              ? hostState().activeRoomDetail
+                                                  ?.members
+                                              : [],
+                                          ),
+                                        )
+                                      }
+                                    >
+                                      ブロック
+                                    </button>
+                                  </Show>
                                 </Show>
                               </div>
 
@@ -3530,6 +3891,39 @@ export function LobbySurface(props: LobbySurfaceProps) {
                               </button>
                             )}
                           </Show>
+                          <div class="lobby-inline-row">
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-quiet"
+                              data-testid="other-profile-report"
+                              onClick={() => {
+                                const label = humanIdentityLabel(identity());
+                                setTopOverlay({ kind: "none" });
+                                setReportReason("harassment");
+                                setReportDetail("");
+                                setReportTarget({
+                                  kind: "user",
+                                  usrId: entry().id,
+                                  label,
+                                });
+                              }}
+                            >
+                              通報
+                            </button>
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-quiet"
+                              data-testid="other-profile-block"
+                              onClick={() =>
+                                void triggerBlockUser(
+                                  entry().id,
+                                  humanIdentityLabel(identity()),
+                                )
+                              }
+                            >
+                              ブロック
+                            </button>
+                          </div>
                         </>
                       );
                     }}
@@ -3783,11 +4177,197 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     </div>
                   </Show>
                 </div>
+
+                <div
+                  class="lobby-profile-moderation"
+                  data-testid="self-blocked-users"
+                >
+                  <div class="lobby-inline-row">
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      data-testid="self-terms-link"
+                      onClick={() => openExternalLegal("/terms")}
+                    >
+                      利用規約
+                    </button>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      data-testid="self-privacy-link"
+                      onClick={() => openExternalLegal("/privacy")}
+                    >
+                      プライバシー
+                    </button>
+                    <button
+                      type="button"
+                      class="lobby-btn lobby-btn-quiet"
+                      data-testid="self-support-link"
+                      onClick={() => openExternalLegal("/support")}
+                    >
+                      サポート
+                    </button>
+                  </div>
+                  <Show when={(snapshot().blockedUsers ?? []).length > 0}>
+                    <div data-testid="self-blocked-list">
+                      <span class="lobby-exposure-meta">
+                        ブロック中 ({(snapshot().blockedUsers ?? []).length})
+                      </span>
+                      <For each={snapshot().blockedUsers ?? []}>
+                        {(bu) => (
+                          <div
+                            class="lobby-inline-row"
+                            data-testid={`self-blocked-item-${bu.usrId}`}
+                          >
+                            <span>
+                              {bu.displayName ??
+                                (bu.handle ? `@${bu.handle}` : bu.usrId)}
+                            </span>
+                            <button
+                              type="button"
+                              class="lobby-btn lobby-btn-quiet"
+                              data-testid={`self-unblock-${bu.usrId}`}
+                              onClick={() =>
+                                void props.bridge.send({
+                                  cmd: "unblockUser",
+                                  user: bu.usrId,
+                                })
+                              }
+                            >
+                              解除
+                            </button>
+                          </div>
+                        )}
+                      </For>
+                    </div>
+                  </Show>
+                </div>
               </Show>
             </div>
           </div>
         </Show>
         </Show>
+      </Show>
+
+      <Show when={reportTarget()} keyed>
+        {(target) => (
+          <div
+            class="lobby-modal-backdrop"
+            data-testid="report-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="通報"
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape" && !isSubmittingReport()) {
+                ev.stopPropagation();
+                setReportTarget(null);
+              }
+            }}
+          >
+            <form class="lobby-onboarding-card" onSubmit={submitReport}>
+              <h2 class="lobby-onboarding-heading">
+                {target.kind === "message"
+                  ? `メッセージを通報 (${target.senderLabel})`
+                  : `ユーザーを通報 (${target.label})`}
+              </h2>
+              <select
+                class="lobby-input"
+                data-testid="report-reason-select"
+                value={reportReason()}
+                onChange={(ev) =>
+                  setReportReason(
+                    ev.currentTarget.value as
+                      | "spam"
+                      | "harassment"
+                      | "hate_speech"
+                      | "inappropriate"
+                      | "illegal"
+                      | "other",
+                  )
+                }
+              >
+                <option value="spam">スパム・宣伝</option>
+                <option value="harassment">嫌がらせ・脅迫</option>
+                <option value="hate_speech">差別・ヘイト表現</option>
+                <option value="inappropriate">不適切なコンテンツ</option>
+                <option value="illegal">違法行為・権利侵害</option>
+                <option value="other">その他</option>
+              </select>
+              <textarea
+                class="lobby-input"
+                data-testid="report-detail-input"
+                rows={3}
+                maxlength={1000}
+                placeholder="補足（任意）"
+                value={reportDetail()}
+                onInput={(ev) => setReportDetail(ev.currentTarget.value)}
+              />
+              <div class="lobby-inline-row">
+                <button
+                  type="submit"
+                  class="lobby-btn lobby-btn-primary"
+                  data-testid="report-submit-btn"
+                  disabled={isSubmittingReport()}
+                >
+                  通報を送信
+                </button>
+                <button
+                  type="button"
+                  class="lobby-btn lobby-btn-quiet"
+                  disabled={isSubmittingReport()}
+                  onClick={() => {
+                    if (!isSubmittingReport()) setReportTarget(null);
+                  }}
+                >
+                  キャンセル
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </Show>
+
+      <Show when={postReportBlockCandidate()} keyed>
+        {(candidate) => (
+          <div
+            class="lobby-modal-backdrop"
+            data-testid="post-report-block-dialog"
+            role="dialog"
+            aria-modal="true"
+            aria-label="ブロック確認"
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape") {
+                ev.stopPropagation();
+                setPostReportBlockCandidate(null);
+              }
+            }}
+          >
+            <div class="lobby-onboarding-card">
+              <p>
+                {candidate.label} をブロックしますか？メッセージ・DM・招待・在席表示を遮断します。
+              </p>
+              <div class="lobby-inline-row">
+                <button
+                  type="button"
+                  class="lobby-btn lobby-btn-primary"
+                  data-testid="post-report-block-confirm"
+                  onClick={() =>
+                    void triggerBlockUser(candidate.usrId, candidate.label)
+                  }
+                >
+                  ブロックする
+                </button>
+                <button
+                  type="button"
+                  class="lobby-btn lobby-btn-quiet"
+                  onClick={() => setPostReportBlockCandidate(null)}
+                >
+                  今はしない
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
       </Show>
 
       <footer

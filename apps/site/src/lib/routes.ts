@@ -1,7 +1,7 @@
 // Action: mem_1Cia9FmTvcNxGrjezeosV9
 import type { Locale, LocalizedText } from '../content/schema'
 
-export type PortalRoutePath = '/' | '/guide' | '/privacy' | '/support'
+export type PortalRoutePath = '/' | '/guide' | '/terms' | '/privacy' | '/support'
 
 export interface PortalRouteMeta {
   path: PortalRoutePath
@@ -24,6 +24,14 @@ export const PORTAL_ROUTES: readonly PortalRouteMeta[] = [
     pageTitle: {
       ja: '使い方ガイド — Chronista Hub',
       en: 'Quick Start & Guide — Chronista Hub',
+    },
+  },
+  {
+    path: '/terms',
+    navLabel: { ja: '利用規約', en: 'Terms' },
+    pageTitle: {
+      ja: '利用規約 — Chronista Hub',
+      en: 'Terms of Use — Chronista Hub',
     },
   },
   {

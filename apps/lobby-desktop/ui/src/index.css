@@ -292,6 +292,26 @@ body,
   gap: 1.25rem;
 }
 
+.lobby-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1.5rem;
+  overflow-y: auto;
+  background: rgba(0, 0, 0, 0.5);
+}
+
+.lobby-modal-backdrop > .lobby-onboarding-card {
+  padding: 1.25rem;
+  border-radius: 0.75rem;
+  border: 1px solid var(--color-surface-border);
+  background: var(--color-surface-surface, var(--color-surface-bg-base));
+  box-shadow: 0 12px 32px rgba(0, 0, 0, 0.35);
+}
+
 .lobby-auth-hero {
   display: flex;
   flex-direction: column;

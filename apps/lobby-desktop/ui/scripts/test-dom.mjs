@@ -2176,6 +2176,142 @@ export async function runDomTests() {
           ) === "deleted",
           "senderLabel does not rewrite machine senderId=deleted to 退会済みユーザー",
         );
+
+        // STORE-2: Terms gate, message report/immediate local hide, and block/unblock.
+        {
+          const modRoot = document.createElement("div");
+          document.body.appendChild(modRoot);
+          const sentMod: any[] = [];
+          const listenersMod = new Set<(push: any) => void>();
+          let modState = createEmptyHostState();
+          modState.auth = { status: "loggedIn", error: null };
+          modState.snapshot.connection = { state: "connected" };
+          modState.snapshot.me = {
+            usrId: "usr_me",
+            handle: "me",
+            displayName: "Me",
+            canonicalPath: "/@me",
+            creoSub: "sub_me",
+            handleChangedAt: null,
+            reservedHandle: null,
+            termsAcceptedAt: null,
+            termsVersion: null,
+            requiredTermsVersion: "1.0",
+          };
+          const emitMod = (next: any) => {
+            modState = next;
+            for (const fn of listenersMod) fn({ kind: "state", state: modState });
+          };
+          const modBridge = {
+            getState: () => modState,
+            subscribe: (fn: (p: any) => void) => {
+              listenersMod.add(fn);
+              return () => listenersMod.delete(fn);
+            },
+            send: async (cmd: any) => {
+              sentMod.push(cmd);
+              if (cmd.cmd === "acceptTerms") {
+                emitMod({
+                  ...modState,
+                  snapshot: {
+                    ...modState.snapshot,
+                    me: {
+                      ...modState.snapshot.me!,
+                      termsAcceptedAt: "2027-01-01T00:00:00Z",
+                      termsVersion: "1.0",
+                    },
+                  },
+                });
+              }
+              return { ok: true, error: null };
+            },
+          };
+          const disposeMod = render(() => <LobbySurface bridge={modBridge} />, modRoot);
+          await tick();
+          assert(modRoot.querySelector('[data-testid="terms-agreement-stage"]'), "terms gate shown");
+          (modRoot.querySelector('[data-testid="terms-stage-checkbox"]') as HTMLInputElement).click();
+          await tick();
+          (modRoot.querySelector('[data-testid="terms-stage-submit"]') as HTMLElement).click();
+          await tick();
+          assert(sentMod.some((c) => c.cmd === "acceptTerms"), "acceptTerms sent");
+          assert(!modRoot.querySelector('[data-testid="terms-agreement-stage"]'), "terms gate cleared");
+
+          emitMod({
+            ...modState,
+            snapshot: {
+              ...modState.snapshot,
+              rooms: [
+                {
+                  roomId: "rm_mod",
+                  name: "mod",
+                  orgUser: null,
+                  createdBy: "usr_me",
+                  createdAt: "2027-01-01T00:00:00Z",
+                  kind: "standard",
+                },
+              ],
+              activeRoom: {
+                roomId: "rm_mod",
+                lastSeq: 2,
+                readSeq: 2,
+                subscribed: true,
+                messages: [
+                  {
+                    msgId: "msg_b",
+                    roomId: "rm_mod",
+                    seq: 1,
+                    senderKind: "human",
+                    senderId: "usr_bob",
+                    body: "bad text",
+                    target: null,
+                    deleted: false,
+                    createdAt: "2027-01-01T00:00:00Z",
+                    deletedAt: null,
+                    senderHandle: "bob",
+                  },
+                  {
+                    msgId: "msg_c",
+                    roomId: "rm_mod",
+                    seq: 2,
+                    senderKind: "human",
+                    senderId: "usr_carol",
+                    body: "blocked text",
+                    target: null,
+                    deleted: false,
+                    createdAt: "2027-01-01T00:00:01Z",
+                    deletedAt: null,
+                    senderHandle: "carol",
+                  },
+                ],
+              },
+              blockedUsers: [
+                {
+                  usrId: "usr_carol",
+                  handle: "carol",
+                  displayName: "Carol",
+                  createdAt: "2027-01-01T00:00:00Z",
+                },
+              ],
+            },
+          });
+          await tick();
+          assert(modRoot.querySelector('[data-testid="msg-seq-1"]'), "unblocked msg visible");
+          assert(!modRoot.querySelector('[data-testid="msg-seq-2"]'), "blocked msg hidden");
+
+          (modRoot.querySelector('[data-testid="report-msg-msg_b"]') as HTMLElement).click();
+          await tick();
+          assert(modRoot.querySelector('[data-testid="report-dialog"]'), "report dialog open");
+          (modRoot.querySelector('[data-testid="report-submit-btn"]') as HTMLElement).click();
+          await tick();
+          assert(sentMod.some((c) => c.cmd === "reportMessage" && c.msgId === "msg_b"), "reportMessage sent");
+          assert(!modRoot.querySelector('[data-testid="msg-seq-1"]'), "reported msg hidden immediately");
+          assert(modRoot.querySelector('[data-testid="post-report-block-dialog"]'), "post-report block offer shown");
+          (modRoot.querySelector('[data-testid="post-report-block-confirm"]') as HTMLElement).click();
+          await tick();
+          assert(sentMod.some((c) => c.cmd === "blockUser" && c.user === "usr_bob"), "blockUser sent");
+          disposeMod();
+          modRoot.remove();
+        }
       }
     `,
     resolveDir: ROOT,

@@ -9,6 +9,7 @@ import Home from './pages/Home'
 import NotFound from './pages/NotFound'
 import Privacy from './pages/Privacy'
 import Support from './pages/Support'
+import Terms from './pages/Terms'
 import { PortalProvider } from './state/portal-store'
 
 function currentEditorLink() {
@@ -37,6 +38,7 @@ const Router = createRouter({
   routes: [
     { path: '/', component: Home },
     { path: '/guide', component: Guide },
+    { path: '/terms', component: Terms },
     { path: '/privacy', component: Privacy },
     { path: '/support', component: Support },
     { path: '*404', component: NotFound },

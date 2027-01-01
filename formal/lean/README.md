@@ -37,7 +37,7 @@ bun formal/lean/check.ts
 |---|---|
 | `Visibility` | `crates/chronista-hub-server/src/model.rs` の `Visibility` ＋ `crates/chronista-hub-server/src/presence.rs` の `Audience`（`users` / `machines` / `groups`） |
 | `Viewer.anonymous` / `Viewer.authenticated` | `presence.rs` の `ViewerContext`（`usr_id: None` が匿名。`verified_machines` は Unison 接続でオーナー検証済みの `node_id` だけ、HTTP では常に空。`groups` は `Storage::orgs_of` の団体 `usr_id` と `Storage::room_groups` の `room_id`） |
-| `canView` | `presence.rs::can_view_presence`（分岐順: public → 匿名拒否 → オーナー → private 拒否 → shared の users / machines / groups） |
+| `canView` | `presence.rs::can_view_presence`（前段にモデル外の直交プリフィルタ `user_block` を持ち、通過後の分岐順: public → 匿名拒否 → オーナー → private 拒否 → shared の users / machines / groups） |
 | `Liveness` / `effectiveOnline` | `presence.rs::Entry::liveness_at`（`None` が offline、`Liveness::Grace { until }` は `now < until` の間だけ返る） |
 | `visibleOnline` | `presence.rs::PresenceHub::list_visible`（毎回 `liveness_at(now)` と `can_view_presence` を両方評価する。キャッシュしない） |
 | `canViewTrustingClaims`（反例） | 実装しない形。HTTP `GET /v1/presence` はクエリやヘッダの `node_id` を `verified_machines` に入れない（`app.rs::presence_viewer`） |

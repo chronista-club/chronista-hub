@@ -107,7 +107,25 @@ export interface Me {
   canonicalPath: string | null;
   handleChangedAt: string | null;
   reservedHandle: { handle: string; expiresAt: string } | null;
+  termsAcceptedAt?: string | null;
+  termsVersion?: string | null;
+  requiredTermsVersion?: string | null;
 }
+
+export interface BlockedUser {
+  usrId: string;
+  handle?: string | null;
+  displayName?: string | null;
+  createdAt: string;
+}
+
+export type ReportReason =
+  | "spam"
+  | "harassment"
+  | "hate_speech"
+  | "inappropriate"
+  | "illegal"
+  | "other";
 
 export interface Publisher {
   usrId: string;

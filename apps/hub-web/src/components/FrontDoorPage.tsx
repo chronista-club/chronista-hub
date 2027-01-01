@@ -15,10 +15,12 @@ import { roomSlugFromHash } from "../route";
 import type { Session } from "../session";
 import type {
 	ActivityItem,
+	BlockedUser,
 	FieldRecord,
 	FrontDoor,
 	PresenceCard,
 	Publisher,
+	ReportReason,
 	Room,
 } from "../types";
 import { DoorEditor } from "./DoorEditor";
@@ -68,6 +70,9 @@ function PublicRoom(props: {
 	slug: string;
 	/** ログイン前に「参加」を押して戻ってきたとき、Room が引けたらそのまま参加する。 */
 	autoJoin?: boolean;
+	refreshKey?: number;
+	onBlocked?: (usrId: string) => void;
+	onVisibilityChanged?: () => void;
 }) {
 	const s = props.session;
 	const [room, setRoom] = createSignal<Room | null>(null);
@@ -131,6 +136,9 @@ function PublicRoom(props: {
 							roomId={r.roomId}
 							postable={joined()}
 							label={`@${props.handle}#${r.slug ?? r.name}`}
+							refreshKey={props.refreshKey}
+							onBlocked={props.onBlocked}
+							onVisibilityChanged={props.onVisibilityChanged}
 						/>
 						<Show when={!joined()}>
 							<div class="hub-room-cta">
@@ -190,6 +198,11 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 	const [contact, setContact] = createSignal<Room | null>(null);
 	const [busy, setBusy] = createSignal(false);
 	const [autoJoin, setAutoJoin] = createSignal<string | null>(null);
+	const [isBlocked, setIsBlocked] = createSignal(false);
+	const [blockRevision, setBlockRevision] = createSignal(0);
+	const [reportingUser, setReportingUser] = createSignal(false);
+	const [reportReason, setReportReason] = createSignal<ReportReason>("harassment");
+	const [reportDetail, setReportDetail] = createSignal("");
 	const fieldsEnabled = () => s.cfg.features?.fields === true;
 
 	const onHash = () => setSelected(roomSlugFromHash(location.hash));
@@ -230,6 +243,12 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 					.call<{ publishers: Publisher[] }>("account", "ListPublishers")
 					.catch(() => null);
 				setPublishers(pubs?.publishers ?? []);
+				const blocked = await hub
+					.call<{ blockedUsers: BlockedUser[] }>("account", "ListBlockedUsers")
+					.catch(() => null);
+				setIsBlocked(
+					Boolean(blocked?.blockedUsers?.some((u) => u.usrId === d.usrId)),
+				);
 				await resume();
 			}
 		} catch {
@@ -296,6 +315,83 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 			);
 		} catch (e) {
 			s.setNotice({ tone: "error", text: (e as Error).message });
+		}
+	}
+
+	function handleRoomBlocked(usrId: string) {
+		const d = door();
+		if (!d || d.usrId !== usrId) return;
+		setIsBlocked(true);
+		setContact(null);
+		setDoor({
+			...d,
+			isFollowing: false,
+			presence: d.presence ? [] : undefined,
+		});
+		const hub = s.hub();
+		if (hub) void load(hub);
+	}
+
+	function handleVisibilityChanged() {
+		const hub = s.hub();
+		if (hub) void load(hub);
+	}
+
+	async function toggleBlock() {
+		const d = door();
+		const hub = s.hub();
+		if (!d || !hub || !s.loggedIn() || busy()) return;
+		setBusy(true);
+		try {
+			if (isBlocked()) {
+				await hub.call("account", "UnblockUser", { user: d.usrId });
+				setIsBlocked(false);
+				setBlockRevision((n) => n + 1);
+				await load(hub);
+				s.setNotice({ tone: "info", text: `@${d.handle} のブロックを解除しました。` });
+			} else {
+				await hub.call("account", "BlockUser", { user: d.usrId });
+				setIsBlocked(true);
+				setBlockRevision((n) => n + 1);
+				setContact(null);
+				setDoor({
+					...d,
+					isFollowing: false,
+					presence: d.presence ? [] : undefined,
+				});
+				await load(hub);
+				s.setNotice({ tone: "info", text: `@${d.handle} をブロックしました。` });
+			}
+		} catch (e) {
+			s.setNotice({ tone: "error", text: (e as Error).message });
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function submitUserReport(ev: Event) {
+		ev.preventDefault();
+		const d = door();
+		const hub = s.hub();
+		if (!d || !hub || !s.loggedIn() || busy()) return;
+		setBusy(true);
+		try {
+			await hub.call("account", "ReportContent", {
+				target_kind: "user",
+				target_user: d.usrId,
+				reason: reportReason(),
+				...(reportDetail().trim() ? { detail: reportDetail().trim() } : {}),
+			});
+			setReportingUser(false);
+			setReportDetail("");
+			s.setNotice({
+				tone: "info",
+				text: "通報を受け付けました（24時間以内に確認します）。",
+			});
+		} catch (e) {
+			s.setNotice({ tone: "error", text: (e as Error).message });
+		} finally {
+			setBusy(false);
 		}
 	}
 
@@ -430,8 +526,93 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 										プロフィール編集
 									</button>
 								</Show>
+								<Show
+									when={
+										s.loggedIn() &&
+										d.accountType === "user" &&
+										d.usrId !== s.me()?.usrId
+									}
+								>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="ghost"
+										data-testid="door-report"
+										disabled={busy()}
+										onClick={() => {
+											setReportingUser((x) => !x);
+											setReportReason("harassment");
+											setReportDetail("");
+										}}
+									>
+										通報
+									</button>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="outline"
+										data-testid="door-block"
+										disabled={busy()}
+										onClick={() => void toggleBlock()}
+									>
+										{isBlocked() ? "ブロック解除" : "ブロック"}
+									</button>
+								</Show>
 							</div>
 						</header>
+
+						<Show when={reportingUser()}>
+							<form
+								class="creo-card hub-inline-form"
+								data-variant="outlined"
+								data-testid="door-report-form"
+								onSubmit={submitUserReport}
+							>
+								<span>@{d.handle} を通報</span>
+								<select
+									class="creo-input"
+									data-testid="door-report-reason"
+									value={reportReason()}
+									onChange={(e) =>
+										setReportReason(e.currentTarget.value as ReportReason)
+									}
+								>
+									<option value="spam">スパム・宣伝</option>
+									<option value="harassment">嫌がらせ・脅迫</option>
+									<option value="hate_speech">差別・ヘイト表現</option>
+									<option value="inappropriate">不適切なコンテンツ</option>
+									<option value="illegal">違法行為・権利侵害</option>
+									<option value="other">その他</option>
+								</select>
+								<input
+									class="creo-input"
+									data-testid="door-report-detail"
+									placeholder="補足（任意）"
+									maxlength={1000}
+									value={reportDetail()}
+									onInput={(e) => setReportDetail(e.currentTarget.value)}
+								/>
+								<button
+									type="submit"
+									class="creo-btn"
+									data-variant="primary"
+									data-size="s"
+									data-testid="door-report-submit"
+									disabled={busy()}
+								>
+									送信
+								</button>
+								<button
+									type="button"
+									class="creo-btn"
+									data-variant="outline"
+									data-size="s"
+									onClick={() => setReportingUser(false)}
+								>
+									キャンセル
+								</button>
+							</form>
+						</Show>
 
 						{/* 持ち主の CreoPersona（spec 06）。null・壊れた値なら枠ごと出さない。WebGL 不可・reduced-motion は Stage が面倒を見る。 */}
 						<Show when={d.persona ? sanitizePersona(d.persona) : null} keyed>
@@ -474,6 +655,9 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 										roomId={r.roomId}
 										postable={true}
 										label="1 対 1 メッセージ"
+										refreshKey={blockRevision()}
+										onBlocked={handleRoomBlocked}
+										onVisibilityChanged={handleVisibilityChanged}
 									/>
 								</section>
 							)}
@@ -553,7 +737,15 @@ export function FrontDoorPage(props: { session: Session; handle: string }) {
 								</div>
 								<Show when={selected()} keyed>
 									{(slug) => (
-										<PublicRoom session={s} handle={d.handle} slug={slug} autoJoin={autoJoin() === slug} />
+										<PublicRoom
+											session={s}
+											handle={d.handle}
+											slug={slug}
+											autoJoin={autoJoin() === slug}
+											refreshKey={blockRevision()}
+											onBlocked={handleRoomBlocked}
+											onVisibilityChanged={handleVisibilityChanged}
+										/>
 									)}
 								</Show>
 							</section>

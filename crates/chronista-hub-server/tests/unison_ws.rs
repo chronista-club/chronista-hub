@@ -71,6 +71,7 @@ async fn hub(name: &str) -> Hub {
             settings: None,
             service: "chronista-hub".into(),
             version: "0.0.1".into(),
+            moderation: Default::default(),
         },
         presence,
     )

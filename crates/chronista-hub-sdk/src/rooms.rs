@@ -207,6 +207,7 @@ pub enum RoomStreamEvent {
     Snapshot(Box<RoomSnapshot>),
     Message(Box<RoomMessage>),
     MessageDeleted(Box<RoomMessage>),
+    VisibilityChanged { room_id: String },
     Revoked { room_id: String },
 }
 
@@ -219,6 +220,16 @@ fn decode(name: &str, value: Value) -> Result<Option<RoomStreamEvent>, SdkError>
         "snapshot" => RoomStreamEvent::Snapshot(Box::new(parse(value)?)),
         "message" => RoomStreamEvent::Message(Box::new(parse(value)?)),
         "message_deleted" => RoomStreamEvent::MessageDeleted(Box::new(parse(value)?)),
+        "visibility_changed" => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct VisibilityChanged {
+                room_id: String,
+            }
+            RoomStreamEvent::VisibilityChanged {
+                room_id: parse::<VisibilityChanged>(value)?.room_id,
+            }
+        }
         "revoked" => {
             #[derive(Deserialize)]
             #[serde(rename_all = "camelCase")]

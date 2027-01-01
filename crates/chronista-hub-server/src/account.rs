@@ -54,6 +54,9 @@ pub async fn me_json(storage: &Storage, u: &UserEntry) -> anyhow::Result<Value> 
         "creoSub": u.creo_sub,
         "handleChangedAt": u.handle_changed_at,
         "reservedHandle": reserve.map(|r| json!({ "handle": r.handle, "expiresAt": r.expires_at })),
+        "termsAcceptedAt": u.terms_accepted_at,
+        "termsVersion": u.terms_version,
+        "requiredTermsVersion": crate::moderation::CURRENT_TERMS_VERSION,
     }))
 }
 

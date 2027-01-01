@@ -2,7 +2,7 @@ import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { formatDay } from "../format";
 import { HubError } from "../hub";
 import type { Session } from "../session";
-import type { Me, Publisher } from "../types";
+import type { BlockedUser, Me, Publisher } from "../types";
 
 const HANDLE = /^[a-z0-9][a-z0-9-]{0,30}$/;
 const DAY = 24 * 60 * 60 * 1000;
@@ -27,6 +27,8 @@ export function SettingsPage(props: { session: Session }) {
 		text: string;
 	} | null>(null);
 	const [publishers, setPublishers] = createSignal<Publisher[] | null>(null);
+	const [blockedUsers, setBlockedUsers] = createSignal<BlockedUser[] | null>(null);
+	const [blockedUsersError, setBlockedUsersError] = createSignal(false);
 
 	createEffect(
 		() => s.me(),
@@ -40,14 +42,66 @@ export function SettingsPage(props: { session: Session }) {
 		({ hub, me }) => {
 			if (!hub || !me) {
         setPublishers(null);
+        setBlockedUsers(null);
+        setBlockedUsersError(false);
         return;
       }
 			hub
 				.call<{ publishers: Publisher[] }>("account", "ListPublishers")
 				.then((r) => setPublishers(r.publishers))
 				.catch(() => setPublishers(null));
+			hub
+				.call<{ blockedUsers: BlockedUser[] }>("account", "ListBlockedUsers")
+				.then((r) => {
+					setBlockedUsers(r.blockedUsers ?? []);
+					setBlockedUsersError(false);
+				})
+				.catch(() => {
+					setBlockedUsers(null);
+					setBlockedUsersError(true);
+				});
 		},
 	);
+
+	const needsTerms = createMemo(() => {
+		const me = s.me();
+		return Boolean(
+			me?.requiredTermsVersion && me.termsVersion !== me.requiredTermsVersion,
+		);
+	});
+
+	async function acceptTerms() {
+		const hub = s.hub();
+		const me = s.me();
+		if (!hub || !me || busy()) return;
+		setBusy(true);
+		try {
+			const next = await hub.call<Me>("account", "AcceptTerms", {
+				version: me.requiredTermsVersion,
+			});
+			s.setMe(next);
+			setMessage({ tone: "ok", text: "利用規約に同意しました。" });
+		} catch (e) {
+			setMessage({ tone: "error", text: (e as Error).message });
+		} finally {
+			setBusy(false);
+		}
+	}
+
+	async function unblockUser(usrId: string) {
+		const hub = s.hub();
+		if (!hub || busy()) return;
+		setBusy(true);
+		try {
+			await hub.call("account", "UnblockUser", { user: usrId });
+			setBlockedUsers((xs) => (xs ?? []).filter((u) => u.usrId !== usrId));
+			setMessage({ tone: "ok", text: "ブロックを解除しました。" });
+		} catch (e) {
+			setMessage({ tone: "error", text: (e as Error).message });
+		} finally {
+			setBusy(false);
+		}
+	}
 
 	/** 改名後 30 日は固定。まだ固定中なら解除の日時。 */
 	const coolingUntil = createMemo(() => {
@@ -427,6 +481,95 @@ export function SettingsPage(props: { session: Session }) {
 									</>
 								)}
 							</Show>
+
+							<section
+								class="creo-card hub-section"
+								data-variant="outlined"
+								data-testid="settings-terms"
+							>
+								<h3 class="hub-subtitle">利用規約（EULA）</h3>
+								<p class="hub-muted">
+									不適切投稿・迷惑行為へのゼロトレランス方針、通報・ブロック機能、24 時間以内の確認方針を定めています。{" "}
+									<a
+										href="https://hub.anycreative.tech/terms"
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										利用規約全文 ↗
+									</a>
+								</p>
+								<Show
+									when={needsTerms()}
+									fallback={
+										<p class="hub-ok" data-testid="terms-accepted-status">
+											同意済み（バージョン {me.termsVersion ?? me.requiredTermsVersion ?? "1.0"}）
+										</p>
+									}
+								>
+									<button
+										type="button"
+										class="creo-btn"
+										data-variant="primary"
+										data-testid="settings-accept-terms"
+										disabled={busy()}
+										onClick={() => void acceptTerms()}
+									>
+										利用規約に同意する
+									</button>
+								</Show>
+							</section>
+
+							<section
+								class="creo-card hub-section"
+								data-variant="outlined"
+								data-testid="settings-blocks"
+							>
+								<h3 class="hub-subtitle">ブロック中のユーザー</h3>
+								<Show
+									when={!blockedUsersError()}
+									fallback={
+										<p class="hub-error" role="alert" data-testid="blocked-users-error">
+											ブロック一覧を取得できませんでした。
+										</p>
+									}
+								>
+									<Show
+										when={(blockedUsers() ?? []).length > 0}
+										fallback={
+											<p class="hub-muted" data-testid="blocked-users-empty">
+												ブロック中のユーザーはいません。
+											</p>
+										}
+									>
+										<ul class="hub-plain-list" data-testid="blocked-users-list">
+											<For each={blockedUsers() ?? []}>
+												{(u) => (
+													<li data-testid={`blocked-user-${u.usrId}`}>
+														<span>
+															{u.displayName
+																? `${u.displayName}${u.handle ? ` (@${u.handle})` : ""}`
+																: u.handle
+																	? `@${u.handle}`
+																	: u.usrId}
+														</span>{" "}
+														<button
+															type="button"
+															class="creo-btn"
+															data-variant="outline"
+															data-size="s"
+															data-testid={`unblock-user-${u.usrId}`}
+															disabled={busy()}
+															onClick={() => void unblockUser(u.usrId)}
+														>
+															ブロック解除
+														</button>
+													</li>
+												)}
+											</For>
+										</ul>
+									</Show>
+								</Show>
+							</section>
 
 							<section
 								class="creo-card hub-section"
