@@ -28,6 +28,8 @@ use crate::types::{
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const REFRESH_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 const CONTROLLER_DROP_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
+/// Fits inside UIKit's ~5s `applicationWillTerminate` watchdog while giving engine stop + refresh save time to finish.
+const TERMINATE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EngineStopMode {
@@ -194,6 +196,9 @@ enum ActorMsg {
         detail: OrganizationDetail,
     },
     Shutdown {
+        reply: oneshot::Sender<()>,
+    },
+    WaitInFlightRefresh {
         reply: oneshot::Sender<()>,
     },
 }
@@ -756,6 +761,21 @@ impl AppleHubActor {
                     }
                     let _ = reply.send(());
                     return;
+                }
+                ActorMsg::WaitInFlightRefresh { reply } => {
+                    if let Some(active) = &self.active_engine {
+                        let auth = Arc::clone(&active.authenticator);
+                        tokio::spawn(async move {
+                            let _ = tokio::time::timeout(
+                                REFRESH_SHUTDOWN_TIMEOUT,
+                                auth.wait_for_in_flight_refresh(),
+                            )
+                            .await;
+                            let _ = reply.send(());
+                        });
+                    } else {
+                        let _ = reply.send(());
+                    }
                 }
             }
         }
@@ -1809,6 +1829,35 @@ impl AppleHubController {
             let _ = rx.await;
         }
     }
+
+    /// Synchronously requests `LobbyEngine` stop and waits up to `TERMINATE_SHUTDOWN_TIMEOUT` for reply.
+    /// Does not lock `self.runtime` and both sends and awaits on a separate OS thread so calling from
+    /// UIKit's main thread or even a controller runtime worker cannot stall on LIFO scheduling; idempotent after shutdown.
+    pub fn shutdown_blocking(&self) {
+        let tx = self.tx.clone();
+        let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        std::thread::spawn(move || {
+            let (reply, rx) = oneshot::channel();
+            if tx.send(ActorMsg::Shutdown { reply }).is_ok() {
+                let _ = rx.blocking_recv();
+            }
+            let _ = done_tx.send(());
+        });
+        let _ = done_rx.recv_timeout(TERMINATE_SHUTDOWN_TIMEOUT);
+    }
+
+    /// Waits (bounded to `REFRESH_SHUTDOWN_TIMEOUT`) for any current-generation in-flight refresh
+    /// to finish saving or clearing tokens, without stopping `LobbyEngine`.
+    pub async fn wait_for_in_flight_refresh(&self) {
+        let (reply, rx) = oneshot::channel();
+        if self
+            .tx
+            .send(ActorMsg::WaitInFlightRefresh { reply })
+            .is_ok()
+        {
+            let _ = rx.await;
+        }
+    }
 }
 
 impl Drop for AppleHubController {
@@ -2143,6 +2192,271 @@ mod tests {
         assert_eq!(saved.access_token, "at-drop-2");
         assert_eq!(saved.refresh_token.as_deref(), Some("rt-drop-2"));
 
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shutdown_blocking_waits_for_in_flight_rotating_refresh_from_non_tokio_thread() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                let release = Arc::clone(&release_route);
+                async move {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    Json(json!({
+                        "access_token": "at-term-2",
+                        "refresh_token": "rt-term-2",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-apple-term-rt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tokens_path = dir.join("tokens.json");
+        let file_store = FileTokenStore::new(&tokens_path);
+        file_store
+            .save(&TokenSet {
+                access_token: "at-term-1".into(),
+                refresh_token: Some("rt-term-1".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+
+        let mut cfg = AppleHubConfig::with_data_dir(dir.to_string_lossy().into_owned());
+        cfg.unison_endpoint = "127.0.0.1:1".into();
+        cfg.oidc_issuer = issuer;
+        cfg.connect_timeout_secs = 5;
+
+        let (state_tx, _state_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let entered_wait = entered.notified();
+        let ctrl = AppleHubController::with_reconnect(
+            cfg,
+            Box::new(ChannelListener { state_tx, event_tx }),
+            ReconnectPolicy::default(),
+        )
+        .unwrap();
+        entered_wait.await;
+
+        let (done_tx, mut done_rx) = oneshot::channel();
+        let term_ctrl = Arc::clone(&ctrl);
+        let term_thread = std::thread::spawn(move || {
+            term_ctrl.shutdown_blocking();
+            let _ = done_tx.send(());
+        });
+        tokio::select! {
+            _ = &mut done_rx => panic!("shutdown_blocking returned before in-flight refresh finished"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), done_rx)
+            .await
+            .expect("shutdown_blocking completed within 2s")
+            .expect("shutdown_blocking thread completed without panic");
+        tokio::task::spawn_blocking(move || term_thread.join().unwrap())
+            .await
+            .unwrap();
+
+        let saved = file_store
+            .load()
+            .unwrap()
+            .expect("shutdown_blocking must persist rotated refresh token");
+        assert_eq!(saved.access_token, "at-term-2");
+        assert_eq!(saved.refresh_token.as_deref(), Some("rt-term-2"));
+
+        // Second call is idempotent and returns immediately.
+        let idempotent_ctrl = Arc::clone(&ctrl);
+        let (second_tx, second_rx) = oneshot::channel();
+        let second_thread = std::thread::spawn(move || {
+            idempotent_ctrl.shutdown_blocking();
+            let _ = second_tx.send(());
+        });
+        tokio::time::timeout(Duration::from_millis(500), second_rx)
+            .await
+            .expect("second shutdown_blocking must return immediately")
+            .expect("second shutdown_blocking thread completed");
+        tokio::task::spawn_blocking(move || second_thread.join().unwrap())
+            .await
+            .unwrap();
+
+        server.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn shutdown_blocking_from_controller_worker_completes_without_lifo_stall() {
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-apple-worker-term-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let cfg = AppleHubConfig::with_data_dir(dir.to_string_lossy().into_owned());
+        let (state_tx, _state_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let ctrl = AppleHubController::with_reconnect(
+            cfg,
+            Box::new(ChannelListener { state_tx, event_tx }),
+            ReconnectPolicy::default(),
+        )
+        .unwrap();
+
+        // Synchronize that the actor is running, processed a message, and parked in `rx.recv()`.
+        let theme = ctrl.state().theme;
+        ctrl.set_theme(theme).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let handle = ctrl
+            .runtime
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .handle()
+            .clone();
+        let worker_ctrl = Arc::clone(&ctrl);
+        let worker_task = handle.spawn(async move {
+            worker_ctrl.shutdown_blocking();
+        });
+        tokio::time::timeout(Duration::from_secs(1), worker_task)
+            .await
+            .expect("shutdown_blocking from controller worker must finish well before 4s timeout")
+            .unwrap();
+
+        assert!(matches!(
+            ctrl.refresh().await,
+            Err(AppleFfiError::InvalidState { message }) if message == "controller is shut down"
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn wait_for_in_flight_refresh_flushes_without_stopping_engine() {
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                let release = Arc::clone(&release_route);
+                async move {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    Json(json!({
+                        "access_token": "at-bg-2",
+                        "refresh_token": "rt-bg-2",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-apple-bg-rt-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tokens_path = dir.join("tokens.json");
+        let file_store = FileTokenStore::new(&tokens_path);
+        file_store
+            .save(&TokenSet {
+                access_token: "at-bg-1".into(),
+                refresh_token: Some("rt-bg-1".into()),
+                id_token: None,
+                token_type: "Bearer".into(),
+                scope: None,
+                expires_at: Some(1),
+            })
+            .unwrap();
+
+        let mut cfg = AppleHubConfig::with_data_dir(dir.to_string_lossy().into_owned());
+        cfg.unison_endpoint = "127.0.0.1:1".into();
+        cfg.oidc_issuer = issuer;
+        cfg.connect_timeout_secs = 5;
+
+        let (state_tx, _state_rx) = mpsc::unbounded_channel();
+        let (event_tx, _event_rx) = mpsc::unbounded_channel();
+        let entered_wait = entered.notified();
+        let ctrl = AppleHubController::with_reconnect(
+            cfg,
+            Box::new(ChannelListener { state_tx, event_tx }),
+            ReconnectPolicy::default(),
+        )
+        .unwrap();
+        entered_wait.await;
+
+        let mut flush = std::pin::pin!(ctrl.wait_for_in_flight_refresh());
+        tokio::select! {
+            _ = &mut flush => panic!("wait_for_in_flight_refresh returned before refresh finished"),
+            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+        }
+        // FIFO mailbox check: SetTheme is queued after WaitInFlightRefresh, so replying promptly
+        // proves WaitInFlightRefresh does not block the actor loop.
+        let theme = ctrl.state().theme;
+        tokio::time::timeout(Duration::from_millis(500), ctrl.set_theme(theme))
+            .await
+            .expect("actor loop must remain responsive while WaitInFlightRefresh is pending")
+            .unwrap();
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), flush)
+            .await
+            .expect("flush completed within 2s");
+
+        let saved = file_store
+            .load()
+            .unwrap()
+            .expect("background flush must persist rotated refresh token");
+        assert_eq!(saved.access_token, "at-bg-2");
+        assert_eq!(saved.refresh_token.as_deref(), Some("rt-bg-2"));
+
+        // Active engine must remain alive (`Rpc("not connected to the hub")`, not `InvalidState`).
+        assert!(matches!(
+            ctrl.refresh().await,
+            Err(AppleFfiError::Rpc { message }) if message == "not connected to the hub"
+        ));
+        ctrl.shutdown().await;
         server.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
