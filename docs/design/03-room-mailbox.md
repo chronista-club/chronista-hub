@@ -10,9 +10,10 @@
 認可、`last_seq` 更新、メッセージ作成を同じ再試行可能なトランザクションに置く。
 競合と明示された失敗だけを最大32回、jitter付き待機で再試行する。失敗時のロールバックは採番も戻す。削除は seq を保存し、本文と target を DB から消去する。
 
-読み取りも現在の membership を同一トランザクションで検査する。Human の投稿は直接または
-Org membership、Machine の投稿は接続検証済み ID と Room 在籍の両方を要求する。
-履歴の読取は Human / Machine のアクセスの和。削除は現在アクセスに加えて送信者一致または管理権が必要。
+読み取りも現在の membership を同一トランザクションで検査する（公開 standard Room の読取を除く）。
+非公開 Room の履歴読取・投稿・削除はいずれも直接または Org の active membership を必須とし、`room_machine` 在籍単体では許可しない。
+Machine 名義の投稿（`as_machine`）は active membership に加えて接続検証済み ID・Room 在籍・`room_machine.owner_user` 一致を要求する。
+削除は現在アクセスに加えて、Human 発言は送信者本人または管理権、Machine 発言は送信時所有アカウント（`room_message.sender_owner`、未設定の過去行は管理者のみ）または管理権が必要（`as_machine` 指定時は現所有権と在籍も照合する）。
 
 ## Subscription
 

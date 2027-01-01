@@ -94,8 +94,6 @@ async fn caller(st: &RoomsState, headers: &HeaderMap) -> Result<Caller, ApiError
 // 認可とトランザクションは storage、membership 世代の更新（bump_memberships）はここで一度だけ行う。
 // Related: mem_1ChrGL9eBVKgCicPsq64Lx
 pub mod ops {
-    use std::collections::BTreeSet;
-
     use serde_json::{Value, json};
 
     use crate::{
@@ -295,22 +293,17 @@ pub mod ops {
         }
     }
 
-    /// 公開 standard Room は誰にでも、それ以外は読める人（membership・検証済み Machine）にだけ解決する。
+    /// 公開 standard Room は誰にでも、それ以外は読める人（active membership）にだけ解決する。
     /// 見えない Room は存在を明かさず not found。
     pub async fn resolve_room(
         storage: &Storage,
         caller: &Caller,
         room: &str,
-        machines: &BTreeSet<String>,
     ) -> anyhow::Result<Value> {
         let found = storage.get_room(room).await?.ok_or(RoomFault::NotFound)?;
         let public = found.is_public && found.kind == "standard";
         let visible = public
-            || (!caller.is_guest()
-                && storage
-                    .room_groups(&caller.usr_id, machines)
-                    .await?
-                    .contains(room));
+            || (!caller.is_guest() && storage.room_groups(&caller.usr_id).await?.contains(room));
         if !visible {
             return Err(RoomFault::NotFound.into());
         }
@@ -321,20 +314,14 @@ pub mod ops {
         Ok(v)
     }
 
-    /// 直接/Org の active member、またはこの接続で検証済みの在籍 Machine が読める。
+    /// 直接/Org の active member が読める（Machine 所属だけでは読めない — SEC-1）。
     pub async fn room_detail(
         storage: &Storage,
         caller: &Caller,
         room: &str,
-        machines: &BTreeSet<String>,
     ) -> anyhow::Result<Value> {
         let found = storage.get_room(room).await?.ok_or(RoomFault::NotFound)?;
-        let allowed = caller.rooms.contains(room)
-            || (!machines.is_empty()
-                && storage
-                    .room_groups(&caller.usr_id, machines)
-                    .await?
-                    .contains(room));
+        let allowed = storage.room_groups(&caller.usr_id).await?.contains(room);
         if !allowed {
             return Err(RoomFault::Forbidden.into());
         }
@@ -540,11 +527,7 @@ async fn create_room(
 }
 async fn list_rooms(State(st): State<RoomsState>, headers: HeaderMap) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let rooms = st
-        .app
-        .storage
-        .accessible_rooms(&c.usr_id, &BTreeSet::new())
-        .await?;
+    let rooms = st.app.storage.accessible_rooms(&c.usr_id).await?;
     let invites = st.app.storage.pending_invites(false, &c.usr_id).await?;
     Ok(Json(json!({"rooms":rooms,"invites":invites})).into_response())
 }
@@ -554,7 +537,7 @@ async fn room_detail(
     headers: HeaderMap,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
-    let detail = ops::room_detail(&st.app.storage, &c, &id, &BTreeSet::new()).await?;
+    let detail = ops::room_detail(&st.app.storage, &c, &id).await?;
     Ok(Json(detail).into_response())
 }
 

@@ -173,15 +173,15 @@ fn sync_node_presence(
     if reply.get("error").is_some() {
         return;
     }
-    let Some(node) = reply
-        .get("node_id")
-        .and_then(|v| v.as_str())
-        .filter(|n| is_presence_id(n))
-    else {
-        return;
-    };
     match method {
         "Register" => {
+            let Some(node) = reply
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .filter(|n| is_presence_id(n))
+            else {
+                return;
+            };
             let Some(owner) = reply.get("owner").and_then(|v| v.as_str()) else {
                 return;
             };
@@ -231,9 +231,19 @@ fn sync_node_presence(
             );
         }
         "Unregister" => {
-            conn.set_verified(node, false);
-            if reply.get("removed").and_then(|v| v.as_u64()).unwrap_or(0) > 0 {
-                hub.remove(PresenceKind::Machine, node);
+            let node = reply
+                .get("node_id")
+                .and_then(|v| v.as_str())
+                .filter(|n| is_presence_id(n));
+            let removed = reply.get("removed").and_then(|v| v.as_u64()).unwrap_or(0);
+            if let Some(node) = node {
+                conn.set_verified(node, false);
+                if removed > 0 {
+                    hub.remove(PresenceKind::Machine, node);
+                }
+            }
+            if removed > 0 {
+                hub.bump_memberships();
             }
         }
         _ => {}
@@ -928,12 +938,19 @@ async fn handle_nodes(
                 .await?
                 .map(|c| c.aliases())
                 .unwrap_or_default();
-            let removed = storage
-                .unregister_node_as(node_id, handle, &aliases)
+            let (removed, removed_node_id) = storage
+                .unregister_node_as_detailed(node_id, handle, &aliases)
                 .await?;
-            tracing::info!(?node_id, ?handle, removed, "node unregistered via Unison");
+            let resolved_node_id = node_id.map(str::to_string).or(removed_node_id);
+            tracing::info!(
+                ?node_id,
+                ?resolved_node_id,
+                ?handle,
+                removed,
+                "node unregistered via Unison"
+            );
             Ok(json!({
-                "node_id": node_id,
+                "node_id": resolved_node_id,
                 "handle": handle,
                 "removed": removed,
             }))
@@ -1257,7 +1274,7 @@ async fn handle_rooms(
     match method {
         "ListRooms" => {
             return Ok(json!({
-                "rooms": st.accessible_rooms(&me.usr_id, &machines).await?,
+                "rooms": st.accessible_rooms(&me.usr_id).await?,
                 "invites": st.pending_invites(false, &me.usr_id).await?,
             }));
         }
@@ -1313,7 +1330,7 @@ async fn handle_rooms(
             )
             .await?;
             if method == "ResolveRoom" {
-                return ops::resolve_room(st, me, &room, &machines).await;
+                return ops::resolve_room(st, me, &room).await;
             }
             return Ok(json!(ops::join_public_room(st, hub, me, &room).await?));
         }
@@ -1339,7 +1356,7 @@ async fn handle_rooms(
     let room = req.room_id.as_deref().ok_or(RoomFault::BadRequest)?;
     let scope = || MembershipScope::Room(room.to_string());
     match method {
-        "GetRoom" => ops::room_detail(st, me, room, &machines).await,
+        "GetRoom" => ops::room_detail(st, me, room).await,
         "UpdateRoom" => {
             let patch = crate::storage::RoomPatch {
                 name: req.name.clone(),

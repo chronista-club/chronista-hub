@@ -28,10 +28,16 @@ Room に招き入れる Machine も所有者の意思を必要とする。
 - 招待は pending のままでは権限を与えない。本人承認だけが active membership を作る。
 - Org の owner/admin が招待・除名できる。admin は owner を除名できない。
   最後の Org owner は退出・除名できない。
-- Room は独立、または Org 所属。直接 membership または所属 Org の active membership が
-  アクセスを与える。検証済み Machine が Room に所属する接続にもアクセスを与える。匿名は不可。
-- Room 作成者は owner。最後の owner が退出するとき、直接メンバーがほかにいれば拒否し、
-  自分だけなら Room と付随する招待・Machine を削除する。
+- Room は独立、または Org 所属。アクセスは直接 membership または所属 Org の active membership だけを根拠にする
+  （検証済み Machine の在籍だけでは Room へのアクセス権を与えない。匿名は公開 standard Room の読取のみ）。
+  Org Room の作成者が持つ直接 `owner` 権限も、現在の Org active membership を必須条件とする。
+- Room 作成者は owner。最後の owner が退出するとき、独立 Room で直接メンバーがほかにいれば拒否し、
+  本人の退出で自分だけなら Room と付随する招待・Machine・メッセージを削除する。
+  Org Room の除名・退出では Org Room を自動削除せず、Org 除名・退出時は配下 Org Room の直接 membership・招待・個人所有 `room_machine` も連動削除する（Org 所有 Machine は残す）。
+- 登録解除（`nodes.Unregister`）時は同じトランザクションで `room_machine` も削除し、別人が同じ `node_id` を再登録しても旧 Room 権限を引き継げない
+  （`handle` 指定のみの `Unregister` は旧互換の record id `vp-node:<handle>` を対象とし、削除した `node_id` の Presence 削除と membership 世代更新を行う。同名 `handle` を持つ複数ノードの一括走査はしない）。
+  `room_machine` には登録時の所有者（`owner_user`、migration 022）を保持し、Machine 名義の投稿・削除時にも所有者一致を検証する。
+  Machine 発言には送信時の所有アカウント（`room_message.sender_owner`、migration 022）も記録し、`as_machine` の有無を問わず削除時の照合に使う（`sender_owner` が未設定の過去行は Room 管理者のみ削除可）。
 - Machine 追加は独立 Room の owner、または Org Room の active Org メンバーが行える。
   いずれも Machine の所有者本人またはその Org の代理権を必要とする。未登録/所有者不明は拒否する。
   除外は Room owner/Org owner・admin、または Machine 所有者本人・代理人が行える。
@@ -84,8 +90,8 @@ limit は 1..=200。範囲外や不正な入力は 400、未認証は 401、現�
 Room/メッセージ不在は 404。lastSeq は Room の最新採番でありページ末尾とは異なる。
 次ページは返された最後のメッセージの seq を使う。
 
-削除は現在の Room アクセスを前提に、Human 送信者本人、Machine 所有者/現在の代理人、
-Room owner、Org owner/admin が可能。一般メンバーが他人のメッセージを消すことはできない。
+削除は現在の Room アクセスを前提に、Human 送信者本人、Machine 発言の送信時所有アカウント（`sender_owner`、未設定の過去行は不可）に一致する人またはその Org メンバー、
+Room owner、Org owner/admin が可能。一般メンバーが他人のメッセージ（同名 `node_id` を再登録・再 enroll した他人の過去 Machine 発言を含む）を消すことはできない。
 
 SSE の初回 snapshot は `{roomId,lastSeq,messages}`。
 after_seq 指定時の snapshot は未読を最大200件（削除済みは tombstone）、省略時は空 messages と現在 lastSeq。
@@ -97,15 +103,15 @@ after_seq 未指定時だけ lastSeq とする。各バッチ間と各イベン�
 オフライン中に既読 seq が削除されたかを再確認する場合は、その seq より前の after_seq から読み直す。
 
 Unison protocol 0.9.0 の `rooms` チャネルは認証済み user principal を必要とする。
-`ListRooms` は Human membership と同一接続で検証済み Machine の Room 在籍の和。
-`ListMessages` / `SubscribeRoom` も同じアクセス規則を使う。
-`SendMessage` の as_machine 省略時は Human 直接/Org membership、指定時はその Machine が
-接続で検証済みかつ Room に在籍していることを要求する。
-`DeleteMessage` の as_machine 指定時は検証済み Machine と元の senderKind/senderId の一致を要求する。
+`ListRooms` / `ListMessages` / `SubscribeRoom` は Human の直接/Org active membership（公開 standard Room の読取を除く）だけをアクセス根拠とし、
+検証済み Machine の在籍だけでは許可しない。
+`SendMessage` の as_machine 省略時は Human 直接/Org membership、指定時は active membership に加えて
+その Machine が接続で検証済み・Room に在籍・`owner_user` が一致していることを要求する。
+`DeleteMessage` の `as_machine` 省略時は Room 管理者・Human 送信者本人・Machine 発言の `sender_owner` 一致（未設定の過去行は管理者のみ）を許し、`as_machine` 指定時は元の senderKind/senderId 一致・現所有権・在籍に加えて `sender_owner` 一致（未設定の過去行は Room 管理者のみ）を要求する。
 
 Unison の入力は snake_case（room_id、after_seq、msg_id、as_machine）、応答は HTTP と同じ camelCase。
 `SubscribeRoom` は専用チャネルで snapshot 応答後、message / message_deleted Event を受け取る。
-HTTP/Unison とも、退出・除名・Machine 除外・検証喪失・Room 削除後は配送前に現在権限を再検査し、
+HTTP/Unison とも、退出・除名・非公開化・Room 削除後は配送前に現在権限を再検査し、
 `revoked` `{roomId}` を送って終了する。DB 障害時も古い権限を使わず接続を閉じる。
 コミット後の購読再評価を保証し、既にソケットへ渡したデータの到着時刻は保証しない。
 

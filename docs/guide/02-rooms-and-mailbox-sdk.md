@@ -87,7 +87,7 @@ message_deleted イベントとして続く。snapshot が返った時点で全�
 `lastSeq` はサーバーの最新採番であり、ページ末尾の cursor には使わない。
 処理した各メッセージの seq を保存し、空 snapshot では既存 cursor を維持する。
 `after_seq` より前の既読メッセージがオフライン中に削除されたか確認するには、対象 seq より前から再取得する。
-退出・除名・Machine 除外・検証喪失・Room 削除時の revoked 後は next_event が None になる。
+退出・除名・非公開化・Room 削除時の revoked 後は next_event が None になる。
 再接続では現在の認証と membership を使い、保存した cursor から回収する。
 
 ## 検証

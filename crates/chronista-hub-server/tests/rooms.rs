@@ -708,6 +708,17 @@ async fn org_removal_retracts_room_presence_and_org_owned_machine_can_be_enrolle
         .into_data()
         .unwrap();
     assert!(String::from_utf8_lossy(&frame).contains("removed"));
+    // Org 所有 Machine (nd_team) は bob 除名後も Room に残り続ける（SEC-1）。
+    let detail = h
+        .expect(
+            "GET",
+            &format!("/v1/rooms/{rm}"),
+            "alice",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(detail["machines"], json!(["nd_team"]), "{detail}");
     h.expect(
         "POST",
         &format!("/v1/rooms/{rm}/machines"),
@@ -789,14 +800,6 @@ async fn unison_verified_machine_updates_room_groups_and_removal_retracts_subscr
     )
     .await;
     h.expect(
-        "DELETE",
-        "/v1/orgs/team/members/me",
-        "bob",
-        Value::Null,
-        StatusCode::NO_CONTENT,
-    )
-    .await;
-    h.expect(
         "PUT",
         "/v1/presence",
         "alice",
@@ -837,11 +840,15 @@ async fn unison_verified_machine_updates_room_groups_and_removal_retracts_subscr
     let snapshot: Value = presence
         .request("Subscribe", &json!({"kind":"human"}))
         .await?;
-    assert_eq!(snapshot["presence"], json!([]));
+    assert_eq!(
+        snapshot["presence"].as_array().unwrap().len(),
+        1,
+        "active member sees Room-shared human presence"
+    );
     let nodes: UnisonChannel = client.open_channel("nodes").await?;
-    let before: Value = nodes.request("Discover", &json!({})).await?;
+    let visible: Value = nodes.request("Discover", &json!({})).await?;
     assert!(
-        !before["nodes"]
+        visible["nodes"]
             .as_array()
             .unwrap()
             .iter()
@@ -854,31 +861,10 @@ async fn unison_verified_machine_updates_room_groups_and_removal_retracts_subscr
         )
         .await?;
     assert!(reply.get("error").is_none(), "{reply}");
-    let event = tokio::time::timeout(Duration::from_secs(5), presence.recv()).await??;
-    assert_eq!(event.method, "upserted");
-    let visible: Value = nodes.request("Discover", &json!({})).await?;
-    assert!(
-        visible["nodes"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|n| n["node_id"] == "nd_shared")
-    );
-    let own: UnisonChannel = client.open_channel("presence").await?;
-    let shared: Value = own
-        .request(
-            "Upsert",
-            &json!({"kind":"human","visibility":"shared","audience":{"groups":[rm]}}),
-        )
-        .await?;
-    assert!(
-        shared.get("error").is_none(),
-        "verified Machine permits Room audience: {shared}"
-    );
-    let _ = tokio::time::timeout(Duration::from_secs(5), presence.recv()).await??;
+    // Org を離脱すると、個人 Machine (nd_bob) も room_machine から外れ、購読・Discover から即座に消える（SEC-1）。
     h.expect(
         "DELETE",
-        &format!("{machine_url}/nd_bob"),
+        "/v1/orgs/team/members/me",
         "bob",
         Value::Null,
         StatusCode::NO_CONTENT,
@@ -897,34 +883,47 @@ async fn unison_verified_machine_updates_room_groups_and_removal_retracts_subscr
             .iter()
             .any(|n| n["node_id"] == "nd_shared")
     );
-    h.member("/v1/orgs/team", "bob").await;
-    h.expect(
-        "POST",
-        &machine_url,
-        "bob",
-        json!({"nodeId":"nd_bob"}),
-        StatusCode::CREATED,
-    )
-    .await;
-    h.expect(
-        "DELETE",
-        "/v1/orgs/team/members/me",
-        "bob",
-        Value::Null,
-        StatusCode::NO_CONTENT,
-    )
-    .await;
-    let event = tokio::time::timeout(Duration::from_secs(5), presence.recv()).await??;
-    assert_eq!(event.method, "upserted");
+    // 離脱後に nd_bob を再登録しても Room 共有権限は復活しない。
     let reply: Value = nodes
         .request("Unregister", &json!({"node_id":"nd_bob"}))
         .await?;
     assert_eq!(reply["removed"], 1);
-    let event = tokio::time::timeout(Duration::from_secs(5), presence.recv()).await??;
-    assert_eq!(
-        event.method, "removed",
-        "losing connection verification revokes the Room group"
+    let reply: Value = nodes
+        .request(
+            "Register",
+            &json!({"node_id":"nd_bob","handle":"bob","name":"Bob","endpoints":[]}),
+        )
+        .await?;
+    assert!(reply.get("error").is_none(), "{reply}");
+    let still_hidden: Value = nodes.request("Discover", &json!({})).await?;
+    assert!(
+        !still_hidden["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|n| n["node_id"] == "nd_shared")
     );
+    let own: UnisonChannel = client.open_channel("presence").await?;
+    let denied: Value = own
+        .request(
+            "Upsert",
+            &json!({"kind":"human","visibility":"shared","audience":{"groups":[rm]}}),
+        )
+        .await?;
+    assert!(
+        denied.get("error").is_some(),
+        "re-registered Machine must NOT grant Room audience after Org leave: {denied}"
+    );
+    let detail = h
+        .expect(
+            "GET",
+            &format!("/v1/rooms/{rm}"),
+            "alice",
+            Value::Null,
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(detail["machines"], json!([]), "{detail}");
     client.disconnect().await?;
     alice.disconnect().await?;
     server.shutdown().await?;

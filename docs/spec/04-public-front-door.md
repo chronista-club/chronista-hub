@@ -46,7 +46,7 @@ Unison protocol `0.11.0` と migration `017` で、WebUI（次段 S3）より先
 - Room は `is_public`（既定 false）と `kind`（`standard` | `direct`）を持つ。`slug` は名義（団体 Room は団体、
   個人 Room は作成者）ごとに一意で、`@handle#slug` で指せる。
 - 公開 standard Room は、未ログインを含む誰でも `ResolveRoom` / `ListMessages` / `SubscribeRoom` で読める。
-  非公開 Room の読取は従来どおり（直接/Org の active メンバー、検証済み在籍 Machine）。
+  非公開 Room の読取は直接/Org の active メンバーのみ（検証済み Machine 在籍単体では不可）。
 - 投稿・削除は公開でも従来どおりメンバーだけ。`JoinPublicRoom` で招待なしに参加でき、直後から投稿できる。
 - `UpdateRoom` で非公開にした瞬間、未ログイン・非メンバーの購読は `revoked` で閉じる。メンバーの購読は続く。
 - `direct` Room は公開にも slug にもできない。

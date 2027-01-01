@@ -350,7 +350,7 @@ pub async fn resolve_caller(storage: &Storage, sub: &str) -> anyhow::Result<Call
         .into_iter()
         .map(|(org, role)| (org.usr_id, role))
         .collect();
-    let rooms = storage.room_groups(&me.usr_id, &BTreeSet::new()).await?;
+    let rooms = storage.room_groups(&me.usr_id).await?;
     Ok(Caller {
         rooms,
         usr_id: me.usr_id,
@@ -380,7 +380,7 @@ pub async fn refresh_viewer_groups(
         }
         groups.insert(org.usr_id);
     }
-    groups.extend(storage.room_groups(user, &viewer.verified_machines).await?);
+    groups.extend(storage.room_groups(user).await?);
     viewer.groups = groups;
     Ok(())
 }

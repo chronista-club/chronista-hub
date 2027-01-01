@@ -743,7 +743,7 @@ pub mod ops {
     async fn fresh_caller(
         storage: &Storage,
         caller: &Caller,
-        verified_machines: &BTreeSet<String>,
+        _verified_machines: &BTreeSet<String>,
     ) -> anyhow::Result<Caller> {
         if caller.is_guest() {
             return Ok(caller.clone());
@@ -754,9 +754,7 @@ pub mod ops {
             .into_iter()
             .map(|(org, role)| (org.usr_id, role))
             .collect();
-        let rooms = storage
-            .room_groups(&caller.usr_id, verified_machines)
-            .await?;
+        let rooms = storage.room_groups(&caller.usr_id).await?;
         Ok(Caller {
             usr_id: caller.usr_id.clone(),
             sub: caller.sub.clone(),

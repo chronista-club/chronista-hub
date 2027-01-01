@@ -39,7 +39,7 @@ protocol "chronista-hub" version="0.19.0" {
             }
         }
 
-        request "Unregister" description="Deregister a VP node from the hub registry (idempotent). Provide node_id (preferred) or handle. Also removes its presence card immediately." {
+        request "Unregister" description="Deregister a VP node from the hub registry (idempotent). Provide node_id (preferred) or handle (legacy fallback key targeting vp-node:<handle>, not a multi-node scan by handle). Whenever a record is removed, atomically removes its room_machine enrollment, removes its presence card immediately, and bumps memberships." {
             field "node_id" type="string"
             field "handle" type="string"
             returns "Unregistered" {
@@ -98,7 +98,7 @@ protocol "chronista-hub" version="0.19.0" {
     }
 
     channel "rooms" from="client" lifetime="persistent" {
-        request "ListRooms" description="Authenticated human memberships plus rooms containing Machines verified on this connection. Each invite carries display-only roomName / inviterHandle / inviteeHandle (0.14.0) when resolvable; roomId and the usr_ ids stay the identity for commands." {
+        request "ListRooms" description="Authenticated direct and organization memberships. Each invite carries display-only roomName / inviterHandle / inviteeHandle (0.14.0) when resolvable; roomId and the usr_ ids stay the identity for commands." {
             returns "Rooms" {
                 field "rooms" type="json" required=#true
                 field "invites" type="json" required=#true
@@ -223,7 +223,7 @@ protocol "chronista-hub" version="0.19.0" {
                 field "kind" type="string" required=#true
             }
         }
-        request "GetRoom" description="Direct or org active member, or a Machine verified on this connection and enrolled in the room. Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle; machineHandles (0.16.0) maps enrolled Machine node_ids to their registered nodes handle." {
+        request "GetRoom" description="Direct or org active member (enrolled Machines alone do not grant Room access). Members carry display-only memberHandle and invites inviterHandle / inviteeHandle (0.14.0) when the person has a handle; machineHandles (0.16.0) maps enrolled Machine node_ids to their registered nodes handle." {
             field "room_id" type="string" required=#true
             returns "RoomDetail" {
                 field "roomId" type="string" required=#true
@@ -260,7 +260,7 @@ protocol "chronista-hub" version="0.19.0" {
                 field "cancelled" type="json" required=#true
             }
         }
-        request "RemoveRoomMember" description="Manager removal or self-leave. The last owner leaving an otherwise empty room deletes it. A manager removal is recorded: the person cannot JoinPublicRoom or re-open the direct room until invited back; self-leave is not recorded." {
+        request "RemoveRoomMember" description="Manager removal or self-leave. On an independent room (org_user is null), the last owner leaving an otherwise empty room deletes it; org rooms are never auto-deleted. A manager removal is recorded: the person cannot JoinPublicRoom or re-open the direct room until invited back; self-leave is not recorded." {
             field "room_id" type="string" required=#true
             field "user" type="string" required=#true
             returns "Removed" {
@@ -274,14 +274,14 @@ protocol "chronista-hub" version="0.19.0" {
                 field "nodeId" type="string" required=#true
             }
         }
-        request "RemoveMachine" description="Room manager or the Machine owner. Subscriptions relying on the Machine are revoked." {
+        request "RemoveMachine" description="Room manager or the Machine owner. Removes the Machine's Room enrollment and bumps memberships." {
             field "room_id" type="string" required=#true
             field "node_id" type="string" required=#true
             returns "Removed" {
                 field "removed" type="json" required=#true
             }
         }
-        request "SendMessage" description="Persist text with an atomic per-room seq. as_machine requires a verified, enrolled Machine; absent means current Human membership." {
+        request "SendMessage" description="Persist text with an atomic per-room seq. Requires active direct or org membership; as_machine additionally requires a verified, enrolled Machine whose owner_user matches the caller (or caller's org)." {
             field "room_id" type="string" required=#true
             field "body" type="string" required=#true
             field "target" type="string"
@@ -310,7 +310,7 @@ protocol "chronista-hub" version="0.19.0" {
                 field "lastSeq" type="json" required=#true
             }
         }
-        request "DeleteMessage" description="Sender or room manager only. Erases body and target; idempotent tombstone keeps seq." {
+        request "DeleteMessage" description="Requires active membership. Human sender, original Machine message owner (sender_owner, fail-closed when unset), or room manager only; as_machine additionally checks current ownership and enrollment. Erases body and target; idempotent tombstone keeps seq." {
             field "room_id" type="string" required=#true
             field "msg_id" type="string" required=#true
             field "as_machine" type="string"
@@ -328,7 +328,7 @@ protocol "chronista-hub" version="0.19.0" {
                 field "senderHandle" type="string" description="0.14.0/0.16.0: display-only handle of the sender (user.handle for Human senders, registered nodes handle for Machine senders; absent when unresolvable). senderId stays the identity."
             }
         }
-        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership or Machine verification, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0/0.16.0) like RoomMessage." {
+        request "SubscribeRoom" description="Dedicated channel: snapshot reply (at most 200 messages), then remaining catch-up and new message/message_deleted Events. Access is rechecked before pending data; revoked Event ends subscription on loss of membership, or when a public room goes private for guests / non-members. Guest-safe for public standard rooms. Every message (snapshot and Events) carries senderHandle (0.14.0/0.16.0) like RoomMessage." {
             field "room_id" type="string" required=#true
             field "after_seq" type="json"
             returns "RoomSnapshot" {

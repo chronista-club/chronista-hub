@@ -66,11 +66,10 @@ const FIELDS: &str = "msg_id AS msgId, room_id AS roomId, seq,
  IF deleted_at = NONE { target } ELSE { NULL } AS target,
  deleted_at != NONE AS deleted, <string> created_at AS createdAt,
  IF deleted_at = NONE { NULL } ELSE { <string> deleted_at } AS deletedAt";
-// 公開 standard Room は読取系（$public_read = true）だけ誰にでも開く。投稿・削除は従来の membership のまま。
+// 公開 standard Room は読取系（$public_read = true）だけ誰にでも開く。非公開 Room は常に active membership が必要。
 const ACCESS: &str = "
-LET $machine_access = array::len((SELECT VALUE node_id FROM room_machine WHERE room_id = $scope AND node_id IN $machines)) > 0;
 LET $public_access = $public_read = true AND ($room.is_public ?? false) = true AND ($room.kind ?? 'standard') = 'standard';
-IF NOT ($active OR $machine_access OR $public_access) { THROW 'rooms:forbidden' };
+IF NOT ($active OR $public_access) { THROW 'rooms:forbidden' };
 ";
 
 /// 読取系か書込系か。公開 Room の匿名・非メンバー読取は `Read` だけで許す。
@@ -171,12 +170,28 @@ impl Storage {
         };
         let msg = new_usr_id().replacen("usr_", "msg_", 1);
         let message = self.mailbox_transaction(Mode::Write, &format!("
-            IF $kind = 'human' {{ IF NOT ($active) {{ THROW 'rooms:forbidden' }}; }} ELSE {{
-                IF array::len((SELECT VALUE node_id FROM room_machine WHERE room_id = $scope AND node_id = $sender AND node_id IN $machines)) = 0 {{ THROW 'rooms:forbidden' }};
+            LET $caller_orgs = IF $kind = 'machine' {{
+                (SELECT VALUE org_user FROM org_membership WHERE member_user = $actor AND role IN ['owner', 'admin', 'member'])
+            }} ELSE {{ [] }};
+            LET $enrolled = IF $kind = 'machine' {{
+                (SELECT owner_user, added_by FROM room_machine
+                 WHERE room_id = $scope
+                   AND node_id = $sender
+                   AND node_id IN $machines
+                   AND (owner_user = $actor OR owner_user IN $caller_orgs OR (owner_user = NONE AND added_by = $actor))
+                 LIMIT 1)[0]
+            }} ELSE {{ NONE }};
+            IF $kind = 'human' {{
+                IF NOT ($active) {{ THROW 'rooms:forbidden' }};
+            }} ELSE {{
+                IF NOT ($active) OR $enrolled = NONE {{ THROW 'rooms:forbidden' }};
             }};
+            LET $sender_owner = IF $kind = 'machine' {{
+                $enrolled.owner_user ?? $enrolled.added_by ?? $actor
+            }} ELSE {{ NONE }};
             LET $next = ($room.last_seq ?? 0) + 1;
             UPDATE type::record('room', $scope) SET last_seq = $next;
-            CREATE type::record('room_message', $msg) CONTENT {{msg_id: $msg, room_id: $scope, seq: $next, sender_kind: $kind, sender_id: $sender, body: $body, target: IF $target = NULL {{ NONE }} ELSE {{ $target }} }};
+            CREATE type::record('room_message', $msg) CONTENT {{msg_id: $msg, room_id: $scope, seq: $next, sender_kind: $kind, sender_id: $sender, sender_owner: $sender_owner, body: $body, target: IF $target = NULL {{ NONE }} ELSE {{ $target }} }};
             RETURN (SELECT {FIELDS} FROM ONLY type::record('room_message', $msg));
         "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"kind":kind,"sender":sender,"msg":msg,"body":body,"target":target})).await?;
         self.with_sender_handle(message).await
@@ -234,13 +249,21 @@ impl Storage {
             IF $message = NONE {{ THROW 'rooms:not_found' }};
             LET $persisted = (SELECT VALUE owner FROM hub_resource WHERE rid = 'vp-node:' + $message.sender_id)[0];
             LET $owners = array::filter([$persisted, $active_owner], |$o| $o != NONE AND $o != NULL);
-            UPDATE user SET membership_revision = (membership_revision ?? 0) + 1 WHERE usr_id IN $owners AND account_type = 'organization';
+            LET $rev_targets = array::filter([$persisted, $active_owner, $message.sender_owner], |$o| $o != NONE AND $o != NULL);
+            UPDATE user SET membership_revision = (membership_revision ?? 0) + 1 WHERE usr_id IN $rev_targets AND account_type = 'organization';
             LET $orgs = (SELECT VALUE org_user FROM org_membership WHERE member_user = $actor AND role IN ['owner','admin','member']);
-            LET $owns = array::len(array::filter($owners, |$o| $o = $actor OR $o = $sub OR $o IN $orgs)) > 0;
+            LET $owns_node = array::len(array::filter($owners, |$o| $o = $actor OR $o = $sub OR $o IN $orgs)) > 0;
+            LET $owns_message = $message.sender_owner != NONE AND $message.sender_owner != NULL
+                AND ($message.sender_owner = $actor OR $message.sender_owner IN $orgs);
             IF $as_machine != NULL {{
-                IF $message.sender_kind != 'machine' OR $message.sender_id != $as_machine OR $as_machine NOT IN $machines {{ THROW 'rooms:forbidden' }};
+                IF $message.sender_kind != 'machine'
+                    OR $message.sender_id != $as_machine
+                    OR $as_machine NOT IN $machines
+                    OR NOT ($owns_message OR ($manager AND ($message.sender_owner = NONE OR $message.sender_owner = NULL)))
+                    OR NOT ($owns_node)
+                    OR array::len((SELECT VALUE node_id FROM room_machine WHERE room_id = $scope AND node_id = $as_machine AND (owner_user = $actor OR owner_user IN $orgs OR (owner_user = NONE AND added_by = $actor)))) = 0 {{ THROW 'rooms:forbidden' }};
             }} ELSE {{
-                IF NOT ($manager OR ($message.sender_kind = 'human' AND $message.sender_id = $actor) OR ($message.sender_kind = 'machine' AND $owns)) {{ THROW 'rooms:forbidden' }};
+                IF NOT ($manager OR ($message.sender_kind = 'human' AND $message.sender_id = $actor) OR ($message.sender_kind = 'machine' AND $owns_message)) {{ THROW 'rooms:forbidden' }};
             }};
             UPDATE room_message SET body = '', target = NONE, deleted_at = deleted_at ?? time::now() WHERE room_id = $scope AND msg_id = $msg;
             RETURN (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
