@@ -26,6 +26,14 @@ pub enum AppleFfiError {
     Storage { message: String },
 }
 
+impl From<uniffi::UnexpectedUniFFICallbackError> for AppleFfiError {
+    fn from(err: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Storage {
+            message: format!("callback error: {}", err.reason),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum AppleAuthStatus {
     LoggedOut,
@@ -775,4 +783,11 @@ impl From<LobbyEvent> for AppleHostEvent {
 pub trait AppleHubListener: Send + Sync {
     fn on_state(&self, state: AppleHostState);
     fn on_event(&self, event: AppleHostEvent);
+}
+
+#[uniffi::export(callback_interface)]
+pub trait AppleSecretStore: Send + Sync + std::fmt::Debug {
+    fn load_tokens_json(&self) -> Result<Option<String>, AppleFfiError>;
+    fn save_tokens_json(&self, json: String) -> Result<(), AppleFfiError>;
+    fn clear_tokens(&self) -> Result<(), AppleFfiError>;
 }

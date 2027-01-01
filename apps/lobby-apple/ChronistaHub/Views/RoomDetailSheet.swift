@@ -5,6 +5,7 @@ struct RoomDetailSheet: View {
     @ObservedObject var store: HubStore
     @Environment(\.creoTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    @State private var showLeaveConfirm = false
 
     var body: some View {
         NavigationStack {
@@ -149,13 +150,12 @@ struct RoomDetailSheet: View {
     }
 
     private var leaveSection: some View {
-        Button(role: .destructive) {
-            Task {
-                let left = await store.leaveActiveRoom()
-                if left {
-                    dismiss()
-                }
-            }
+        let isSoleIndependent = HubStore.isSoleIndependentRoom(
+            room: store.activeRoomObj,
+            detail: store.hostState.activeRoomDetail
+        )
+        return Button(role: .destructive) {
+            showLeaveConfirm = true
         } label: {
             Text("この Channel から退出")
                 .font(.system(size: CreoUITokens.typographySizeM, weight: .semibold))
@@ -169,5 +169,28 @@ struct RoomDetailSheet: View {
                 .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
         }
         .buttonStyle(.plain)
+        .confirmationDialog(
+            isSoleIndependent
+                ? "この Channel と全メッセージを削除して退出しますか？"
+                : "この Channel から退出しますか？",
+            isPresented: $showLeaveConfirm,
+            titleVisibility: .visible
+        ) {
+            Button(isSoleIndependent ? "削除して退出" : "退出する", role: .destructive) {
+                Task {
+                    let left = await store.leaveActiveRoom()
+                    if left {
+                        dismiss()
+                    }
+                }
+            }
+            Button("キャンセル", role: .cancel) {}
+        } message: {
+            Text(
+                isSoleIndependent
+                    ? "他にメンバーがいないため、退出すると Channel とすべてのメッセージが完全に削除され、元に戻せません。"
+                    : "退出すると、再招待されるまでこの Channel の履歴を閲覧・投稿できません。"
+            )
+        }
     }
 }

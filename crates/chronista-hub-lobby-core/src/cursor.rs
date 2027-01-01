@@ -5,7 +5,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::persist::{StoreError, read_json, write_json_atomic};
+use crate::persist::{
+    StoreError, read_json, read_json_recovering, remove_corrupt_backups, write_json_atomic,
+};
 
 /// 実装はスレッド安全であること。`advance` は現在値より大きい seq のときだけ書き、後退しない。
 pub trait CursorStore: Send + Sync {
@@ -72,18 +74,33 @@ impl FileCursorStore {
         })
     }
 
+    /// 破損した JSON を `.corrupt.*` へ退避し、空の既読マップで安全に起動する。
+    pub fn open_recovering(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref().to_path_buf();
+        let (loaded, _) = read_json_recovering(&path)?;
+        Ok(Self {
+            path,
+            map: Mutex::new(loaded.unwrap_or_default()),
+        })
+    }
+
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    /// アカウント削除時など、メモリ上の既読マップを空にし `cursors.json` も削除する。
+    /// アカウント削除時など、メモリ上の既読マップを空にし `cursors.json` と `.corrupt.*` 退避も削除する。
     pub fn clear(&self) -> Result<(), StoreError> {
         let mut map = lock(&self.map);
         map.clear();
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(StoreError(format!("remove {}: {e}", self.path.display()))),
+        let primary_err = match std::fs::remove_file(&self.path) {
+            Ok(()) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(StoreError(format!("remove {}: {e}", self.path.display()))),
+        };
+        let backup_err = remove_corrupt_backups(&self.path).err();
+        match primary_err.or(backup_err) {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
     }
 }
@@ -182,6 +199,40 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, b"{not json").unwrap();
         assert!(FileCursorStore::open(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn open_recovering_quarantines_corrupt_file_and_resumes_writing() {
+        let dir = test_dir("cursor-recover");
+        let path = dir.join("cursors.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, b"{not json").unwrap();
+
+        let store = FileCursorStore::open_recovering(&path).unwrap();
+        assert_eq!(store.get("usr_a", "rm_1").unwrap(), None);
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(store.advance("usr_a", "rm_1", 4).unwrap(), 4);
+        assert_eq!(
+            FileCursorStore::open(&path)
+                .unwrap()
+                .get("usr_a", "rm_1")
+                .unwrap(),
+            Some(4)
+        );
+        store.clear().unwrap();
+        assert!(!path.exists());
+        let remaining_backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert!(remaining_backups.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

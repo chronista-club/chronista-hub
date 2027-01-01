@@ -671,6 +671,76 @@ async fn auto_default_presence_persists_explicit_choices_and_reads_front_door_to
 }
 
 #[tokio::test]
+async fn corrupt_presence_prefs_fails_closed_without_publishing_shared() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "lobby-presence-corrupt-fail-closed").await?;
+    run_pending_migrations(
+        &db,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let storage = Storage::new(db);
+    let presence = PresenceHub::new(PresenceConfig {
+        grace: GRACE,
+        ..PresenceConfig::default()
+    });
+    let server = spawn_hub("[::1]:0", &storage, &presence).await?;
+    let addr = server.local_addr().to_string();
+    let dir = temp_cursor_file("presence-corrupt-fail-closed")
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let prefs_path = dir.join("presence-prefs.json");
+    let cursors = Arc::new(FileCursorStore::open(dir.join("cursors.json"))?);
+
+    let start = |prefs: Arc<FilePresencePrefStore>| {
+        LobbyEngine::start(
+            LobbyConfig::new(
+                addr.clone(),
+                Arc::new(StaticToken(user_jwt("dave-corrupt-sub"))),
+            )
+            .with_trust(TrustAnchors::SkipVerification)
+            .with_cursors(cursors.clone())
+            .with_presence_prefs(prefs as Arc<dyn PresencePrefStore>)
+            .with_auto_default_presence(true)
+            .with_reconnect(ReconnectPolicy {
+                initial: Duration::from_millis(50),
+                max: Duration::from_millis(200),
+                jitter: 0.0,
+            }),
+        )
+    };
+
+    let setup_prefs = Arc::new(FilePresencePrefStore::open(&prefs_path)?);
+    let dave = start(setup_prefs);
+    until(&dave, "dave connected", connected).await?;
+    dave.claim_initial_handle("dave-corrupt").await?;
+    dave.create_organization("dave-org", Some("Dave Org"))
+        .await?;
+    dave.clear_my_presence().await?;
+    dave.shutdown().await?;
+
+    // Corrupt presence-prefs.json and boot twice via open_recovering without calling set().
+    std::fs::write(&prefs_path, b"{not json")?;
+    for boot in ["boot1", "boot2"] {
+        let recovering = Arc::new(FilePresencePrefStore::open_recovering(&prefs_path)?);
+        let engine = start(recovering);
+        until(&engine, boot, connected).await?;
+        engine.refresh().await?;
+        assert_eq!(
+            engine.snapshot().my_presence,
+            None,
+            "{boot}: corrupt presence-prefs must stay fail-closed and never publish Shared"
+        );
+        engine.shutdown().await?;
+    }
+
+    server.shutdown().await?;
+    let _ = std::fs::remove_dir_all(dir);
+    Ok(())
+}
+
+#[tokio::test]
 async fn stale_device_claiming_already_set_handle_refreshes_me() -> Result<()> {
     let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
     let db = connect_mem("chronista", "lobby-engine-stale-handle").await?;

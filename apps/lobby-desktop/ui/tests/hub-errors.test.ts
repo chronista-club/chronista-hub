@@ -72,12 +72,83 @@ describe("describeHubError — メンバー管理・文脈外", () => {
   });
 
   test("未知のメッセージは素通し", () => {
-    expect(describeHubError("not connected to the hub", "invite")).toBe(
-      "not connected to the hub",
-    );
     expect(describeHubError("hub: database unavailable", "invite")).toBe(
       "hub: database unavailable",
     );
+    expect(describeHubError("unexpected custom detail", "general")).toBe(
+      "unexpected custom detail",
+    );
+  });
+
+  test("Rust / クライアント内部英語エラーを日本語へ変換する", () => {
+    expect(describeHubError("not connected to the hub", "invite")).toBe(
+      "現在オフラインです。再接続してからもう一度お試しください。",
+    );
+    expect(describeHubError("not logged in", "general")).toBe(
+      "現在オフラインです。再接続してからもう一度お試しください。",
+    );
+    expect(describeHubError("transport: connection reset", "general")).toBe(
+      "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。",
+    );
+    expect(describeHubError("connect timed out", "general")).toBe(
+      "接続または応答がタイムアウトしました。少し待ってからお試しください。",
+    );
+    expect(describeHubError("auth: login required", "general")).toBe(
+      "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。",
+    );
+    expect(describeHubError("store: disk full", "general")).toBe(
+      "端末内のデータ保存に失敗しました。空き容量を確認してください。",
+    );
+    expect(describeHubError("authorization denied: access_denied", "general")).toBe(
+      "ログインが許可されませんでした。もう一度お試しください。",
+    );
+    expect(describeHubError("token endpoint transport: reset", "general")).toBe(
+      "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。",
+    );
+    expect(describeHubError("controller is shut down", "general")).toBe(
+      "現在の状態ではこの操作を行えません。",
+    );
+    expect(
+      describeHubError(
+        "account deleted on server, but failed to clear local files: cursors.json",
+        "general",
+      ),
+    ).toBe(
+      "サーバー上のアカウント削除は完了しましたが、端末内ファイルの消去に失敗しました（cursors.json）。",
+    );
+
+    const authCases: Array<[string, string]> = [
+      ["invalid OIDC config: bad issuer", "設定内容に誤りがあります。"],
+      ["authorization denied: access_denied (user declined)", "ログインが許可されませんでした。もう一度お試しください。"],
+      ["state mismatch in authorization callback", "ログインの有効確認に失敗しました。もう一度お試しください。"],
+      ["authorization callback has no code", "認証コードを取得できませんでした。もう一度ログインしてください。"],
+      ["callback does not match redirect_uri", "ログインのコールバック先が一致しませんでした。もう一度お試しください。"],
+      ["token endpoint HTTP 400: invalid_grant", "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"],
+      ["token endpoint transport: connection reset", "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"],
+      ["timed out waiting for the authorization callback", "接続または応答がタイムアウトしました。少し待ってからお試しください。"],
+      ["login required", "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"],
+      ["store: disk full", "端末内のデータ保存に失敗しました。空き容量を確認してください。"],
+    ];
+    for (const [raw, expected] of authCases) {
+      expect(describeHubError(raw, "general")).toBe(expected);
+    }
+
+    const lobbyCases: Array<[string, string]> = [
+      ["not connected to the hub", "現在オフラインです。再接続してからもう一度お試しください。"],
+      ["lobby engine is shut down", "現在の状態ではこの操作を行えません。"],
+      ["hub: forbidden", "この操作を行う権限がありません"],
+      ["transport: reset", "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"],
+      ["login required", "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"],
+      ["store: write failed", "端末内のデータ保存に失敗しました。空き容量を確認してください。"],
+      ["access to room rm_1 was revoked", "この Channel へのアクセス権がありません。"],
+      ["invalid input: empty body", "入力内容を確認してください。"],
+      ["presence prefs write: store: disk full", "端末内のデータ保存に失敗しました。空き容量を確認してください。"],
+      ["presence prefs read: store: corrupt", "端末内のデータ保存に失敗しました。空き容量を確認してください。"],
+      ["presence restore: hub: forbidden", "在席状態の同期に失敗しました。しばらくしてからもう一度お試しください。"],
+    ];
+    for (const [raw, expected] of lobbyCases) {
+      expect(describeHubError(raw, "general")).toBe(expected);
+    }
   });
 
   test("handle claim 関連エラーを日本語案内へ変換する", () => {

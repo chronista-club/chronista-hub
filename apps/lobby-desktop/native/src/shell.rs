@@ -1,6 +1,8 @@
 //! macOS & Windows native window, custom-protocol WebView, and system tray shell.
 
 use std::borrow::Cow;
+use std::fs::{File, OpenOptions};
+use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,6 +28,55 @@ pub const INITIAL_URL: &str = "lobby://localhost/";
 pub const WEBVIEW_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; font-src data:; connect-src 'none'";
 
 const SHELL_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(8);
+
+/// Holds an advisory exclusive lock for `data_dir` so two desktop instances never share one state directory.
+pub struct DataDirLock {
+    _file: File,
+}
+
+pub fn acquire_data_dir_lock(data_dir: &Path) -> anyhow::Result<DataDirLock> {
+    std::fs::create_dir_all(data_dir)?;
+    let lock_path = data_dir.join("chronista-hub.lock");
+    let file = OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)?;
+    match file.try_lock() {
+        Ok(()) => Ok(DataDirLock { _file: file }),
+        Err(std::fs::TryLockError::WouldBlock) => anyhow::bail!(
+            "Chronista Hub is already running for data_dir {}",
+            data_dir.display()
+        ),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
+}
+
+/// Coalesces consecutive `HostPush::State` messages into the latest state while keeping strict
+/// ordering with intervening `Event` / `CommandResult` messages.
+fn drain_coalesced_push(
+    first: HostPush,
+    rx: &mut tokio::sync::mpsc::UnboundedReceiver<HostPush>,
+) -> (HostPush, Option<HostPush>) {
+    let HostPush::State { mut state } = first else {
+        return (first, None);
+    };
+    while let Ok(next) = rx.try_recv() {
+        match next {
+            HostPush::State { state: newer } => state = newer,
+            other => return (HostPush::State { state }, Some(other)),
+        }
+    }
+    (HostPush::State { state }, None)
+}
+
+fn visibility_script(visible: bool) -> String {
+    format!(
+        "window.__LOBBY_VISIBILITY__ && window.__LOBBY_VISIBILITY__({});",
+        if visible { "true" } else { "false" }
+    )
+}
 
 fn shutdown_bridge(
     runtime: &tokio::runtime::Runtime,
@@ -325,6 +376,7 @@ pub fn run() -> anyhow::Result<()> {
 
     crate::verify_baked_bundle()?;
     let config = DesktopConfig::from_env()?;
+    let _data_dir_lock = acquire_data_dir_lock(&config.data_dir)?;
     let webview_data_dir = config.data_dir.join("webview");
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -343,7 +395,7 @@ pub fn run() -> anyhow::Result<()> {
     let push_proxy = proxy.clone();
     runtime.spawn(async move {
         let mut prev_auth = None;
-        while let Some(push) = push_rx.recv().await {
+        let mut send_push = |push: HostPush| -> bool {
             let (next_auth, should_focus) = should_focus_window_on_push(prev_auth, &push);
             prev_auth = next_auth;
             match encode_host_push_script(&push) {
@@ -352,13 +404,25 @@ pub fn run() -> anyhow::Result<()> {
                         .send_event(ShellEvent::EvalScript(script))
                         .is_err()
                     {
-                        break;
+                        return false;
                     }
                     if should_focus && push_proxy.send_event(ShellEvent::FocusWindow).is_err() {
-                        break;
+                        return false;
                     }
                 }
                 Err(e) => tracing::warn!(error = %e, "failed to serialize HostPush"),
+            }
+            true
+        };
+        while let Some(first) = push_rx.recv().await {
+            let (primary, trailing) = drain_coalesced_push(first, &mut push_rx);
+            if !send_push(primary) {
+                break;
+            }
+            if let Some(rest) = trailing
+                && !send_push(rest)
+            {
+                break;
             }
         }
     });
@@ -435,17 +499,30 @@ pub fn run() -> anyhow::Result<()> {
                 }
             }
             Event::WindowEvent {
+                event: WindowEvent::Focused(focused),
+                ..
+            } => {
+                #[cfg(not(target_os = "windows"))]
+                let _ = webview.evaluate_script(&visibility_script(focused && window.is_visible()));
+                #[cfg(target_os = "windows")]
+                if focused && window.is_visible() {
+                    let _ = webview.evaluate_script(&visibility_script(true));
+                }
+            }
+            Event::WindowEvent {
                 event: WindowEvent::CloseRequested,
                 ..
             } => {
                 if tray_handles.is_some() {
                     // Keep LobbyEngine & ambient presence alive in the tray when closing the window.
                     window.set_visible(false);
+                    let _ = webview.evaluate_script(&visibility_script(false));
                 } else {
                     // Fallback when tray initialization failed: exit cleanly instead of stranding a hidden process.
                     if !shutting_down {
                         shutting_down = true;
                         window.set_visible(false);
+                        let _ = webview.evaluate_script(&visibility_script(false));
                         shutdown_bridge(&runtime, &bridge_handle);
                     }
                     *control_flow = ControlFlow::Exit;
@@ -459,15 +536,18 @@ pub fn run() -> anyhow::Result<()> {
             Event::UserEvent(ShellEvent::FocusWindow) => {
                 window.set_visible(true);
                 window.set_focus();
+                let _ = webview.evaluate_script(&visibility_script(true));
                 #[cfg(target_os = "macos")]
                 activate_macos_app();
             }
             Event::UserEvent(ShellEvent::ToggleWindow) => {
                 if window.is_visible() {
                     window.set_visible(false);
+                    let _ = webview.evaluate_script(&visibility_script(false));
                 } else {
                     window.set_visible(true);
                     window.set_focus();
+                    let _ = webview.evaluate_script(&visibility_script(true));
                     #[cfg(target_os = "macos")]
                     activate_macos_app();
                 }
@@ -687,5 +767,65 @@ mod tests {
             ),
             (Some(AuthStatus::LoggingIn), false)
         );
+    }
+
+    #[test]
+    fn data_dir_lock_prevents_second_instance_and_releases_on_drop() {
+        let dir = std::env::temp_dir().join(format!(
+            "chronista-lock-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let first = acquire_data_dir_lock(&dir).expect("first lock succeeds");
+        let err = acquire_data_dir_lock(&dir)
+            .err()
+            .expect("second lock must fail");
+        assert!(err.to_string().contains("already running"));
+        drop(first);
+        assert!(acquire_data_dir_lock(&dir).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drain_coalesced_push_keeps_latest_state_before_event() {
+        let mk_state = |theme: &str| HostPush::State {
+            state: Box::new(crate::bridge::LobbyHostState {
+                auth: crate::bridge::AuthView {
+                    status: AuthStatus::LoggedIn,
+                    error: None,
+                },
+                hub: crate::bridge::HubInfo {
+                    unison_endpoint: "h".into(),
+                    public_web_url: "https://h".into(),
+                },
+                features: crate::bridge::LobbyFeatures::default(),
+                theme: theme.into(),
+                snapshot: chronista_hub_lobby_core::LobbySnapshot::default(),
+                active_room_detail: None,
+                org_details: Default::default(),
+                room_progress: Default::default(),
+            }),
+        };
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        tx.send(mk_state("t2")).unwrap();
+        tx.send(mk_state("t3")).unwrap();
+        tx.send(HostPush::CommandResult {
+            request_id: "req_1".into(),
+            ok: true,
+            error: None,
+        })
+        .unwrap();
+        let (primary, trailing) = drain_coalesced_push(mk_state("t1"), &mut rx);
+        match primary {
+            HostPush::State { state } => assert_eq!(state.theme, "t3"),
+            other => panic!("expected state, got {other:?}"),
+        }
+        assert!(matches!(
+            trailing,
+            Some(HostPush::CommandResult { request_id, .. }) if request_id == "req_1"
+        ));
     }
 }

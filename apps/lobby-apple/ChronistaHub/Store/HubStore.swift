@@ -240,30 +240,30 @@ public final class HubStore: ObservableObject {
     @Published public var termsAcceptedDraft: Bool = false
     @Published public var isAcceptingTerms: Bool = false
     @Published public var isDeletingAccount: Bool = false
-    @Published public var showDeleteAccount: Bool = false
+    @Published public var showDeleteAccount: Bool = false { didSet { evaluateAutoMarkRead() } }
     @Published public var deleteAccountError: String?
     @Published public var editingDisplayName: Bool = false
     @Published public var displayNameDraft: String = ""
 
     // Moderation (STORE-2 / Guideline 1.2)
     @Published public var hiddenReportedMessageIds: Set<String> = []
-    @Published public var reportTarget: ReportSheetTarget?
+    @Published public var reportTarget: ReportSheetTarget? { didSet { evaluateAutoMarkRead() } }
     @Published public var reportReason: AppleReportReason = .inappropriate
     @Published public var reportDetailDraft: String = ""
     @Published public var isSubmittingReport: Bool = false
-    @Published public var postReportBlockCandidate: BlockCandidate?
-    @Published public var pendingBlockTarget: BlockCandidate?
-    @Published public var showBlockedUsersSheet: Bool = false
-    private var pendingReportTargetAfterProfileDismiss: ReportSheetTarget?
-    private var pendingPostReportBlockCandidate: BlockCandidate?
+    @Published public var postReportBlockCandidate: BlockCandidate? { didSet { evaluateAutoMarkRead() } }
+    @Published public var pendingBlockTarget: BlockCandidate? { didSet { evaluateAutoMarkRead() } }
+    @Published public var showBlockedUsersSheet: Bool = false { didSet { evaluateAutoMarkRead() } }
+    private var pendingReportTargetAfterProfileDismiss: ReportSheetTarget? { didSet { evaluateAutoMarkRead() } }
+    private var pendingPostReportBlockCandidate: BlockCandidate? { didSet { evaluateAutoMarkRead() } }
 
     // Status / visibility & profile sheet drafts
     @Published public var statusDraft: String = ""
     @Published public var statusEdited: Bool = false
     @Published public var sharedGroups: [String] = []
     @Published public var doorPickerMode: DoorMode?
-    @Published public var showSelfProfile: Bool = false
-    @Published public var activeOtherProfile: AppleHumanEntry?
+    @Published public var showSelfProfile: Bool = false { didSet { evaluateAutoMarkRead() } }
+    @Published public var activeOtherProfile: AppleHumanEntry? { didSet { evaluateAutoMarkRead() } }
 
     // Organization & Room creation drafts
     @Published public var showNewOrg: Bool = false
@@ -294,16 +294,23 @@ public final class HubStore: ObservableObject {
 
     // Active room conversation & detail inspector drafts
     @Published public var messageDraft: String = ""
+    @Published public var pendingDeleteMessage: AppleRoomMessage? { didSet { evaluateAutoMarkRead() } }
+    @Published public private(set) var sendingRoomIds: Set<String> = []
     @Published public var targetAgentMachine: Bool = false
     @Published public var selectedMachineHandle: String?
     @Published public var customTargetDraft: String = ""
     @Published public var showCustomTarget: Bool = false
-    @Published public var showRoomDetail: Bool = false
+    @Published public var showRoomDetail: Bool = false { didSet { evaluateAutoMarkRead() } }
     @Published public var roomInviteDraft: String = ""
     @Published public var machineNodeDraft: String = ""
-    @Published public var activeMachineId: String?
+    @Published public var activeMachineId: String? { didSet { evaluateAutoMarkRead() } }
     @Published public var machineEnrollRoomDraft: String = ""
     @Published public var copiedMachineToken: String?
+    @Published public private(set) var isSceneActive: Bool = true
+    private var markReadRetryTask: Task<Void, Never>?
+    private var markReadRetryGen: UInt64 = 0
+    private var markReadRetryDelayNs: UInt64 = 1_500_000_000
+    internal var markReadOverride: ((String, UInt64) async throws -> Void)?
 
     private let controller: AppleHubController
     private let configuredCustomRedirectURL: URL?
@@ -322,8 +329,11 @@ public final class HubStore: ObservableObject {
     private var backgroundFlushAssertionGen: UInt64?
     private var lastMarkedRoom: String = ""
     private var lastMarkedSeq: UInt64 = 0
+    private var roomMessageDrafts: [String: String] = [:]
+    private var lastDraftRoomId: String?
     private var authSessionGen: UInt64 = 0
     @Published public private(set) var isLoggingOut: Bool = false
+    internal var sendMessageOverride: ((String, String, String?) async throws -> Void)?
     internal var claimInitialHandleOverride: ((String) async throws -> Void)?
     internal var acceptTermsOverride: ((String?) async throws -> Void)?
     internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
@@ -345,9 +355,14 @@ public final class HubStore: ObservableObject {
         try await controller.refresh()
     }
 
+    public var isSendingMessage: Bool {
+        activeRoom.map { sendingRoomIds.contains($0.roomId) } ?? false
+    }
+
     public init(
         config: AppleHubConfig? = nil,
-        webAuthSessionFactory: WebAuthSessionFactory? = nil
+        webAuthSessionFactory: WebAuthSessionFactory? = nil,
+        secretStore: (any AppleSecretStore)? = nil
     ) throws {
         initAppleTracing()
         let resolvedConfig = try config ?? Self.resolveDefaultConfig()
@@ -360,7 +375,26 @@ public final class HubStore: ObservableObject {
         }
         let (stream, continuation) = AsyncStream<BridgeDelivery>.makeStream()
         let bridge = ListenerBridge(continuation: continuation)
-        let ctrl = try AppleHubController(config: resolvedConfig, listener: bridge)
+        let ctrl: AppleHubController
+        if let secretStore {
+            ctrl = try AppleHubController.newWithSecretStore(
+                config: resolvedConfig,
+                listener: bridge,
+                secretStore: secretStore
+            )
+        } else if config == nil {
+            let dataDirURL = URL(fileURLWithPath: resolvedConfig.dataDir, isDirectory: true)
+            HubDataDirectoryProtection.protectDirectory(at: dataDirURL)
+            let legacyTokens = dataDirURL.appendingPathComponent("tokens.json")
+            let keychainStore = KeychainTokenStore(legacyTokensFileURL: legacyTokens)
+            ctrl = try AppleHubController.newWithSecretStore(
+                config: resolvedConfig,
+                listener: bridge,
+                secretStore: keychainStore
+            )
+        } else {
+            ctrl = try AppleHubController(config: resolvedConfig, listener: bridge)
+        }
         self.controller = ctrl
         self.configuredCustomRedirectURL = parsedCustomRedirect
         self.webAuthSessionFactory = webAuthSessionFactory
@@ -1227,25 +1261,123 @@ public final class HubStore: ObservableObject {
             activeOtherProfile = newState.snapshot.humans.first(where: { $0.id == currentOther.id })
         }
 
-        // Auto-advance read cursor for delivered messages in the active room
-        if let active = newState.snapshot.activeRoom {
-            if active.roomId != lastMarkedRoom {
-                lastMarkedRoom = active.roomId
-                lastMarkedSeq = active.readSeq
+        // Sync per-room message drafts when active room changes
+        let nextRoomId = newState.snapshot.activeRoom?.roomId
+        if nextRoomId != lastDraftRoomId {
+            if let prevId = lastDraftRoomId {
+                roomMessageDrafts[prevId] = messageDraft
             }
-            let highestDelivered = active.messages.last?.seq ?? 0
-            if highestDelivered > active.readSeq && highestDelivered > lastMarkedSeq {
-                lastMarkedSeq = highestDelivered
-                let roomId = active.roomId
-                Task {
-                    try? await controller.markRead(roomId: roomId, seq: highestDelivered)
-                }
-            }
-        } else {
+            messageDraft = nextRoomId.flatMap { roomMessageDrafts[$0] } ?? ""
+            lastDraftRoomId = nextRoomId
+        }
+
+        // Auto-advance read cursor only while the active room is genuinely visible.
+        if newState.snapshot.activeRoom == nil {
+            cancelMarkReadRetry(resetDelay: true)
             lastMarkedRoom = ""
             lastMarkedSeq = 0
             if showRoomDetail {
                 showRoomDetail = false
+            }
+            if pendingDeleteMessage != nil {
+                pendingDeleteMessage = nil
+            }
+        } else {
+            if let nextRoom = newState.snapshot.activeRoom, nextRoom.roomId != lastMarkedRoom, pendingDeleteMessage != nil {
+                pendingDeleteMessage = nil
+            }
+            evaluateAutoMarkRead()
+        }
+    }
+
+    private func cancelMarkReadRetry(resetDelay: Bool) {
+        markReadRetryGen &+= 1
+        markReadRetryTask?.cancel()
+        markReadRetryTask = nil
+        if resetDelay {
+            markReadRetryDelayNs = 1_500_000_000
+        }
+    }
+
+    public func setSceneActive(_ active: Bool) {
+        guard isSceneActive != active else { return }
+        isSceneActive = active
+        if active {
+            evaluateAutoMarkRead()
+        } else {
+            cancelMarkReadRetry(resetDelay: true)
+        }
+    }
+
+    private var canAutoMarkRead: Bool {
+        hostState.auth.status == .loggedIn
+            && isSceneActive
+            && !needsHandleOnboarding
+            && !needsTermsAgreement
+            && activeMachineView == nil
+            && !showSelfProfile
+            && activeOtherProfile == nil
+            && !showRoomDetail
+            && !showDeleteAccount
+            && pendingDeleteMessage == nil
+            && reportTarget == nil
+            && pendingReportTargetAfterProfileDismiss == nil
+            && pendingPostReportBlockCandidate == nil
+            && postReportBlockCandidate == nil
+            && pendingBlockTarget == nil
+            && !showBlockedUsersSheet
+    }
+
+    private func evaluateAutoMarkRead() {
+        guard let active = hostState.snapshot.activeRoom else { return }
+        if active.roomId != lastMarkedRoom {
+            cancelMarkReadRetry(resetDelay: true)
+            lastMarkedRoom = active.roomId
+            lastMarkedSeq = active.readSeq
+        }
+        guard canAutoMarkRead else { return }
+        guard markReadRetryTask == nil else { return }
+        let highestDelivered = active.messages.last?.seq ?? 0
+        guard highestDelivered > active.readSeq && highestDelivered > lastMarkedSeq else { return }
+        let roomId = active.roomId
+        let prevSeq = lastMarkedSeq
+        let sentGen = authSessionGen
+        lastMarkedSeq = highestDelivered
+        Task { [weak self] in
+            guard let self else { return }
+            do {
+                if let override = self.markReadOverride {
+                    try await override(roomId, highestDelivered)
+                } else {
+                    try await self.controller.markRead(roomId: roomId, seq: highestDelivered)
+                }
+                if self.authSessionGen == sentGen && self.lastMarkedRoom == roomId {
+                    self.markReadRetryDelayNs = 1_500_000_000
+                }
+            } catch {
+                guard self.authSessionGen == sentGen,
+                      self.lastMarkedRoom == roomId,
+                      self.lastMarkedSeq == highestDelivered else {
+                    return
+                }
+                let serverRead = self.hostState.snapshot.activeRoom?.readSeq ?? active.readSeq
+                self.lastMarkedSeq = min(prevSeq, serverRead)
+                let delay = self.markReadRetryDelayNs
+                self.markReadRetryDelayNs = min(delay * 2, 30_000_000_000)
+                self.cancelMarkReadRetry(resetDelay: false)
+                let retryGen = self.markReadRetryGen
+                self.markReadRetryTask = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: delay)
+                    guard !Task.isCancelled,
+                          let self,
+                          self.authSessionGen == sentGen,
+                          self.lastMarkedRoom == roomId,
+                          self.markReadRetryGen == retryGen else {
+                        return
+                    }
+                    self.markReadRetryTask = nil
+                    self.evaluateAutoMarkRead()
+                }
             }
         }
     }
@@ -1256,9 +1388,9 @@ public final class HubStore: ObservableObject {
             showRoomDetail = false
             notice = HubNotice(tone: .info, text: "Channel (\(roomId)) へのアクセスが終了しました。")
         case .authenticationFailed(let message):
-            notice = HubNotice(tone: .error, text: "認証エラー: \(message)")
+            notice = HubNotice(tone: .error, text: "認証エラー: \(HubErrorText.describe(message, context: .general))")
         case .error(let message):
-            notice = HubNotice(tone: .error, text: message)
+            notice = HubNotice(tone: .error, text: HubErrorText.describe(message, context: .general))
         case .connected, .reconnected, .disconnected, .messageReceived, .messageDeleted:
             break
         }
@@ -1308,6 +1440,10 @@ public final class HubStore: ObservableObject {
         fieldVisibilityDraft = .private
         fieldRoomDraft = ""
         messageDraft = ""
+        pendingDeleteMessage = nil
+        roomMessageDrafts.removeAll()
+        lastDraftRoomId = nil
+        sendingRoomIds.removeAll()
         targetAgentMachine = false
         selectedMachineHandle = nil
         customTargetDraft = ""
@@ -1320,6 +1456,7 @@ public final class HubStore: ObservableObject {
         copiedMachineToken = nil
         lastMarkedRoom = ""
         lastMarkedSeq = 0
+        cancelMarkReadRetry(resetDelay: true)
     }
 
     public static func errorMessage(for error: Error) -> String {
@@ -1341,7 +1478,7 @@ public final class HubStore: ObservableObject {
     private func reportError(_ error: Error, context: HubErrorText.Context = .general) {
         notice = HubNotice(
             tone: .error,
-            text: HubErrorText.describe(Self.errorMessage(for: error), context: context)
+            text: HubErrorText.describe(error, context: context)
         )
     }
 
@@ -1638,6 +1775,10 @@ public final class HubStore: ObservableObject {
                 dismissWebAuthSession()
                 let attemptId = started.attemptId
                 let usesCustom = started.usesCustomRedirect
+                let expectedState = URLComponents(url: authorizeURL, resolvingAgainstBaseURL: false)?
+                    .queryItems?
+                    .first(where: { $0.name == "state" })?
+                    .value
                 let callbackScheme = configuredCustomRedirectURL?.scheme ?? Self.customURLScheme
                 let weakBox = WeakWebAuthSessionBox()
                 let completion: @Sendable (URL?, (any Error)?) -> Void = { [weak self] callbackURL, _ in
@@ -1650,6 +1791,14 @@ public final class HubStore: ObservableObject {
                                let session = weakBox.session,
                                self.activeWebAuth?.session === session,
                                self.activeWebAuth?.attemptId == attemptId {
+                                let callbackState = URLComponents(url: callbackURL, resolvingAgainstBaseURL: false)?
+                                    .queryItems?
+                                    .first(where: { $0.name == "state" })?
+                                    .value
+                                if let expectedState, callbackState != expectedState {
+                                    // Keep activeWebAuth alive on stale/mismatched state so the real callback still completes.
+                                    return
+                                }
                                 self.activeWebAuth = nil
                                 await self.completeCustomCallback(callbackURL)
                             }
@@ -1771,7 +1920,6 @@ public final class HubStore: ObservableObject {
                 if hostState.auth.status == .loggedIn && authSessionGen != gen {
                     return
                 }
-                let message = Self.errorMessage(for: error)
                 let isLocalWipeError: Bool
                 if case AppleFfiError.Storage = error {
                     isLocalWipeError = true
@@ -1789,9 +1937,9 @@ public final class HubStore: ObservableObject {
                     activeStartingCallId = nil
                     dismissWebAuthSession()
                     deleteAccountError = nil
-                    notice = HubNotice(tone: .error, text: message)
+                    notice = HubNotice(tone: .error, text: HubErrorText.describe(error, context: .general))
                 } else {
-                    deleteAccountError = HubErrorText.describe(message, context: .general)
+                    deleteAccountError = HubErrorText.describe(error, context: .general)
                 }
             }
         }
@@ -1924,14 +2072,14 @@ public final class HubStore: ObservableObject {
 
     public func consumePendingReportTargetAfterProfileDismiss() {
         guard let target = pendingReportTargetAfterProfileDismiss else { return }
-        pendingReportTargetAfterProfileDismiss = nil
         reportTarget = target
+        pendingReportTargetAfterProfileDismiss = nil
     }
 
     public func consumePendingPostReportBlockCandidate() {
         guard let candidate = pendingPostReportBlockCandidate else { return }
-        pendingPostReportBlockCandidate = nil
         postReportBlockCandidate = candidate
+        pendingPostReportBlockCandidate = nil
     }
 
     public func submitReport() {
@@ -1987,11 +2135,11 @@ public final class HubStore: ObservableObject {
                     : "通報を受け付けました（24時間以内に確認します）。"
                 notice = HubNotice(tone: .info, text: msg)
                 if reportTarget == target {
-                    reportTarget = nil
-                    reportDetailDraft = ""
                     if let blockNext, !isBlocked(usrId: blockNext.usrId) {
                         pendingPostReportBlockCandidate = blockNext
                     }
+                    reportTarget = nil
+                    reportDetailDraft = ""
                 }
             } catch {
                 if authSessionGen == gen {
@@ -2570,6 +2718,14 @@ public final class HubStore: ObservableObject {
         }
     }
 
+    public static func isSoleIndependentRoom(room: AppleRoom?, detail: AppleRoomDetail?) -> Bool {
+        guard let room, room.orgUser == nil,
+              let detail, detail.room.roomId == room.roomId else {
+            return false
+        }
+        return detail.members.count <= 1
+    }
+
     public func openRoomDetail() {
         guard let roomId = activeRoom?.roomId else { return }
         showRoomDetail = true
@@ -2584,19 +2740,45 @@ public final class HubStore: ObservableObject {
 
     public func sendCurrentMessage() {
         guard let roomId = activeRoom?.roomId else { return }
-        let body = messageDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !sendingRoomIds.contains(roomId) else { return }
+        let rawDraft = messageDraft
+        let body = rawDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { return }
         let target = HubDisplayNames.resolveMessageTarget(
             explicitTarget: activeTarget,
             body: body,
             enrolledHandles: activeRoomMachineHandles
         )
+        let sentGen = authSessionGen
+        sendingRoomIds.insert(roomId)
+        messageDraft = ""
+        roomMessageDrafts[roomId] = ""
         Task {
+            defer {
+                if self.authSessionGen == sentGen {
+                    self.sendingRoomIds.remove(roomId)
+                }
+            }
             do {
-                try await controller.sendMessage(roomId: roomId, body: body, target: target)
-                messageDraft = ""
+                if let sendMessageOverride {
+                    try await sendMessageOverride(roomId, body, target)
+                } else {
+                    try await controller.sendMessage(roomId: roomId, body: body, target: target)
+                }
             } catch {
+                guard self.authSessionGen == sentGen,
+                      self.hostState.auth.status == .loggedIn else {
+                    return
+                }
                 reportError(error)
+                if self.lastDraftRoomId == roomId {
+                    if self.messageDraft.isEmpty {
+                        self.messageDraft = rawDraft
+                        self.roomMessageDrafts[roomId] = rawDraft
+                    }
+                } else if (self.roomMessageDrafts[roomId] ?? "").isEmpty {
+                    self.roomMessageDrafts[roomId] = rawDraft
+                }
             }
         }
     }

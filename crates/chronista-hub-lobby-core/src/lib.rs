@@ -17,7 +17,7 @@ pub use engine::{LobbyConfig, LobbyEngine, LobbyError, ReconnectPolicy};
 pub use persist::StoreError;
 pub use snapshot::{
     ActiveRoom, ConnectionStatus, DesiredPresence, FieldEntry, HumanEntry, LobbyEvent,
-    LobbySnapshot, MachineEntry,
+    LobbySnapshot, MAX_BUFFERED_MESSAGES, MachineEntry,
 };
 
 pub use chronista_hub_sdk::{

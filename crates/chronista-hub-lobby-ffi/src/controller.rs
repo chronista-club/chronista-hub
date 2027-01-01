@@ -4,6 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
+use chronista_hub_lobby_core::StoreError;
 use chronista_hub_lobby_core::auth::{
     AccessTokenSource, AuthError, Authenticator, FileTokenStore, LoopbackCallback,
     MemoryTokenStore, OidcConfig, PkceFlow, RevocableTokenStore, TokenSet, TokenStore,
@@ -23,8 +24,37 @@ use crate::config::{
 use crate::types::{
     AppleAuthStatus, AppleAuthView, AppleFfiError, AppleHostEvent, AppleHostState, AppleHubInfo,
     AppleHubListener, AppleLoginStart, AppleReportReason, AppleReportReceipt, AppleRoomProgress,
-    AppleSnapshot, AppleVisibility,
+    AppleSecretStore, AppleSnapshot, AppleVisibility,
 };
+
+struct CallbackTokenStore(Box<dyn AppleSecretStore>);
+
+impl TokenStore for CallbackTokenStore {
+    fn load(&self) -> Result<Option<TokenSet>, StoreError> {
+        let Some(raw) = self
+            .0
+            .load_tokens_json()
+            .map_err(|e| StoreError(e.to_string()))?
+        else {
+            return Ok(None);
+        };
+        serde_json::from_str(&raw)
+            .map(Some)
+            .map_err(|e| StoreError(format!("parse secret store tokens: {e}")))
+    }
+
+    fn save(&self, tokens: &TokenSet) -> Result<(), StoreError> {
+        let json = serde_json::to_string(tokens)
+            .map_err(|e| StoreError(format!("encode secret store tokens: {e}")))?;
+        self.0
+            .save_tokens_json(json)
+            .map_err(|e| StoreError(e.to_string()))
+    }
+
+    fn clear(&self) -> Result<(), StoreError> {
+        self.0.clear_tokens().map_err(|e| StoreError(e.to_string()))
+    }
+}
 
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
 const REFRESH_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
@@ -260,7 +290,7 @@ impl ActiveLogin {
 
 struct ActiveEngine {
     generation: u64,
-    token_gate: Arc<RevocableTokenStore>,
+    token_gate: Arc<RevocableTokenStore<dyn TokenStore>>,
     authenticator: Arc<Authenticator>,
     engine: Arc<LobbyEngine>,
     cmd_tx: Option<mpsc::UnboundedSender<QueuedRpc>>,
@@ -306,7 +336,7 @@ impl ActiveEngine {
 
 struct AppleHubActor {
     config: ResolvedConfig,
-    token_store: Arc<FileTokenStore>,
+    token_store: Arc<dyn TokenStore>,
     cursors: Arc<FileCursorStore>,
     presence_prefs: Arc<FilePresencePrefStore>,
     shared_state: Arc<RwLock<AppleHostState>>,
@@ -349,7 +379,8 @@ impl AppleHubActor {
     fn start_engine_with_oidc(&mut self, oidc: OidcConfig) {
         self.engine_gen = self.engine_gen.saturating_add(1);
         let generation = self.engine_gen;
-        let token_gate = Arc::new(RevocableTokenStore::new(Arc::clone(&self.token_store)));
+        let token_gate: Arc<RevocableTokenStore<dyn TokenStore>> =
+            Arc::new(RevocableTokenStore::new(Arc::clone(&self.token_store)));
         let authenticator = Arc::new(Authenticator::new(
             oidc,
             Arc::clone(&token_gate) as Arc<dyn TokenStore>,
@@ -1037,7 +1068,7 @@ impl AppleHubActor {
             let outcome = tokio::select! {
                 _ = cancel_rx.changed() => return,
                 res = async {
-                    let callback_url = loopback.wait(timeout).await?;
+                    let callback_url = loopback.wait_for_state(flow.state(), timeout).await?;
                     auth.complete_login(&flow, &callback_url).await
                 } => res,
             };
@@ -1088,11 +1119,32 @@ impl AppleHubActor {
             return;
         }
         if let Some(ref slot) = active.custom_slot {
-            if !same_callback_endpoint(&callback_url, &slot.oidc.redirect_uri) {
-                let _ = reply.send(Err(AppleFfiError::Auth {
-                    message: "ignored non-matching callback URL".into(),
-                }));
-                return;
+            match slot.flow.parse_callback(&callback_url) {
+                Ok(_) => {}
+                Err(AuthError::CallbackMismatch) => {
+                    let _ = reply.send(Err(AppleFfiError::Auth {
+                        message: "ignored non-matching callback URL".into(),
+                    }));
+                    return;
+                }
+                Err(AuthError::StateMismatch) => {
+                    // Keep custom_slot intact so a stale callback never aborts the active login.
+                    let _ = reply.send(Err(AppleFfiError::Auth {
+                        message: "ignored stale callback state".into(),
+                    }));
+                    return;
+                }
+                Err(err) => {
+                    let slot = active.custom_slot.take().unwrap();
+                    let attempt_id = active.attempt_id;
+                    active.custom_waiter = Some(reply);
+                    let _ = self.self_tx.send(ActorMsg::LoginFinished {
+                        attempt_id,
+                        oidc: slot.oidc,
+                        result: Err(err),
+                    });
+                    return;
+                }
             }
         } else {
             if self
@@ -1483,6 +1535,16 @@ impl AppleHubController {
         listener: Box<dyn AppleHubListener>,
         reconnect: ReconnectPolicy,
     ) -> Result<Arc<Self>, AppleFfiError> {
+        Self::with_reconnect_and_token_store(config, listener, reconnect, None)
+    }
+
+    /// Rust-only constructor allowing custom `ReconnectPolicy` and optional `TokenStore`.
+    pub fn with_reconnect_and_token_store(
+        config: AppleHubConfig,
+        listener: Box<dyn AppleHubListener>,
+        reconnect: ReconnectPolicy,
+        token_store: Option<Arc<dyn TokenStore>>,
+    ) -> Result<Arc<Self>, AppleFfiError> {
         let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let resolved = ResolvedConfig::from_ffi(config, reconnect)?;
@@ -1493,18 +1555,21 @@ impl AppleHubController {
             message: format!("failed to create data_dir: {e}"),
         })?;
         let prefs = UiPrefs::load(&resolved.ui_prefs_path());
-        let token_store = Arc::new(FileTokenStore::new(resolved.tokens_path()));
-        let cursors = Arc::new(FileCursorStore::open(resolved.cursors_path()).map_err(|e| {
-            AppleFfiError::Storage {
-                message: format!("failed to open cursors.json: {e}"),
-            }
-        })?);
-        let presence_prefs = Arc::new(
-            FilePresencePrefStore::open(resolved.presence_prefs_path()).map_err(|e| {
+        let token_store =
+            token_store.unwrap_or_else(|| Arc::new(FileTokenStore::new(resolved.tokens_path())));
+        let cursors = Arc::new(
+            FileCursorStore::open_recovering(resolved.cursors_path()).map_err(|e| {
                 AppleFfiError::Storage {
-                    message: format!("failed to open presence-prefs.json: {e}"),
+                    message: format!("failed to open cursors.json: {e}"),
                 }
             })?,
+        );
+        let presence_prefs = Arc::new(
+            FilePresencePrefStore::open_recovering(resolved.presence_prefs_path()).map_err(
+                |e| AppleFfiError::Storage {
+                    message: format!("failed to open presence-prefs.json: {e}"),
+                },
+            )?,
         );
 
         let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -1539,7 +1604,22 @@ impl AppleHubController {
         let notify_worker = runtime.spawn(async move {
             while let Some(item) = notify_rx.recv().await {
                 match item {
-                    ListenerPush::State(state) => listener.on_state(*state),
+                    ListenerPush::State(mut latest) => {
+                        let mut next_event = None;
+                        while let Ok(more) = notify_rx.try_recv() {
+                            match more {
+                                ListenerPush::State(newer) => latest = newer,
+                                ListenerPush::Event(ev) => {
+                                    next_event = Some(ev);
+                                    break;
+                                }
+                            }
+                        }
+                        listener.on_state(*latest);
+                        if let Some(ev) = next_event {
+                            listener.on_event(*ev);
+                        }
+                    }
                     ListenerPush::Event(event) => listener.on_event(*event),
                 }
             }
@@ -1609,6 +1689,21 @@ impl AppleHubController {
         listener: Box<dyn AppleHubListener>,
     ) -> Result<Arc<Self>, AppleFfiError> {
         Self::with_reconnect(config, listener, ReconnectPolicy::default())
+    }
+
+    #[uniffi::constructor]
+    pub fn new_with_secret_store(
+        config: AppleHubConfig,
+        listener: Box<dyn AppleHubListener>,
+        secret_store: Box<dyn AppleSecretStore>,
+    ) -> Result<Arc<Self>, AppleFfiError> {
+        let token_store: Arc<dyn TokenStore> = Arc::new(CallbackTokenStore(secret_store));
+        Self::with_reconnect_and_token_store(
+            config,
+            listener,
+            ReconnectPolicy::default(),
+            Some(token_store),
+        )
     }
 
     /// Returns the latest cached `AppleHostState` synchronously without blocking on I/O.

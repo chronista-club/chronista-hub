@@ -567,36 +567,120 @@ export function describeHubError(
   context: HubErrorContext,
 ): string {
   const trimmed = raw.trim();
+  const lower = trimmed.toLowerCase();
   const m = /^hub:\s*(.+)$/i.exec(trimmed);
-  if (!m) return trimmed;
-  const code = m[1]!.trim().toLowerCase().replace(/_/g, " ");
-  switch (code) {
-    case "forbidden":
-      return HUB_FORBIDDEN;
-    case "not found":
-      return context === "general" ? trimmed : HUB_NOT_FOUND;
-    case "conflict":
-      if (context === "invite") return "すでにメンバー、または招待済みです";
-      if (context === "membership") return "現在の状態ではこの操作を行えません";
-      return trimmed;
-    case "invalid request":
-    case "bad request":
-      return context === "invite"
-        ? "指定したユーザーが見つかりません（@handle を確認してください）"
-        : trimmed;
-    case "handle is taken or reserved":
-      return "この @handle はすでに使われているか予約されています。別の候補をお試しください。";
-    case "handle already set; use /settings to rename":
-      return "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。";
-    case "message rejected by content filter":
-      return "不適切な表現または使用できない文字が含まれているため送信できませんでした。";
-    case "message rate limit exceeded":
-      return "短時間に送信しすぎています。少し待ってからお試しください。";
-    case "report rate limit exceeded":
-      return "通報の送信回数が上限に達しました。しばらくしてからお試しください。";
-    default:
-      return trimmed;
+  if (m) {
+    const code = m[1]!.trim().toLowerCase().replace(/_/g, " ");
+    switch (code) {
+      case "forbidden":
+        return HUB_FORBIDDEN;
+      case "not found":
+        return context === "general" ? trimmed : HUB_NOT_FOUND;
+      case "conflict":
+        if (context === "invite") return "すでにメンバー、または招待済みです";
+        if (context === "membership") return "現在の状態ではこの操作を行えません";
+        return trimmed;
+      case "invalid request":
+      case "bad request":
+        return context === "invite"
+          ? "指定したユーザーが見つかりません（@handle を確認してください）"
+          : trimmed;
+      case "handle is taken or reserved":
+        return "この @handle はすでに使われているか予約されています。別の候補をお試しください。";
+      case "handle already set; use /settings to rename":
+        return "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。";
+      case "message rejected by content filter":
+        return "不適切な表現または使用できない文字が含まれているため送信できませんでした。";
+      case "message rate limit exceeded":
+        return "短時間に送信しすぎています。少し待ってからお試しください。";
+      case "report rate limit exceeded":
+        return "通報の送信回数が上限に達しました。しばらくしてからお試しください。";
+      default:
+        return trimmed;
+    }
   }
+  if (lower.startsWith("account deleted on server, but failed to clear local files")) {
+    const idx = trimmed.indexOf(":");
+    const detail = idx >= 0 ? trimmed.slice(idx + 1).trim() : "";
+    return detail
+      ? `サーバー上のアカウント削除は完了しましたが、端末内ファイルの消去に失敗しました（${detail}）。`
+      : "サーバー上のアカウント削除は完了しましたが、端末内ファイルの消去に失敗しました。";
+  }
+  if (lower === "offline" || lower.includes("not connected") || lower === "not logged in") {
+    return "現在オフラインです。再接続してからもう一度お試しください。";
+  }
+  if (lower.includes("timed out") || lower.includes("timeout")) {
+    return "接続または応答がタイムアウトしました。少し待ってからお試しください。";
+  }
+  if (lower.includes("login canceled") || lower.includes("login cancelled") || lower === "canceled" || lower === "cancelled") {
+    return "ログインをキャンセルしました。";
+  }
+  if (lower.includes("authorization denied")) {
+    return "ログインが許可されませんでした。もう一度お試しください。";
+  }
+  if (lower.includes("authorization callback has no code")) {
+    return "認証コードを取得できませんでした。もう一度ログインしてください。";
+  }
+  if (lower.includes("callback does not match redirect_uri")) {
+    return "ログインのコールバック先が一致しませんでした。もう一度お試しください。";
+  }
+  if (lower.includes("ignored stale callback state") || lower.includes("state mismatch")) {
+    return "ログインの有効確認に失敗しました。もう一度お試しください。";
+  }
+  if (
+    lower.includes("login required") ||
+    lower.startsWith("authentication error:") ||
+    lower.startsWith("auth:") ||
+    lower.includes("authentication denied") ||
+    lower.includes("token endpoint http")
+  ) {
+    return "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。";
+  }
+  if (
+    lower.includes("token endpoint transport") ||
+    lower.startsWith("transport:") ||
+    lower.includes("connect failed") ||
+    lower.includes("connection refused") ||
+    lower.includes("connection closed")
+  ) {
+    return "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。";
+  }
+  if (lower.startsWith("presence restore:")) {
+    return "在席状態の同期に失敗しました。しばらくしてからもう一度お試しください。";
+  }
+  if (
+    lower.startsWith("storage error:") ||
+    lower.startsWith("store:") ||
+    lower.startsWith("presence prefs write:") ||
+    lower.startsWith("presence prefs read:") ||
+    lower.includes("failed to open cursors.json") ||
+    lower.includes("failed to open presence-prefs.json")
+  ) {
+    return "端末内のデータ保存に失敗しました。空き容量を確認してください。";
+  }
+  if (lower.startsWith("invalid url:")) {
+    return "開けない URL のため操作を中止しました。";
+  }
+  if (lower.startsWith("invalid configuration:") || lower.startsWith("invalid oidc config:")) {
+    return "設定内容に誤りがあります。";
+  }
+  if (lower.startsWith("access to room ") && lower.includes("was revoked")) {
+    return "この Channel へのアクセス権がありません。";
+  }
+  if (lower.startsWith("invalid input:")) {
+    return "入力内容を確認してください。";
+  }
+  if (
+    lower.startsWith("invalid state:") ||
+    lower.includes("controller is shut down") ||
+    lower.includes("session stopped") ||
+    lower.includes("lobby engine is shut down")
+  ) {
+    return lower.includes("already logged in")
+      ? "すでにログインしています。"
+      : "現在の状態ではこの操作を行えません。";
+  }
+  return trimmed;
 }
 
 export function createEmptySnapshot(): LobbySnapshot {
@@ -1134,6 +1218,7 @@ declare global {
   interface Window {
     ipc?: { postMessage(message: string): void };
     __LOBBY_PUSH__?: (push: HostPush) => void;
+    __LOBBY_VISIBILITY__?: (visible: boolean) => void;
   }
 }
 
