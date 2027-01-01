@@ -977,7 +977,7 @@ front-door {
 }
 
 account {
-    unison-channel "account" protocol-version="0.13.0" auth="user-jwt" {
+    unison-channel "account" protocol-version="0.20.0" auth="user-jwt" {
         request "GetMe" description="GET /v1/me と同じ MeProfile（usrId/handle/displayName/canonicalPath/creoSub/handleChangedAt/reservedHandle）"
         request "UpdateDisplayName" description="display_name(string|null 必須)。trim 後の空はなし、80 Unicode scalar values まで"
         request "ClaimInitialHandle" description="handle。handle 未取得の本人だけ。同じ handle は冪等、別 handle は改名せず拒否（改名は ChangeHandle）"
@@ -988,6 +988,8 @@ account {
         request "GetPersona" description="{ persona }。未設定・読めない行は null"
         request "SetPersona" description="persona(json 必須)。検証して正規化した値で丸ごと置き換え、{ persona } を返す"
         request "DeletePersona" description="冪等。{ removed, persona: null }"
+        // 0.20.0 (STORE-1): Hub アカウント・個人データ削除（共通 Creo ID 本体は維持）
+        request "DeleteAccount" description="Hub 側の user 行と個人データを削除・匿名化（共通 Creo ID 本体は保持）。Org は他メンバーがいれば最古の admin→member へ owner 自動継承、単独なら配下ごと自動削除。direct Room 匿名化・performer LIVE 除去・削除前接続フェンス付き。再送は冪等"
     }
     // spec 06 / design 08。migration 018_user_persona.surql
     storage "user_persona" key="usr_id" description="CreoPersona v1 の正規化済み JSON 文字列（16384 文字まで）。読み出し時に再検証"

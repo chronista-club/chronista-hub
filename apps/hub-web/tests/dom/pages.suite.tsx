@@ -278,6 +278,61 @@ async function settingsForGuestsAndMembers() {
 	);
 	assert($('[data-testid="settings-guest"]'), "back to guest view");
 	dispose();
+
+	// DeleteAccount: error keeps user logged in; success logs out AND keeps completion message visible.
+	let blockDelete = true;
+	const hd = await harness(
+		at("settings"),
+		{
+			GetMe: () => ME,
+			ListPublishers: () => ({ publishers: [] }),
+			DeleteAccount: () =>
+				blockDelete
+					? { error: "temporary server failure" }
+					: { deleted: true, usrId: "usr_mito" },
+		},
+		{ token },
+	);
+	const authedHub = hd.hub;
+	dispose = mount(hd.session);
+	await tick(5);
+	assert($('[data-testid="settings-delete-account"]'), "delete section shown");
+	assert(
+		$('[data-testid="settings-delete-account"]')?.textContent?.includes(
+			"Apple でサインイン",
+		),
+		"delete section includes Sign in with Apple revocation note",
+	);
+	await click('[data-testid="delete-account-open"]');
+	await click('[data-testid="delete-account-confirm"]');
+	await tick(4);
+	assert(
+		$('[data-testid="settings-message"]')?.textContent?.includes(
+			"temporary server failure",
+		),
+		"delete error shown",
+	);
+	assert(
+		hd.storage.getItem("hub.auth.access_token") === token,
+		"failure does not log out",
+	);
+	blockDelete = false;
+	await click('[data-testid="delete-account-open"]');
+	await click('[data-testid="delete-account-confirm"]');
+	await tick(5);
+	assert(authedHub.count("DeleteAccount") === 2, "delete rpc called twice");
+	assert(
+		hd.storage.getItem("hub.auth.access_token") === null,
+		"token forgotten after deletion",
+	);
+	assert($('[data-testid="settings-guest"]'), "back to guest after deletion");
+	assert(
+		$('[data-testid="settings-message"]')?.textContent?.includes(
+			"削除しました",
+		),
+		"completion message remains visible after logout",
+	);
+	dispose();
 }
 
 /** `<html data-theme>`（関数にして assert 後の型の絞り込みを避ける）。 */

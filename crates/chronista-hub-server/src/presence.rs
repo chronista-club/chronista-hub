@@ -344,6 +344,24 @@ impl Caller {
 
 pub async fn resolve_caller(storage: &Storage, sub: &str) -> anyhow::Result<Caller> {
     let me = storage.ensure_user(sub).await?;
+    caller_from_user(storage, sub, me).await
+}
+
+pub async fn resolve_existing_caller(
+    storage: &Storage,
+    sub: &str,
+) -> anyhow::Result<Option<Caller>> {
+    let Some(me) = storage.get_user_by_sub(sub).await? else {
+        return Ok(None);
+    };
+    Ok(Some(caller_from_user(storage, sub, me).await?))
+}
+
+async fn caller_from_user(
+    storage: &Storage,
+    sub: &str,
+    me: crate::model::UserEntry,
+) -> anyhow::Result<Caller> {
     let memberships = storage
         .orgs_of(&me.usr_id)
         .await?
@@ -697,6 +715,8 @@ struct HubInner {
     identity_gate: tokio::sync::RwLock<()>,
     next_session: AtomicU64,
     membership_version: AtomicU64,
+    account_deletion_epoch: AtomicU64,
+    deleted_subs: Mutex<HashMap<String, u64>>,
     anchor: (Instant, SystemTime),
 }
 
@@ -722,6 +742,8 @@ impl PresenceHub {
                 identity_gate: tokio::sync::RwLock::new(()),
                 next_session: AtomicU64::new(1),
                 membership_version: AtomicU64::new(0),
+                account_deletion_epoch: AtomicU64::new(0),
+                deleted_subs: Mutex::new(HashMap::new()),
                 anchor: (Instant::now(), SystemTime::now()),
             }),
         }
@@ -774,6 +796,10 @@ impl PresenceHub {
 
     pub fn membership_version(&self) -> u64 {
         self.inner.membership_version.load(Ordering::SeqCst)
+    }
+
+    pub fn subscribe_version(&self) -> watch::Receiver<u64> {
+        self.inner.version.subscribe()
     }
 
     pub fn bump_memberships(&self) {
@@ -872,6 +898,36 @@ impl PresenceHub {
         &self.inner.identity_gate
     }
 
+    pub fn account_deletion_epoch(&self) -> u64 {
+        self.inner.account_deletion_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn mark_sub_deleted(&self, sub: &str) -> u64 {
+        let mut map = self
+            .inner
+            .deleted_subs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let epoch = self
+            .inner
+            .account_deletion_epoch
+            .fetch_add(1, Ordering::AcqRel)
+            + 1;
+        map.insert(sub.to_string(), epoch);
+        drop(map);
+        self.bump_memberships();
+        epoch
+    }
+
+    pub fn is_connection_revoked_for_sub(&self, sub: &str, conn_epoch: u64) -> bool {
+        self.inner
+            .deleted_subs
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get(sub)
+            .is_some_and(|&deleted_epoch| conn_epoch < deleted_epoch)
+    }
+
     /// 本人の改名・表示名変更を、在席中（猶予を含む）の human カードへ反映する。
     /// 在席の更新ではないので `updatedAt` と lease は動かさない。
     pub fn update_human_identity(
@@ -937,6 +993,25 @@ impl PresenceHub {
         if swept || removed {
             self.bump();
         }
+        removed
+    }
+
+    /// アカウント削除時、本人の human カードおよび本人が所有する全カード（Machine / ClubField）を即削除し、
+    /// 購読を再評価させるため membership 世代も必ず進める。
+    pub fn remove_by_owner(&self, usr_id: &str) -> usize {
+        let now = Instant::now();
+        let mut map = self.lock();
+        let swept = sweep(&mut map, now, self.inner.cfg.grace);
+        let before = map.len();
+        map.retain(|(kind, id), e| {
+            !((*kind == PresenceKind::Human && id == usr_id) || e.owner == usr_id)
+        });
+        let removed = before.saturating_sub(map.len());
+        drop(map);
+        if swept || removed > 0 {
+            self.bump();
+        }
+        self.bump_memberships();
         removed
     }
 

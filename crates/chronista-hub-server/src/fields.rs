@@ -571,6 +571,20 @@ impl FieldLiveHub {
         map.remove(field_id).map(|e| e.presence_card_id)
     }
 
+    pub fn remove_by_performer(&self, usr_id: &str) -> Vec<String> {
+        let mut map = self.entries.lock().unwrap_or_else(|p| p.into_inner());
+        let mut removed_cards = Vec::new();
+        map.retain(|_, e| {
+            if e.performer.as_deref() == Some(usr_id) {
+                removed_cards.push(e.presence_card_id.clone());
+                false
+            } else {
+                true
+            }
+        });
+        removed_cards
+    }
+
     pub(crate) fn end_session(&self, session: SessionId, now: Instant, grace: Duration) {
         let mut map = self.entries.lock().unwrap_or_else(|p| p.into_inner());
         for entry in map.values_mut() {

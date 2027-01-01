@@ -194,6 +194,9 @@ public final class HubStore: ObservableObject {
     @Published public var suggestedHandle: String = HubStore.generateHandlePhrase()
     @Published public var onboardingDisplayNameDraft: String = ""
     @Published public var isClaimingHandle: Bool = false
+    @Published public var isDeletingAccount: Bool = false
+    @Published public var showDeleteAccount: Bool = false
+    @Published public var deleteAccountError: String?
     @Published public var editingDisplayName: Bool = false
     @Published public var displayNameDraft: String = ""
 
@@ -267,6 +270,7 @@ public final class HubStore: ObservableObject {
     internal var claimInitialHandleOverride: ((String) async throws -> Void)?
     internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
     internal var logoutOverride: (() async throws -> Void)?
+    internal var deleteAccountOverride: (() async throws -> Void)?
     internal var shutdownBlockingOverride: (() -> Void)?
     internal var shutdownOverride: (() async -> Void)?
     internal var waitForInFlightRefreshOverride: (() async -> Void)?
@@ -1168,6 +1172,8 @@ public final class HubStore: ObservableObject {
         sharedGroups = []
         doorPickerMode = nil
         showSelfProfile = false
+        showDeleteAccount = false
+        deleteAccountError = nil
         activeOtherProfile = nil
         showNewOrg = false
         orgHandleDraft = ""
@@ -1388,6 +1394,7 @@ public final class HubStore: ObservableObject {
 
     public static let privacyPolicyURL = "https://hub.anycreative.tech/privacy"
     public static let supportURL = "https://hub.anycreative.tech/support"
+    public static let contactURL = "https://anycreative.tech/contact"
 
     public func openSettingsInBrowser() {
         do {
@@ -1405,6 +1412,10 @@ public final class HubStore: ObservableObject {
 
     public func openSupportInBrowser() {
         openValidatedExternalURL(Self.supportURL)
+    }
+
+    public func openContactInBrowser() {
+        openValidatedExternalURL(Self.contactURL)
     }
 
     private func openValidatedExternalURL(_ raw: String) {
@@ -1584,6 +1595,8 @@ public final class HubStore: ObservableObject {
         authSessionGen &+= 1
         isLoggingOut = true
         isClaimingHandle = false
+        showDeleteAccount = false
+        deleteAccountError = nil
         notice = nil
         activeStartingCallId = nil
         dismissWebAuthSession()
@@ -1597,6 +1610,66 @@ public final class HubStore: ObservableObject {
                 }
             } catch {
                 reportError(error)
+            }
+        }
+    }
+
+    public func deleteAccount() {
+        guard !isDeletingAccount, !isLoggingOut else { return }
+        let gen = authSessionGen
+        isDeletingAccount = true
+        deleteAccountError = nil
+        notice = nil
+        Task {
+            defer { isDeletingAccount = false }
+            do {
+                if let override = deleteAccountOverride {
+                    try await override()
+                } else {
+                    try await controller.deleteAccount()
+                }
+                // Rust 側が reply より先に LoggedOut を push して authSessionGen が進むため、
+                // 次の新しいログインが始まっているときだけ破棄する。
+                if hostState.auth.status == .loggedIn && authSessionGen != gen {
+                    return
+                }
+                authSessionGen &+= 1
+                isClaimingHandle = false
+                showDeleteAccount = false
+                showSelfProfile = false
+                activeOtherProfile = nil
+                activeStartingCallId = nil
+                dismissWebAuthSession()
+                notice = HubNotice(
+                    tone: .info,
+                    text: "Chronista Hub のアカウントとデータを削除しました（共通の Creo ID 本体は残ります）。"
+                )
+            } catch {
+                if hostState.auth.status == .loggedIn && authSessionGen != gen {
+                    return
+                }
+                let message = Self.errorMessage(for: error)
+                let isLocalWipeError: Bool
+                if case AppleFfiError.Storage = error {
+                    isLocalWipeError = true
+                } else {
+                    isLocalWipeError = false
+                }
+                if isLocalWipeError || hostState.auth.status != .loggedIn {
+                    // サーバー削除は完了してログアウト済みだが、端末ローカルファイルの消去に失敗したケース。
+                    // `.loggedOut` push より先にエラー reply が届く順序でもシート外 notice に残す。
+                    authSessionGen &+= 1
+                    isClaimingHandle = false
+                    showDeleteAccount = false
+                    showSelfProfile = false
+                    activeOtherProfile = nil
+                    activeStartingCallId = nil
+                    dismissWebAuthSession()
+                    deleteAccountError = nil
+                    notice = HubNotice(tone: .error, text: message)
+                } else {
+                    deleteAccountError = HubErrorText.describe(message, context: .general)
+                }
             }
         }
     }

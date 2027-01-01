@@ -21,6 +21,7 @@ export function SettingsPage(props: { session: Session }) {
 	const [handle, setHandle] = createSignal("");
 	const [name, setName] = createSignal("");
 	const [busy, setBusy] = createSignal(false);
+	const [confirmDelete, setConfirmDelete] = createSignal(false);
 	const [message, setMessage] = createSignal<{
 		tone: "ok" | "error";
 		text: string;
@@ -119,9 +120,41 @@ export function SettingsPage(props: { session: Session }) {
 		}
 	}
 
+	async function deleteAccount() {
+		const hub = s.hub();
+		if (!hub || busy()) return;
+		setBusy(true);
+		try {
+			await hub.call("account", "DeleteAccount", {});
+			setConfirmDelete(false);
+			await s.logout();
+			setMessage({
+				tone: "ok",
+				text: "Chronista Hub のアカウントとデータを削除しました（共通の Creo ID 本体は残ります）。",
+			});
+		} catch (e) {
+			const err = e as HubError;
+			setMessage({ tone: "error", text: err.message });
+			setConfirmDelete(false);
+		} finally {
+			setBusy(false);
+		}
+	}
+
 	return (
 		<div class="hub-page hub-settings">
 			<h1 class="hub-page-title">設定</h1>
+			<Show when={message()} keyed>
+				{(m) => (
+					<p
+						class={m.tone === "ok" ? "hub-ok" : "hub-error"}
+						role={m.tone === "ok" ? "status" : "alert"}
+						data-testid="settings-message"
+					>
+						{m.text}
+					</p>
+				)}
+			</Show>
 			<Show
 				when={s.me()}
 				keyed
@@ -163,18 +196,6 @@ export function SettingsPage(props: { session: Session }) {
 					const id = s.claims();
 					return (
 						<>
-							<Show when={message()} keyed>
-								{(m) => (
-									<p
-										class={m.tone === "ok" ? "hub-ok" : "hub-error"}
-										role={m.tone === "ok" ? "status" : "alert"}
-										data-testid="settings-message"
-									>
-										{m.text}
-									</p>
-								)}
-							</Show>
-
 							<section
 								class="creo-card hub-section"
 								data-variant="outlined"
@@ -406,6 +427,69 @@ export function SettingsPage(props: { session: Session }) {
 									</>
 								)}
 							</Show>
+
+							<section
+								class="creo-card hub-section"
+								data-variant="outlined"
+								data-testid="settings-delete-account"
+							>
+								<h3 class="hub-subtitle">アカウントと Hub データの削除</h3>
+								<p class="hub-muted">
+									Chronista Hub 上の @handle・表示名・プロフィール・Persona・Publication・Activity・Field・Follow・招待・参加情報・個人 Machine・単独の独立 Channel・在席情報を削除します。共有 Channel に残る過去の発言は「退会済みユーザー」として匿名化され、1対1窓口も相手側の表示名と紐づけが匿名化されます。
+								</p>
+								<p class="hub-muted">
+									あなたが owner の Organization は、他にメンバーがいれば最古の admin（いなければ最古の member）へ owner 権限を自動継承し、他にメンバーがいなければ Organization と配下の Channel・データも一緒に削除します。
+								</p>
+								<p class="hub-muted">
+									共通の Creo ID 本体は削除されないため、Creo Memories など他の Chronista アプリはそのまま使えます。Sign in with Apple の連携解除は iOS の「設定 → Apple Account → サインインとセキュリティ → Apple でサインイン」から行えます。Creo ID 自体の削除は{" "}
+									<a
+										href="https://anycreative.tech/contact"
+										target="_blank"
+										rel="noopener noreferrer"
+									>
+										お問い合わせ窓口
+									</a>{" "}
+									へご連絡ください。
+								</p>
+								<Show
+									when={confirmDelete()}
+									fallback={
+										<button
+											type="button"
+											class="creo-btn"
+											data-variant="outline"
+											data-testid="delete-account-open"
+											disabled={busy()}
+											onClick={() => setConfirmDelete(true)}
+										>
+											削除手続きを開く
+										</button>
+									}
+								>
+									<div class="hub-inline-form" data-testid="delete-account-confirm-box">
+										<button
+											type="button"
+											class="creo-btn"
+											data-variant="primary"
+											data-testid="delete-account-confirm"
+											disabled={busy()}
+											onClick={() => void deleteAccount()}
+										>
+											本当に削除する
+										</button>
+										<button
+											type="button"
+											class="creo-btn"
+											data-variant="outline"
+											data-testid="delete-account-cancel"
+											disabled={busy()}
+											onClick={() => setConfirmDelete(false)}
+										>
+											キャンセル
+										</button>
+									</div>
+								</Show>
+							</section>
 						</>
 					);
 				}}

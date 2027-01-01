@@ -4,6 +4,13 @@
 
 ## [Unreleased]
 
+### Added
+
+- Unison protocol **`0.20.0`**（additive・後方互換、`STORE-1` / Guideline 5.1.1(v)）: Hub アカウント・ユーザーデータ削除を追加（共通の Creo ID / Auth0 本体は維持）。
+  - Server: `account.DeleteAccount` および HTTP `DELETE /v1/me`（`storage/account.rs`、`account.rs`、`presence.rs::remove_by_owner` / `mark_sub_deleted`、`fields.rs::remove_by_performer`）。`@handle`・表示名・`handle_reserve`（期限切れは他人の再取得済み ownerless resource に触れない）・`hub_profile`・`user_persona`・`hub_follow`・個人 `publication` / `activity_item` / `field`（所有・performer 双方の LIVE セッション含む）・個人 `hub_resource` / `vp-node` / `room_machine`・招待・所属・在席を削除し、他者共有 Room の過去発言は `sender_id = 'deleted'` / `sender_owner = NONE` へ匿名化。単独独立 Room は削除、他メンバーが残る独立 standard Room は最古残存メンバーを `owner` へ自動昇格、`direct` Room は表示名と紐づけを匿名化。Organization は他メンバーがいれば最古の `admin` → `member` へ `owner` 自動継承、単独なら配下データごと自動削除。確立済み `relay` ストリームを含む削除前接続のフェンス（`account deleted`）・`resolve_existing_caller`・`set_persona` / 個人 `create_room` / `put_publication` / `put_activity` / `invite_member` の DB 存在確認で幽霊行・孤児行を防止。再送は冪等（`alreadyDeleted: true`）。DB migration なし。
+  - SDK / Core / FFI: `UnisonAccountSession::delete_account`、`LobbyEngine::delete_account`、`FileCursorStore::clear` / `FilePresencePrefStore::clear`（失敗時もメモリ状態を消去）、`AppleHubController::delete_account`（サーバー成功後のみ `EngineStopMode::AccountDeleted` で `presence.Leave` を送らず停止し、`tokens.json` / `cursors.json` / `presence-prefs.json` の全消去とエラー集約を実施してログアウト）。
+  - Apple / Web / Site: Apple `DeleteAccountSheet`（`UserProfileSheet` / `OnboardingHandleView` から起動、`.interactiveDismissDisabled`、`deleted` を「退会済みユーザー」表示、Creo ID 維持・Org 自動継承/自動削除・全削除対象・Apple 解除・お問い合わせ窓口を明記、`LoggedOut` push との通知競合を解消）、Web `/settings` の 2 段階確認削除 UI（ログアウト後も完了メッセージを表示・Apple 解除手順と全削除対象を明記）、`apps/site` プライバシーポリシーの削除手順表記更新。
+
 ### Changed
 
 - App Store 提出準備（`STORE-3` / `STORE-4` / `M-6`）: iOS / visionOS 両ターゲットに `PrivacyInfo.xcprivacy`（`NSPrivacyTracking = false`、収集データ 4 種、`NSPrivacyAccessedAPICategoryFileTimestamp` 理由コード `C617.1`）を追加し、`scripts/build-apple-app.sh` の `verify_plist` でバンドル同梱と値を検証。Apple アプリのログイン画面・オンボーディング・`⋯` メニュー・プロフィールシートからプライバシーポリシー（`https://hub.anycreative.tech/privacy`）とサポート（`https://hub.anycreative.tech/support`）へ直接遷移可能にし、ポータル `apps/site/src/content/hub.ts` に外部委託先（Auth0 / Cloudflare）・保持期間・初期在席既定・SEC-1 後の認可定義・端末別カーソル・アカウント削除案内を反映。Unison protocol・REST・DB は不変。

@@ -39,6 +39,7 @@ Unison protocol `0.10.0` に `account` チャネルを足し、`rooms` チャネ
   80 Unicode scalar values 超を拒否する。HTTP `PATCH /v1/me` と同じ検証を通る。
 - `account.ClaimInitialHandle` は handle を持たない本人だけが成功する。同じ handle の再送は変更なしで成功
   （再送に冪等）。別の handle は改名せず `handle already set; use /settings to rename` を返す。
+- `account.DeleteAccount`（protocol `0.20.0`、HTTP `DELETE /v1/me` と共通、STORE-1）は Hub 側の `user` 行と紐づく個人データを削除・匿名化する（共通の Creo ID 本体は維持）。あなたが `owner` の Organization は、他メンバーがいれば最古の `admin`（いなければ最古の `member`）へ `owner` を自動継承し、他にメンバーがいなければ配下データごと自動削除する。`direct` Room は相手側の表示名・`direct_key` を匿名化し、performer として LIVE 中の Field セッションも除去する。削除前の接続からの再作成を防ぎ（`account deleted` フェンス）、読取・Leave 系は `get_user_by_sub` で幽霊行を作らない。再送は冪等（`alreadyDeleted: true`）。
 - `rooms` の既存 5 RPC（`ListRooms` / `SendMessage` / `ListMessages` / `DeleteMessage` / `SubscribeRoom`）は互換を保つ。
 - 追加 RPC は HTTP と同じ認可・入力検証・トランザクションを共有し、membership を変える操作
   （Org 作成・招待承認・退出/除名・Room 作成・Machine 追加/除外）は membership 世代を進めて購読を再評価させる。

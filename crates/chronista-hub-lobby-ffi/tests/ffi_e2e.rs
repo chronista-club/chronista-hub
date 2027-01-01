@@ -804,3 +804,306 @@ async fn apple_ffi_controller_drives_loopback_and_custom_scheme_pkce_unison_lobb
     let _ = std::fs::remove_dir_all(&data_dir);
     Ok(())
 }
+
+#[tokio::test]
+async fn apple_ffi_controller_delete_account_wipes_local_state_without_ghost_row_and_reports_wipe_failures()
+-> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+
+    let db = connect_mem("chronista", "lobby-apple-ffi-delete-e2e").await?;
+    run_pending_migrations(
+        &db,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let storage = Storage::new(db);
+    let hub_server = spawn_unison_with_presence(
+        "[::1]:0",
+        UnisonCert::Dev,
+        None,
+        Arc::new(StubVerifier),
+        true,
+        storage.clone(),
+        PresenceHub::default(),
+    )
+    .await?;
+    let unison_addr = hub_server.local_addr().to_string();
+
+    let idp = Arc::new(MockIdp::default());
+    *idp.subject.lock().unwrap() = "del-alice-sub".into();
+    let idp_app = Router::new()
+        .route("/tenant/oauth/token", post(mock_token_endpoint))
+        .with_state(Arc::clone(&idp));
+    let idp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let issuer = format!("http://{}/tenant/", idp_listener.local_addr()?);
+    let idp_task = tokio::spawn(async move {
+        let _ = axum::serve(idp_listener, idp_app).await;
+    });
+
+    let data_dir = std::env::temp_dir().join(format!(
+        "chronista-lobby-apple-delete-e2e-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let config = AppleHubConfig {
+        unison_endpoint: unison_addr.clone(),
+        public_web_url: "https://hub.chronista.club".into(),
+        oidc_issuer: issuer.clone(),
+        oidc_audience: "https://hub.chronista.club".into(),
+        oidc_client_id: "test-lobby-apple".into(),
+        callback_port: 0,
+        custom_redirect_uri: Some("tech.anycreative.hub://callback".into()),
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        insecure_local_tls: true,
+        login_timeout_secs: 10,
+        connect_timeout_secs: 3,
+        fields_ui_enabled: false,
+    };
+    let tokens_path = data_dir.join("tokens.json");
+    let cursors_path = data_dir.join("cursors.json");
+    let presence_prefs_path = data_dir.join("presence-prefs.json");
+
+    let (listener, mut drain) = StateDrain::channel();
+    let controller =
+        AppleHubController::with_reconnect(config.clone(), listener, fast_reconnect())?;
+
+    let start = controller.start_login().await?;
+    let (_, state) = register_authorize_params(&idp, &start.authorize_url)?;
+    controller
+        .complete_callback_url(format!(
+            "tech.anycreative.hub://callback?code=pkce_apple_code&state={state}"
+        ))
+        .await?;
+    drain
+        .wait_state("loggedIn & connected", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+                && s.snapshot.me.is_some()
+        })
+        .await?;
+
+    controller.claim_initial_handle("del-alice".into()).await?;
+    drain
+        .wait_state("handle claimed", |s| {
+            s.snapshot.me.as_ref().and_then(|m| m.handle.as_deref()) == Some("del-alice")
+        })
+        .await?;
+    controller
+        .create_org("del-solo-org".into(), Some("Del Solo Org".into()))
+        .await?;
+    controller
+        .create_room("Del Room".into(), Some("del-solo-org".into()))
+        .await?;
+    let st = drain
+        .wait_state("room created", |s| {
+            s.snapshot.rooms.iter().any(|r| r.name == "Del Room")
+        })
+        .await?;
+    let room_id = st
+        .snapshot
+        .rooms
+        .iter()
+        .find(|r| r.name == "Del Room")
+        .unwrap()
+        .room_id
+        .clone();
+    controller.select_room(Some(room_id.clone())).await?;
+    controller
+        .send_message(room_id.clone(), "hello before delete".into(), None)
+        .await?;
+    let st = drain
+        .wait_state("message delivered", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.room_id == room_id && !a.messages.is_empty())
+        })
+        .await?;
+    let seq = st.snapshot.active_room.as_ref().unwrap().messages[0].seq;
+    controller.mark_read(room_id.clone(), seq).await?;
+    drain
+        .wait_state("read cursor saved", |s| {
+            s.snapshot
+                .active_room
+                .as_ref()
+                .is_some_and(|a| a.room_id == room_id && a.read_seq == seq)
+        })
+        .await?;
+    controller
+        .set_my_presence(
+            Some("testing delete".into()),
+            Some("hub".into()),
+            AppleVisibility::Public,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .await?;
+
+    assert!(tokens_path.exists(), "tokens.json must exist before delete");
+    assert!(
+        cursors_path.exists(),
+        "cursors.json must exist before delete"
+    );
+    assert!(
+        presence_prefs_path.exists(),
+        "presence-prefs.json must exist before delete"
+    );
+
+    // 1. Delete account WITH a solo Org -> succeeds directly, auto-deletes solo Org,
+    //    wipes all 3 local files, forces prompt=login, and leaves ZERO ghost user row.
+    controller.delete_account().await?;
+    drain
+        .wait_state("loggedOut after account delete", |s| {
+            s.auth.status == AppleAuthStatus::LoggedOut && s.snapshot.me.is_none()
+        })
+        .await?;
+    assert!(!tokens_path.exists(), "tokens.json must be wiped");
+    assert!(!cursors_path.exists(), "cursors.json must be wiped");
+    assert!(
+        !presence_prefs_path.exists(),
+        "presence-prefs.json must be wiped"
+    );
+    assert!(
+        storage.get_user_by_handle("del-solo-org").await?.is_none(),
+        "solo Org must be deleted with owner account"
+    );
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        storage.get_user_by_sub("del-alice-sub").await?.is_none(),
+        "no ghost user row may be recreated by logout presence.Leave or background reactions"
+    );
+
+    let after_delete_start = controller.start_login().await?;
+    assert!(
+        Url::parse(&after_delete_start.authorize_url)?
+            .query_pairs()
+            .any(|(k, v)| k == "prompt" && v == "login"),
+        "authorize_url after account deletion must contain prompt=login: {}",
+        after_delete_start.authorize_url
+    );
+    controller.cancel_login().await;
+    controller.shutdown().await;
+
+    // 2. Local wipe failure path: non-empty directory at cursors.json causes remove_file error;
+    //    server user is deleted, tokens/presence-prefs are wiped, state becomes LoggedOut,
+    //    and delete_account() returns Storage error naming cursors.json.
+    *idp.subject.lock().unwrap() = "del-bob-sub".into();
+    let dir2 = data_dir.join("wipe-fail");
+    let mut cfg2 = config.clone();
+    cfg2.data_dir = dir2.to_string_lossy().into_owned();
+    let tokens2 = dir2.join("tokens.json");
+    let cursors2 = dir2.join("cursors.json");
+    let prefs2 = dir2.join("presence-prefs.json");
+    let (listener2, mut drain2) = StateDrain::channel();
+    let ctrl2 = AppleHubController::with_reconnect(cfg2, listener2, fast_reconnect())?;
+    let s2 = ctrl2.start_login().await?;
+    let (_, st2) = register_authorize_params(&idp, &s2.authorize_url)?;
+    ctrl2
+        .complete_callback_url(format!(
+            "tech.anycreative.hub://callback?code=pkce_apple_code&state={st2}"
+        ))
+        .await?;
+    drain2
+        .wait_state("bob loggedIn", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+                && s.snapshot.me.is_some()
+        })
+        .await?;
+    ctrl2
+        .set_my_presence(
+            Some("bob".into()),
+            None,
+            AppleVisibility::Public,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .await?;
+    assert!(tokens2.exists());
+    assert!(prefs2.exists());
+    std::fs::create_dir_all(cursors2.join("blocker"))?;
+    let wipe_err = ctrl2
+        .delete_account()
+        .await
+        .expect_err("cursors.json removal failure must be reported");
+    let wipe_msg = wipe_err.to_string();
+    assert!(
+        wipe_msg.contains("cursors.json"),
+        "expected cursors.json in storage error, got: {wipe_msg}"
+    );
+    drain2
+        .wait_state("bob loggedOut despite wipe error", |s| {
+            s.auth.status == AppleAuthStatus::LoggedOut
+        })
+        .await?;
+    assert!(!tokens2.exists(), "tokens.json must still be wiped");
+    assert!(!prefs2.exists(), "presence-prefs.json must still be wiped");
+    assert!(storage.get_user_by_sub("del-bob-sub").await?.is_none());
+    ctrl2.shutdown().await;
+
+    // 3. Server-unreachable failure path: keeps LoggedIn and leaves all local files intact.
+    let db3 = connect_mem("chronista", "lobby-apple-ffi-delete-down-e2e").await?;
+    run_pending_migrations(
+        &db3,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let server3 = spawn_unison_with_presence(
+        "[::1]:0",
+        UnisonCert::Dev,
+        None,
+        Arc::new(StubVerifier),
+        true,
+        Storage::new(db3),
+        PresenceHub::default(),
+    )
+    .await?;
+    *idp.subject.lock().unwrap() = "del-carol-sub".into();
+    let dir3 = data_dir.join("server-down");
+    let mut cfg3 = config;
+    cfg3.unison_endpoint = server3.local_addr().to_string();
+    cfg3.data_dir = dir3.to_string_lossy().into_owned();
+    let tokens3 = dir3.join("tokens.json");
+    let prefs3 = dir3.join("presence-prefs.json");
+    let (listener3, mut drain3) = StateDrain::channel();
+    let ctrl3 = AppleHubController::with_reconnect(cfg3, listener3, fast_reconnect())?;
+    let s3 = ctrl3.start_login().await?;
+    let (_, st3) = register_authorize_params(&idp, &s3.authorize_url)?;
+    ctrl3
+        .complete_callback_url(format!(
+            "tech.anycreative.hub://callback?code=pkce_apple_code&state={st3}"
+        ))
+        .await?;
+    drain3
+        .wait_state("carol loggedIn", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+        })
+        .await?;
+    ctrl3
+        .set_my_presence(
+            Some("carol".into()),
+            None,
+            AppleVisibility::Public,
+            vec![],
+            vec![],
+            vec![],
+        )
+        .await?;
+    server3.shutdown().await?;
+    assert!(ctrl3.delete_account().await.is_err());
+    assert_eq!(ctrl3.state().auth.status, AppleAuthStatus::LoggedIn);
+    assert!(tokens3.exists(), "tokens.json must survive server failure");
+    assert!(prefs3.exists(), "presence-prefs.json must survive failure");
+    ctrl3.shutdown().await;
+
+    idp_task.abort();
+    hub_server.shutdown().await?;
+    let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
+}

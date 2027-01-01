@@ -85,6 +85,45 @@ impl ConnRegistry {
     }
 }
 
+#[derive(Debug, Clone)]
+struct AuthedPrincipal {
+    inner: crate::auth::Principal,
+    auth_epoch: u64,
+}
+
+fn auth_principal(
+    principal: Option<&unison::network::Principal>,
+) -> Option<&crate::auth::Principal> {
+    let p = principal?;
+    if let Some(authed) = p.downcast_ref::<AuthedPrincipal>() {
+        Some(&authed.inner)
+    } else {
+        p.downcast_ref::<crate::auth::Principal>()
+    }
+}
+
+fn principal_auth_epoch(principal: Option<&unison::network::Principal>) -> Option<u64> {
+    principal
+        .and_then(|p| p.downcast_ref::<AuthedPrincipal>())
+        .map(|a| a.auth_epoch)
+}
+
+fn is_revoked_principal(hub: &PresenceHub, principal: Option<&unison::network::Principal>) -> bool {
+    principal_usr_id(principal).is_some_and(|sub| {
+        hub.is_connection_revoked_for_sub(&sub, principal_auth_epoch(principal).unwrap_or(0))
+    })
+}
+
+fn ensure_not_revoked(
+    hub: &PresenceHub,
+    principal: Option<&unison::network::Principal>,
+) -> Result<()> {
+    if is_revoked_principal(hub, principal) {
+        anyhow::bail!("account deleted");
+    }
+    Ok(())
+}
+
 fn relay_status(status: &str, detail: &str) -> ProtocolMessage {
     ProtocolMessage::new_with_json(
         0,
@@ -308,14 +347,19 @@ pub async fn build_protocol_server(
     {
         let verifier = verifier.clone();
         let product_tokens = crate::product_token::ProductTokenStore::new(storage.db().clone());
+        let presence_for_auth = presence.clone();
         server
             .enable_auth(move |cred: Vec<u8>| {
                 let verifier = verifier.clone();
                 let product_tokens = product_tokens.clone();
+                let presence_for_auth = presence_for_auth.clone();
                 async move {
                     let tok = String::from_utf8(cred).ok()?;
                     if let Some(user) = verifier.verify_user_token(&tok) {
-                        let principal: unison::network::Principal = Arc::new(user);
+                        let principal: unison::network::Principal = Arc::new(AuthedPrincipal {
+                            inner: user,
+                            auth_epoch: presence_for_auth.account_deletion_epoch(),
+                        });
                         return Some(principal);
                     }
                     if let Some(hash) = crate::product_token::ProductTokenStore::hash_of(&tok) {
@@ -368,27 +412,34 @@ pub async fn build_protocol_server(
                                 let principal = ctx.principal().await;
                                 let live_nodes: HashSet<String> =
                                     relay_registry.read().await.keys().cloned().collect();
-                                let _verification = conn.verification_gate.write().await;
-                                let reply = handle_nodes(
-                                    &storage,
-                                    principal.as_ref(),
-                                    auth_required,
-                                    &msg.method,
-                                    payload,
-                                    &live_nodes,
-                                    &conn.verified(),
-                                )
-                                .await
-                                .unwrap_or_else(|e| error_reply(&storage, &e));
-                                sync_relay_registry(
-                                    &relay_registry,
-                                    &ctx,
-                                    &msg.method,
-                                    &reply,
-                                    &mut registered,
-                                )
-                                .await;
-                                sync_node_presence(&hub, &conn, session, &msg.method, &reply);
+                                // Drop both lock guards before send_response so a stalled client
+                                // cannot block identity_gate writers (and thus the whole server).
+                                let reply = {
+                                    let _verification = conn.verification_gate.write().await;
+                                    let _identity = hub.identity_gate().read().await;
+                                    let reply = handle_nodes(
+                                        &storage,
+                                        &hub,
+                                        principal.as_ref(),
+                                        auth_required,
+                                        &msg.method,
+                                        payload,
+                                        &live_nodes,
+                                        &conn.verified(),
+                                    )
+                                    .await
+                                    .unwrap_or_else(|e| error_reply(&storage, &e));
+                                    sync_relay_registry(
+                                        &relay_registry,
+                                        &ctx,
+                                        &msg.method,
+                                        &reply,
+                                        &mut registered,
+                                    )
+                                    .await;
+                                    sync_node_presence(&hub, &conn, session, &msg.method, &reply);
+                                    reply
+                                };
                                 if channel
                                     .send_response(msg.id, &msg.method, &reply)
                                     .await
@@ -481,15 +532,18 @@ pub async fn build_protocol_server(
     {
         let storage = storage.clone();
         let relay_registry = relay_registry.clone();
+        let hub = presence.clone();
         let conns = conns.clone();
         server
             .register_channel("relay", move |ctx, stream| {
                 let storage = storage.clone();
                 let relay_registry = relay_registry.clone();
+                let hub = hub.clone();
                 let conn = conns.get(&ctx);
                 async move {
                     handle_relay(
                         &storage,
+                        &hub,
                         &relay_registry,
                         &conn,
                         &ctx,
@@ -599,11 +653,12 @@ async fn serve_presence(
                     session,
                     auth_required,
                 };
-                let _verification = conn.verification_gate.write().await;
-                let reply =
+                let reply = {
+                    let _verification = conn.verification_gate.write().await;
                     handle_presence(&cx, principal.as_ref(), &msg.method, payload, &mut sub)
                         .await
-                        .unwrap_or_else(|e| error_reply(&storage, &e));
+                        .unwrap_or_else(|e| error_reply(&storage, &e))
+                };
                 if channel
                     .send_response(msg.id, &msg.method, &reply)
                     .await
@@ -619,6 +674,9 @@ async fn serve_presence(
                 let Some((s, viewer, version)) = sub.as_mut() else {
                     continue;
                 };
+                if is_revoked_principal(&hub, ctx.principal().await.as_ref()) {
+                    break 'serve Ok(());
+                }
                 if matches!(step, PresenceStep::ConnChanged) {
                     viewer.verified_machines = conn.verified();
                     *version = hub.membership_version();
@@ -671,6 +729,16 @@ async fn principal_caller(
     }
 }
 
+async fn principal_existing_caller(
+    storage: &Storage,
+    principal: Option<&unison::network::Principal>,
+) -> Result<Option<Caller>> {
+    match principal_usr_id(principal) {
+        Some(sub) => crate::presence::resolve_existing_caller(storage, &sub).await,
+        None => Ok(None),
+    }
+}
+
 fn kind_filter(payload: &Value) -> Result<Option<PresenceKind>> {
     match payload.get("kind").and_then(|v| v.as_str()) {
         None => Ok(None),
@@ -690,10 +758,16 @@ async fn handle_presence(
     match method {
         "Upsert" | "Leave" => {
             let _identity = cx.hub.identity_gate().read().await;
-            let caller = principal_caller(cx.storage, principal)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
             if method == "Leave" {
+                if principal_usr_id(principal).is_none() {
+                    anyhow::bail!("user authentication required");
+                }
+                if is_revoked_principal(cx.hub, principal) {
+                    return Ok(json!({ "removed": false }));
+                }
+                let Some(caller) = principal_existing_caller(cx.storage, principal).await? else {
+                    return Ok(json!({ "removed": false }));
+                };
                 let kind = kind_filter(&payload)?
                     .ok_or_else(|| anyhow::anyhow!("field 'kind' required"))?;
                 let id = match payload.get("id").and_then(|v| v.as_str()) {
@@ -707,6 +781,10 @@ async fn handle_presence(
                     .map_err(presence_err)?;
                 return Ok(json!({ "removed": removed }));
             }
+            ensure_not_revoked(cx.hub, principal)?;
+            let caller = principal_caller(cx.storage, principal)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
             let req: PresenceRequest = serde_json::from_value(payload)
                 .map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
             let input = resolve_upsert(cx.storage, &caller, req, &cx.conn.verified())
@@ -726,10 +804,12 @@ async fn handle_presence(
             Ok(card)
         }
         "List" | "Subscribe" => {
+            let _identity = cx.hub.identity_gate().read().await;
+            ensure_not_revoked(cx.hub, principal)?;
             authorize_federation(principal, "federation.read", cx.auth_required)?;
             let kind = kind_filter(&payload)?;
             let mut version = cx.hub.membership_version();
-            let mut viewer = match principal_caller(cx.storage, principal).await? {
+            let mut viewer = match principal_existing_caller(cx.storage, principal).await? {
                 Some(c) => c.viewer(cx.conn.verified()),
                 None => ViewerContext::anonymous(),
             };
@@ -791,12 +871,10 @@ fn build_cert_source(cert: UnisonCert, cert_out: Option<&str>) -> Result<CertSou
 }
 
 fn principal_usr_id(principal: Option<&unison::network::Principal>) -> Option<String> {
-    principal
-        .and_then(|p| p.downcast_ref::<crate::auth::Principal>())
-        .and_then(|hp| match hp {
-            crate::auth::Principal::User { user_id, .. } => Some(user_id.clone()),
-            crate::auth::Principal::App { .. } => None,
-        })
+    auth_principal(principal).and_then(|hp| match hp {
+        crate::auth::Principal::User { user_id, .. } => Some(user_id.clone()),
+        crate::auth::Principal::App { .. } => None,
+    })
 }
 
 // owner 無しでは private が誰にも見えない entry になるため、未認証登録の既定は public とする。
@@ -813,8 +891,10 @@ fn parse_visibility(payload: &Value, owner: Option<&str>) -> Result<Visibility> 
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_nodes(
     storage: &Storage,
+    hub: &PresenceHub,
     principal: Option<&unison::network::Principal>,
     auth_required: bool,
     method: &str,
@@ -824,6 +904,7 @@ async fn handle_nodes(
 ) -> Result<Value> {
     match method {
         "Register" => {
+            ensure_not_revoked(hub, principal)?;
             authorize_federation(principal, "federation.register", auth_required)?;
             let handle = payload
                 .get("handle")
@@ -897,8 +978,9 @@ async fn handle_nodes(
             }))
         }
         "Discover" => {
+            ensure_not_revoked(hub, principal)?;
             authorize_federation(principal, "federation.read", auth_required)?;
-            let mut viewer = match principal_caller(storage, principal).await? {
+            let mut viewer = match principal_existing_caller(storage, principal).await? {
                 Some(c) => c.viewer(verified_machines.clone()),
                 None => ViewerContext::anonymous(),
             };
@@ -934,7 +1016,14 @@ async fn handle_nodes(
             if node_id.is_none() && handle.is_none() {
                 return Err(anyhow::anyhow!("field 'node_id' or 'handle' required"));
             }
-            let aliases = principal_caller(storage, principal)
+            if is_revoked_principal(hub, principal) {
+                return Ok(json!({
+                    "node_id": node_id,
+                    "handle": handle,
+                    "removed": 0,
+                }));
+            }
+            let aliases = principal_existing_caller(storage, principal)
                 .await?
                 .map(|c| c.aliases())
                 .unwrap_or_default();
@@ -968,7 +1057,7 @@ fn authorize_federation(
     auth_required: bool,
 ) -> Result<()> {
     match principal {
-        Some(p) => match p.downcast_ref::<crate::auth::Principal>() {
+        Some(p) => match auth_principal(Some(p)) {
             Some(crate::auth::Principal::User { .. }) => Ok(()),
             Some(crate::auth::Principal::App { scopes, .. })
                 if scopes.iter().any(|s| s == required_scope) =>
@@ -999,7 +1088,7 @@ async fn relay_target_visible(
     verified: BTreeSet<String>,
     to: &str,
 ) -> Result<bool> {
-    let mut viewer = match principal_caller(storage, principal).await? {
+    let mut viewer = match principal_existing_caller(storage, principal).await? {
         Some(c) => c.viewer(verified),
         None => ViewerContext::anonymous(),
     };
@@ -1027,6 +1116,7 @@ async fn check_node_handle(storage: &Storage, caller: Option<&Caller>, handle: &
 // offline 中の payload は Hub に貯めず、送り手側 daemon が再送を管理する。
 async fn handle_relay(
     storage: &Storage,
+    hub: &PresenceHub,
     registry: &RelayRegistry,
     conn: &ConnState,
     ctx: &Arc<ConnectionContext>,
@@ -1034,7 +1124,9 @@ async fn handle_relay(
     stream: UnisonStream,
 ) -> std::result::Result<(), unison::network::NetworkError> {
     let principal = ctx.principal().await;
-    if authorize_federation(principal.as_ref(), "federation.read", auth_required).is_err() {
+    if authorize_federation(principal.as_ref(), "federation.read", auth_required).is_err()
+        || is_revoked_principal(hub, principal.as_ref())
+    {
         let _ = stream
             .send_frame(&relay_status("error", "unauthorized"))
             .await;
@@ -1070,7 +1162,21 @@ async fn handle_relay(
             .await;
         return Ok(());
     };
-    let visible = match relay_target_visible(storage, principal.as_ref(), verified, &to).await {
+    let visible = {
+        let _identity = hub.identity_gate().read().await;
+        if is_revoked_principal(hub, principal.as_ref()) {
+            None
+        } else {
+            Some(relay_target_visible(storage, principal.as_ref(), verified, &to).await)
+        }
+    };
+    let Some(visible) = visible else {
+        let _ = stream
+            .send_frame(&relay_status("error", "unauthorized"))
+            .await;
+        return Ok(());
+    };
+    let visible = match visible {
         Ok(v) => v,
         Err(e) => {
             tracing::error!(error = %e, "relay: target visibility check failed");
@@ -1093,6 +1199,15 @@ async fn handle_relay(
         let _ = stream.send_frame(&relay_status("offline", &to)).await;
         return Ok(());
     };
+    let target_principal = target_ctx.principal().await;
+    if is_revoked_principal(hub, principal.as_ref())
+        || is_revoked_principal(hub, target_principal.as_ref())
+    {
+        let _ = stream
+            .send_frame(&relay_status("error", "unauthorized"))
+            .await;
+        return Ok(());
+    }
     let target_stream = match target_ctx.open_server_stream("relay").await {
         Ok(s) => s,
         Err(e) => {
@@ -1110,13 +1225,58 @@ async fn handle_relay(
     }
     let _ = stream.send_frame(&relay_status("established", &to)).await;
     tracing::info!(from = %from, to = %to, "relay established (one-way, reliable)");
-    while let Ok(msg) = stream.recv_frame().await {
+    forward_relay_frames(
+        hub,
+        principal.as_ref(),
+        target_principal.as_ref(),
+        &stream,
+        &target_stream,
+    )
+    .await;
+    tracing::info!(from = %from, to = %to, "relay closed");
+    Ok(())
+}
+
+async fn forward_relay_frames(
+    hub: &PresenceHub,
+    principal: Option<&unison::network::Principal>,
+    target_principal: Option<&unison::network::Principal>,
+    stream: &UnisonStream,
+    target_stream: &UnisonStream,
+) {
+    let mut version_rx = hub.subscribe_version();
+    'relay: loop {
+        if is_revoked_principal(hub, principal) || is_revoked_principal(hub, target_principal) {
+            break;
+        }
+        // recv_frame() は read_exact を 3 回呼ぶため cancel-safe ではない。
+        // 無関係な hub version bump で途中破棄しないよう、完了するまで同一 future を pin し続ける。
+        let recv = stream.recv_frame();
+        tokio::pin!(recv);
+        let msg = loop {
+            tokio::select! {
+                biased;
+                changed = version_rx.changed() => {
+                    if changed.is_err()
+                        || is_revoked_principal(hub, principal)
+                        || is_revoked_principal(hub, target_principal)
+                    {
+                        break 'relay;
+                    }
+                }
+                res = &mut recv => match res {
+                    Ok(m) => break m,
+                    Err(_) => break 'relay,
+                },
+            }
+        };
+        if is_revoked_principal(hub, principal) || is_revoked_principal(hub, target_principal) {
+            break;
+        }
         if target_stream.send_frame(&msg).await.is_err() {
             break;
         }
     }
-    tracing::info!(from = %from, to = %to, "relay closed");
-    Ok(())
 }
 
 #[derive(serde::Deserialize, Default)]
@@ -1189,6 +1349,9 @@ async fn serve_rooms(
         match step {
             RoomStep::ConnectionChanged => continue,
             RoomStep::Event(Ok(Some(mut event))) => {
+                if is_revoked_principal(&hub, ctx.principal().await.as_ref()) {
+                    return Ok(());
+                }
                 if let Some(s) = sub.as_mut() {
                     loop {
                         let current = conn.verified();
@@ -1216,9 +1379,38 @@ async fn serve_rooms(
             }
             RoomStep::Message(Ok(msg)) if msg.msg_type == MessageType::Request => {
                 let reply = async {
+                    const ROOM_READ_METHODS: &[&str] = &[
+                        "ListRooms",
+                        "ListOrgs",
+                        "GetOrg",
+                        "GetRoom",
+                        "ResolveRoom",
+                        "ListMessages",
+                        "SubscribeRoom",
+                    ];
                     let principal = ctx.principal().await;
-                    let caller = match principal_caller(&storage, principal.as_ref()).await? {
+                    // Serialize verified-identity and account-deletion changes with the DB transaction using it.
+                    let _verification = conn.verification_gate.read().await;
+                    let _identity = hub.identity_gate().read().await;
+                    ensure_not_revoked(&hub, principal.as_ref())?;
+                    let is_read = ROOM_READ_METHODS.contains(&msg.method.as_str());
+                    let resolved = if is_read {
+                        principal_existing_caller(&storage, principal.as_ref()).await?
+                    } else {
+                        principal_caller(&storage, principal.as_ref()).await?
+                    };
+                    let caller = match resolved {
                         Some(c) => c,
+                        None if is_read
+                            && principal_usr_id(principal.as_ref()).is_some()
+                            && matches!(msg.method.as_str(), "ListRooms" | "ListOrgs") =>
+                        {
+                            return Ok(if msg.method == "ListRooms" {
+                                json!({ "rooms": [], "invites": [] })
+                            } else {
+                                json!({ "orgs": [], "invites": [] })
+                            });
+                        }
                         None if GUEST_ROOM_METHODS.contains(&msg.method.as_str()) => {
                             Caller::guest()
                         }
@@ -1231,8 +1423,6 @@ async fn serve_rooms(
                             anyhow::bail!("user authentication required")
                         }
                     };
-                    // Serialize verified-identity changes with the DB transaction using it.
-                    let _verification = conn.verification_gate.read().await;
                     let cx = RoomsCx {
                         storage: &storage,
                         hub: &hub,
@@ -1494,7 +1684,15 @@ async fn serve_account(
                     let principal = ctx.principal().await;
                     let sub = principal_usr_id(principal.as_ref())
                         .ok_or_else(|| anyhow::anyhow!("user authentication required"))?;
-                    handle_account(&storage, &hub, &sub, &msg.method, msg.payload_as_value()?).await
+                    handle_account(
+                        &storage,
+                        &hub,
+                        principal.as_ref(),
+                        &sub,
+                        &msg.method,
+                        msg.payload_as_value()?,
+                    )
+                    .await
                 }
                 .await
                 .unwrap_or_else(|e: anyhow::Error| error_reply(&storage, &e));
@@ -1510,20 +1708,71 @@ async fn serve_account(
 async fn handle_account(
     storage: &Storage,
     hub: &PresenceHub,
+    principal: Option<&unison::network::Principal>,
     sub: &str,
     method: &str,
     payload: Value,
 ) -> Result<Value> {
-    use crate::account::{self, HandleChange, InitialClaim};
+    use crate::account::{self, DeleteAccountResult, HandleChange, InitialClaim};
     let req: AccountRequest =
         serde_json::from_value(payload).map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
-    let _identity = match method {
+    if method == "DeleteAccount" {
+        return match account::delete_account(storage, hub, sub, principal_auth_epoch(principal))
+            .await?
+        {
+            DeleteAccountResult::Deleted { usr_id } => {
+                Ok(json!({ "deleted": true, "usrId": usr_id }))
+            }
+            DeleteAccountResult::AlreadyDeleted => {
+                Ok(json!({ "deleted": true, "alreadyDeleted": true }))
+            }
+        };
+    }
+    let _write_guard;
+    let _read_guard;
+    let me = match method {
         "UpdateDisplayName" | "ClaimInitialHandle" | "ChangeHandle" => {
-            Some(hub.identity_gate().write().await)
+            _write_guard = hub.identity_gate().write().await;
+            ensure_not_revoked(hub, principal)?;
+            storage.ensure_user(sub).await?
         }
-        _ => None,
+        "SetPersona" | "DeletePersona" => {
+            _read_guard = hub.identity_gate().read().await;
+            ensure_not_revoked(hub, principal)?;
+            if method == "DeletePersona" {
+                match storage.get_user_by_sub(sub).await? {
+                    Some(u) => u,
+                    None => return Ok(json!({ "removed": false, "persona": Value::Null })),
+                }
+            } else {
+                storage.ensure_user(sub).await?
+            }
+        }
+        "GetMe" | "GetPersona" | "ListPublishers" => {
+            ensure_not_revoked(hub, principal)?;
+            match storage.get_user_by_sub(sub).await? {
+                Some(u) => {
+                    ensure_not_revoked(hub, principal)?;
+                    u
+                }
+                None if method == "GetPersona" => {
+                    return Ok(json!({ "persona": Value::Null }));
+                }
+                None if method == "ListPublishers" => {
+                    return Ok(json!({ "publishers": [] }));
+                }
+                None => {
+                    _read_guard = hub.identity_gate().read().await;
+                    ensure_not_revoked(hub, principal)?;
+                    storage.ensure_user(sub).await?
+                }
+            }
+        }
+        other => {
+            ensure_not_revoked(hub, principal)?;
+            anyhow::bail!("unknown method '{other}' on channel 'account'");
+        }
     };
-    let me = storage.ensure_user(sub).await?;
     match method {
         "GetMe" => account::me_json(storage, &me).await,
         "UpdateDisplayName" => {
@@ -1596,7 +1845,14 @@ async fn serve_front_door(
             Ok(msg) if msg.msg_type == MessageType::Request => {
                 let reply = async {
                     let principal = ctx.principal().await;
-                    let caller = principal_caller(&storage, principal.as_ref()).await?;
+                    let _verification = conn.verification_gate.read().await;
+                    let _identity = hub.identity_gate().read().await;
+                    ensure_not_revoked(&hub, principal.as_ref())?;
+                    let caller = if msg.method == "GetFrontDoor" {
+                        principal_existing_caller(&storage, principal.as_ref()).await?
+                    } else {
+                        principal_caller(&storage, principal.as_ref()).await?
+                    };
                     let payload = msg.payload_as_value()?;
                     handle_front_door(&storage, &hub, &conn, caller.as_ref(), &msg.method, payload)
                         .await
@@ -1645,7 +1901,6 @@ async fn handle_front_door(
             ),
         };
         let handle = handle()?;
-        let _verification = conn.verification_gate.read().await;
         return fd::get_front_door(
             storage,
             hub,
@@ -1703,10 +1958,17 @@ async fn serve_fields(
             Ok(msg) if msg.msg_type == MessageType::Request => {
                 let reply = async {
                     let principal = ctx.principal().await;
-                    let caller = principal_caller(&storage, principal.as_ref()).await?;
+                    let _verification = conn.verification_gate.read().await;
+                    let _identity = hub.identity_gate().read().await;
+                    ensure_not_revoked(&hub, principal.as_ref())?;
+                    let caller = if matches!(msg.method.as_str(), "GetField" | "ListFields") {
+                        principal_existing_caller(&storage, principal.as_ref()).await?
+                    } else {
+                        principal_caller(&storage, principal.as_ref()).await?
+                    };
                     let (app_scopes, product_token_hash) = if let Some(p) = principal.as_ref() {
                         if let Some(crate::auth::Principal::App { scopes, .. }) =
-                            p.downcast_ref::<crate::auth::Principal>()
+                            auth_principal(Some(p))
                         {
                             (Some(scopes.clone()), None)
                         } else if let Some(live_tok) = p.downcast_ref::<LiveProductToken>() {
@@ -1771,7 +2033,6 @@ async fn handle_fields(
     use crate::storage::RoomFault;
 
     let obj = payload.as_object().cloned().unwrap_or_default();
-    let _verification = conn.verification_gate.read().await;
     let verified = conn.verified();
 
     match method {
@@ -1994,8 +2255,10 @@ mod tests {
         }
 
         let live: HashSet<String> = HashSet::from(["nd_live".to_string()]);
+        let hub = PresenceHub::default();
         let reply = handle_nodes(
             &storage,
+            &hub,
             None,
             false,
             "Discover",
@@ -2095,5 +2358,139 @@ mod tests {
         );
         let pl = json!({ "visibility": "friends" });
         assert!(parse_visibility(&pl, Some("usr_a")).is_err());
+    }
+
+    #[tokio::test]
+    async fn relay_forwarder_does_not_drop_partial_frame_on_version_bump() {
+        use std::pin::Pin;
+        use std::task::{Context, Poll};
+        use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt, ReadBuf};
+        use unison::network::conn::{UnisonRecv, UnisonSend};
+        use unison::network::frame::FRAME_TYPE_PROTOCOL;
+
+        struct TestDuplex(tokio::io::DuplexStream);
+
+        impl AsyncRead for TestDuplex {
+            fn poll_read(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &mut ReadBuf<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.0).poll_read(cx, buf)
+            }
+        }
+
+        impl AsyncWrite for TestDuplex {
+            fn poll_write(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+                buf: &[u8],
+            ) -> Poll<std::io::Result<usize>> {
+                Pin::new(&mut self.0).poll_write(cx, buf)
+            }
+
+            fn poll_flush(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.0).poll_flush(cx)
+            }
+
+            fn poll_shutdown(
+                mut self: Pin<&mut Self>,
+                cx: &mut Context<'_>,
+            ) -> Poll<std::io::Result<()>> {
+                Pin::new(&mut self.0).poll_shutdown(cx)
+            }
+        }
+
+        impl UnisonSend for TestDuplex {
+            fn finish(
+                &mut self,
+            ) -> Pin<Box<dyn std::future::Future<Output = Result<(), NetworkError>> + Send + '_>>
+            {
+                Box::pin(async { Ok(()) })
+            }
+        }
+
+        impl UnisonRecv for TestDuplex {
+            fn stop(&mut self) -> Result<(), NetworkError> {
+                Ok(())
+            }
+        }
+
+        let hub = PresenceHub::default();
+        let (mut src_writer, srv_reader) = tokio::io::duplex(256);
+        let (dummy_src_tx, _dummy_src_rx) = tokio::io::duplex(256);
+        let (srv_writer, tgt_reader) = tokio::io::duplex(256);
+        let (dummy_tgt_tx, _dummy_tgt_rx) = tokio::io::duplex(256);
+
+        let srv_in = UnisonStream::from_streams(
+            1,
+            "relay".into(),
+            Box::new(TestDuplex(dummy_src_tx)),
+            Box::new(TestDuplex(srv_reader)),
+        );
+        let srv_out = UnisonStream::from_streams(
+            2,
+            "relay".into(),
+            Box::new(TestDuplex(srv_writer)),
+            Box::new(TestDuplex(dummy_tgt_tx)),
+        );
+        let (dummy_client_tx, _dummy_client_rx) = tokio::io::duplex(256);
+        let tgt_in = UnisonStream::from_streams(
+            3,
+            "relay".into(),
+            Box::new(TestDuplex(dummy_client_tx)),
+            Box::new(TestDuplex(tgt_reader)),
+        );
+
+        let hub_task = hub.clone();
+        let fwd = tokio::spawn(async move {
+            forward_relay_frames(&hub_task, None, None, &srv_in, &srv_out).await;
+        });
+
+        let msg = ProtocolMessage::new_with_json(
+            0,
+            "msg".to_string(),
+            MessageType::Event,
+            json!({ "seq": 42, "note": "split-frame-payload" }),
+        )
+        .unwrap();
+        let payload_bytes = msg.into_frame().unwrap().to_bytes();
+        let total_len = (1 + payload_bytes.len()) as u32;
+        let mut wire = Vec::with_capacity(5 + payload_bytes.len());
+        wire.extend_from_slice(&total_len.to_be_bytes());
+        wire.push(FRAME_TYPE_PROTOCOL);
+        wire.extend_from_slice(&payload_bytes);
+
+        // Write only 3 bytes of the 4-byte length prefix so read_exact blocks mid-frame.
+        src_writer.write_all(&wire[..3]).await.unwrap();
+        src_writer.flush().await.unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+
+        // Unrelated hub version bumps must not cancel the in-flight recv_frame().
+        for _ in 0..5 {
+            hub.bump_memberships();
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+
+        // Write the remainder of the frame; target must receive it completely intact.
+        src_writer.write_all(&wire[3..]).await.unwrap();
+        src_writer.flush().await.unwrap();
+
+        let received = tokio::time::timeout(std::time::Duration::from_secs(2), tgt_in.recv_frame())
+            .await
+            .expect("target timed out waiting for split frame")
+            .expect("relay corrupted split frame after version bump");
+        assert_eq!(received.method, "msg");
+        assert_eq!(received.payload_as_value().unwrap()["seq"], 42);
+        assert_eq!(
+            received.payload_as_value().unwrap()["note"],
+            "split-frame-payload"
+        );
+
+        drop(src_writer);
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), fwd).await;
     }
 }

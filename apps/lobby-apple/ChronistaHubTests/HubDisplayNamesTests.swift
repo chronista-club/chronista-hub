@@ -192,4 +192,11 @@ final class HubDisplayNamesTests: XCTestCase {
         XCTAssertEqual(HubDisplayNames.invitee(invite(orgUser: "usr_org", inviteeHandle: "")), "usr_me")
         XCTAssertEqual(HubDisplayNames.invitee(invite(orgUser: "usr_org")), "usr_me")
     }
+
+    func testDeletedHumanSenderShowsLocalizedPlaceholder() {
+        let deleted = message(senderId: "deleted", kind: .human)
+        XCTAssertEqual(HubDisplayNames.sender(deleted, me: nil, members: []), "退会済みユーザー")
+        let machine = message(senderId: "deleted", kind: .machine)
+        XCTAssertEqual(HubDisplayNames.sender(machine, me: nil, members: []), "deleted")
+    }
 }

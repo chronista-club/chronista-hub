@@ -136,8 +136,8 @@ pub fn build_router_with_features(
             "/v1/presence/{kind}/{id}",
             axum::routing::delete(delete_presence),
         )
-        // 本人の名前の変更は在席中の human カードにも反映するため、Hub を持つ側に置く。
-        .route("/v1/me", axum::routing::patch(patch_me))
+        // 本人の名前の変更・削除は在席中の human カードにも反映するため、Hub を持つ側に置く。
+        .route("/v1/me", axum::routing::patch(patch_me).delete(delete_me))
         .route("/v1/me/handle", axum::routing::put(claim_handle))
         .with_state(PresenceState {
             app: state.clone(),
@@ -611,6 +611,29 @@ async fn me(State(st): State<AppState>, headers: HeaderMap) -> Result<Response, 
     Ok(Json(me_json(&st, &u).await?).into_response())
 }
 
+async fn delete_me(
+    State(ps): State<PresenceState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    match crate::account::delete_account(&st.storage, &ps.hub, &sub, None).await? {
+        crate::account::DeleteAccountResult::Deleted { usr_id } => Ok((
+            StatusCode::OK,
+            Json(json!({ "deleted": true, "usrId": usr_id })),
+        )
+            .into_response()),
+        crate::account::DeleteAccountResult::AlreadyDeleted => Ok((
+            StatusCode::OK,
+            Json(json!({ "deleted": true, "alreadyDeleted": true })),
+        )
+            .into_response()),
+    }
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct PatchMeRequest {
@@ -1056,7 +1079,25 @@ async fn put_publication(
         app_id,
         updated_at: None,
     };
-    let created = st.storage.put_publication(&p, &actor).await?;
+    let created = match st.storage.put_publication(&p, &actor).await {
+        Ok(created) => created,
+        Err(e)
+            if matches!(
+                e.downcast_ref::<crate::storage::RoomFault>(),
+                Some(crate::storage::RoomFault::Forbidden)
+            ) =>
+        {
+            return Ok((
+                StatusCode::FORBIDDEN,
+                Json(json!({
+                    "error": "the actor cannot publish under this handle",
+                    "reason": "not_member",
+                })),
+            )
+                .into_response());
+        }
+        Err(e) => return Err(e.into()),
+    };
     let handle = publisher.handle.clone().unwrap_or_default();
     tracing::info!(handle, slug, created, "publication registered");
     let saved = st
@@ -1137,7 +1178,9 @@ async fn presence_viewer(
         Ok(s) => s,
         Err(resp) => return Ok(Err(*resp)),
     };
-    let caller = resolve_caller(&st.storage, &sub).await?;
+    let Some(caller) = crate::presence::resolve_existing_caller(&st.storage, &sub).await? else {
+        return Ok(Ok(ViewerContext::anonymous()));
+    };
     Ok(Ok(caller.viewer(Default::default())))
 }
 
@@ -1212,7 +1255,9 @@ async fn delete_presence(
             "kind must be 'human', 'machine' or 'club-field'".into(),
         )));
     };
-    let caller = resolve_caller(&st.storage, &sub).await?;
+    let Some(caller) = crate::presence::resolve_existing_caller(&st.storage, &sub).await? else {
+        return Ok(Json(json!({ "removed": false })).into_response());
+    };
     match ps.hub.leave(kind, &id, |owner| caller.can_act_for(owner)) {
         Ok(removed) => Ok(Json(json!({ "removed": removed })).into_response()),
         Err(e) => Ok(presence_error(e)),

@@ -67,6 +67,20 @@ impl UnisonAccountSession {
             .await
     }
 
+    /// Delete the caller's Chronista Hub account and user data (protocol 0.20.0).
+    /// The shared Creo ID (Auth0) identity is preserved. Idempotent on retry.
+    pub async fn delete_account(&self) -> Result<(), SdkError> {
+        let response: Value = self
+            .channel
+            .request("DeleteAccount", &json!({}))
+            .await
+            .map_err(|e| SdkError::Transport(e.to_string()))?;
+        if let Some(err) = response.get("error").and_then(Value::as_str) {
+            return Err(SdkError::Protocol(err.to_string()));
+        }
+        Ok(())
+    }
+
     pub async fn close(self) -> Result<(), SdkError> {
         self.channel
             .close()

@@ -34,6 +34,7 @@ const TERMINATE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(4);
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum EngineStopMode {
     Logout,
+    AccountDeleted,
     AuthInvalidated,
     GracefulShutdown,
 }
@@ -167,6 +168,9 @@ enum ActorMsg {
     Logout {
         reply: oneshot::Sender<Result<(), AppleFfiError>>,
     },
+    DeleteAccount {
+        reply: oneshot::Sender<Result<(), AppleFfiError>>,
+    },
     OnForeground,
     Rpc {
         command: EngineCommand,
@@ -255,7 +259,9 @@ impl ActiveEngine {
     async fn stop(mut self, mode: EngineStopMode) {
         if matches!(
             mode,
-            EngineStopMode::Logout | EngineStopMode::AuthInvalidated
+            EngineStopMode::Logout
+                | EngineStopMode::AccountDeleted
+                | EngineStopMode::AuthInvalidated
         ) {
             self.token_gate.revoke();
         }
@@ -604,6 +610,59 @@ impl AppleHubActor {
                     self.state.room_progress.clear();
                     self.push_state();
                     let _ = reply.send(clear_res);
+                }
+                ActorMsg::DeleteAccount { reply } => {
+                    let Some(active) = &self.active_engine else {
+                        let _ = reply.send(Err(AppleFfiError::InvalidState {
+                            message: "not logged in".into(),
+                        }));
+                        continue;
+                    };
+                    // サーバー側の削除が失敗した場合（オフライン等）は
+                    // ログアウトもローカルファイル消去も行わずそのまま返す。
+                    if let Err(err) = active.engine.delete_account().await {
+                        let _ = reply.send(Err(map_lobby_err(err)));
+                        continue;
+                    }
+                    if let Some(login) = self.active_login.take() {
+                        login.cancel().await;
+                    }
+                    if let Some(active) = self.active_engine.take() {
+                        // 削除済み sub の presence.Leave で幽霊 user 行を作らない専用モードで停止する。
+                        active.stop(EngineStopMode::AccountDeleted).await;
+                    }
+                    self.force_login_prompt = true;
+                    let mut wipe_errors = Vec::new();
+                    if let Err(e) = self.token_store.clear() {
+                        wipe_errors.push(format!("tokens.json: {e}"));
+                    }
+                    if let Err(e) = self.cursors.clear() {
+                        wipe_errors.push(format!("cursors.json: {e}"));
+                    }
+                    if let Err(e) = self.presence_prefs.clear() {
+                        wipe_errors.push(format!("presence-prefs.json: {e}"));
+                    }
+                    self.state.auth = AppleAuthView {
+                        status: AppleAuthStatus::LoggedOut,
+                        attempt_id: self.login_seq,
+                        error: None,
+                    };
+                    self.state.snapshot = AppleSnapshot::default();
+                    self.state.active_room_detail = None;
+                    self.state.org_details.clear();
+                    self.state.room_progress.clear();
+                    self.push_state();
+                    let result = if wipe_errors.is_empty() {
+                        Ok(())
+                    } else {
+                        Err(AppleFfiError::Storage {
+                            message: format!(
+                                "account deleted on server, but failed to clear local files: {}",
+                                wipe_errors.join("; ")
+                            ),
+                        })
+                    };
+                    let _ = reply.send(result);
                 }
                 ActorMsg::OnForeground => {
                     if let Some(active) = &self.active_engine
@@ -1609,6 +1668,21 @@ impl AppleHubController {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(ActorMsg::Logout { reply })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
+    }
+
+    /// Deletes the Hub account and user data on the server (preserving shared Creo ID),
+    /// then stops `LobbyEngine`, revokes token refresh writes, and wipes local `tokens.json`,
+    /// `cursors.json`, and `presence-prefs.json`. Leaves local state intact if the server rejects.
+    pub async fn delete_account(&self) -> Result<(), AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::DeleteAccount { reply })
             .map_err(|_| AppleFfiError::InvalidState {
                 message: "controller is shut down".into(),
             })?;

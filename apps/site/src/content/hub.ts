@@ -512,12 +512,12 @@ export const hubPortal: PortalSpec = {
           en: 'Data Retention, Account Deletion & Inquiries',
         },
         purpose: {
-          ja: '利用者ご自身の判断でいつでも在席情報の停止、投稿の削除、アカウントおよび関連データの削除を申請できます。',
-          en: 'You may turn off presence, delete your messages, sign out, or request deletion of your account and associated Hub data at any time.',
+          ja: '利用者ご自身の判断でいつでも在席情報の停止、投稿の削除、Hub アカウントおよび関連データの削除を実行できます。',
+          en: 'You may turn off presence, delete your messages, sign out, or delete your Chronista Hub account and associated Hub data at any time.',
         },
         detail: {
-          ja: 'アカウント削除や個人データの開示・消去のご依頼は、ANYCREATIVE, K.K. お問い合わせ窓口（anycreative.tech/contact）にて受け付けています（アプリ内からのアカウント削除手続きも順次整備中です）。',
-          en: 'To request account and Hub data deletion or ask privacy questions, please contact ANYCREATIVE, K.K. at anycreative.tech/contact (in-app account deletion is currently in preparation).',
+          ja: 'Chronista Hub のアカウントとデータ削除は、iOS / visionOS アプリ内（プロフィールシート / 初回オンボーディングの「アカウント削除」）または Web 設定（hub.chronista.club/settings）から直接実行できます。@handle・プロフィール・Persona・Publication・Activity・Field・Follow・招待・参加情報・個人 Machine・単独の独立 Channel・在席情報を削除し、共有 Channel の過去発言と 1対1窓口は「退会済みユーザー」として匿名化されます。owner を務める Organization は、他メンバーがいれば最古の admin（いなければ最古の member）へ権限を自動継承し、他にメンバーがいなければ配下データと一緒に削除します。共通の Creo ID 本体は他の Chronista アプリ向けに保持されます（Sign in with Apple の連携解除は iOS 設定、Creo ID 自体の削除や個人データの開示・消去のご依頼は ANYCREATIVE, K.K. お問い合わせ窓口 anycreative.tech/contact）。',
+          en: 'You can delete your Chronista Hub account and user data directly inside the iOS / visionOS app (Profile sheet or Onboarding “Delete Account”) or via Web settings (hub.chronista.club/settings). Your @handle, profile, Persona, Publications, Activity, Fields, Follows, invites, memberships, personal Machines, solo independent Channels, and presence are removed; past messages in shared Channels and direct-contact rooms are anonymized as “Deleted user.” Organizations where you are an owner automatically promote the oldest remaining admin (or member) if others remain, or are deleted together with their resources if you are the sole member. Your shared Creo ID remains active for other Chronista apps. You can revoke Sign in with Apple in iOS Settings, or request full Creo ID deletion and privacy inquiries via ANYCREATIVE, K.K. at anycreative.tech/contact.',
         },
       },
     ],
@@ -599,8 +599,8 @@ export const hubPortal: PortalSpec = {
           en: 'How can I request deletion of my account and Hub data?',
         },
         a: {
-          ja: 'いつでもログアウトや在席オフ・公開玄関トグルの非公開化が行えるほか、アカウントおよび関連データの完全削除をご希望の場合は ANYCREATIVE, K.K. お問い合わせ窓口（anycreative.tech/contact）よりご連絡ください。速やかに対応いたします。',
-          en: 'You can turn off presence and front door sections at any time, and request complete deletion of your account and associated Hub records via ANYCREATIVE, K.K. Support at anycreative.tech/contact.',
+          ja: 'iOS / visionOS アプリ内（プロフィールシート / 初回オンボーディング）または Web 設定（hub.chronista.club/settings）から、共通の Creo ID を残したまま Chronista Hub のアカウントとデータを直接削除できます。Creo ID 自体の削除をご希望の場合は、ANYCREATIVE, K.K. お問い合わせ窓口（anycreative.tech/contact）よりご連絡ください。',
+          en: 'You can delete your Chronista Hub account and data directly inside the iOS / visionOS app (Profile sheet or Onboarding) or via Web settings (hub.chronista.club/settings) while keeping your shared Creo ID. To request full Creo ID deletion, contact ANYCREATIVE, K.K. Support at anycreative.tech/contact.',
         },
       },
     ],
