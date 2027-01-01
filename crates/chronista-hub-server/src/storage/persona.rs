@@ -35,16 +35,18 @@ impl Storage {
     /// 検証済み（`persona::validate_persona` の戻り値）だけを受け取る。1 人 1 行を丸ごと置き換える。
     pub async fn set_persona(&self, usr_id: &str, persona: &Value) -> anyhow::Result<()> {
         let persona_json = serde_json::to_string(persona)?;
-        self.db()
-            .conn()
-            .query(
-                "UPSERT type::record('user_persona', $usr) SET
-                    usr_id = $usr, persona_json = $json, updated_at = time::now()",
-            )
-            .bind(json!({ "usr": usr_id, "json": persona_json }))
-            .await?
-            .check()?;
-        Ok(())
+        self.room_transaction(
+            "BEGIN TRANSACTION;
+            UPDATE type::record('user', $usr) SET membership_revision = (membership_revision ?? 0) + 1;
+            IF array::len((SELECT VALUE usr_id FROM type::record('user', $usr) WHERE account_type = 'user')) = 0 {
+                THROW 'rooms:forbidden';
+            };
+            UPSERT type::record('user_persona', $usr) SET
+                usr_id = $usr, persona_json = $json, updated_at = time::now();
+            COMMIT TRANSACTION;",
+            json!({ "usr": usr_id, "json": persona_json }),
+        )
+        .await
     }
 
     /// 冪等。消したら `true`、元から無ければ `false`。

@@ -207,6 +207,9 @@ describe("room events", () => {
     expect(senderLabel(m("machine", "nd_machine", "mito-mac.local"), "usr_me")).toBe(
       "@mito-mac.local (Machine)",
     );
+    // 退会済みユーザーは human のみ「退会済みユーザー」と表示する
+    expect(senderLabel(m("human", "deleted"), "usr_me")).toBe("退会済みユーザー");
+    expect(senderLabel(m("machine", "deleted"), "usr_me")).toBe("Machine");
   });
   test("resolveMessageTarget maps enrolled machine mentions and ignores human mentions", () => {
     const handles = enrolledMachineHandles(["nd_1", "nd_2"], {

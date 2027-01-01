@@ -349,6 +349,7 @@ export function senderLabel(
   if (msg.senderKind !== "human") {
     return atHandle(machineHandles?.[msg.senderId]) ?? msg.senderId;
   }
+  if (msg.senderId === "deleted") return "退会済みユーザー";
   if (me && me.usrId === msg.senderId) {
     const mine = atHandle(me.handle);
     if (mine) return mine;

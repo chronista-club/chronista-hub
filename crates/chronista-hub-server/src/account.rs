@@ -4,7 +4,8 @@
 use serde_json::{Value, json};
 
 use crate::model::{Publication, RenameOutcome, UserEntry, canonical_handle, role_can_publish};
-use crate::storage::Storage;
+use crate::presence::{PresenceHub, PresenceKind};
+use crate::storage::{DeleteAccountOutcome, Storage};
 
 pub const MAX_DISPLAY_NAME_CHARS: usize = 80;
 pub const HANDLE_RULE: &str = "handle must match ^[a-z0-9][a-z0-9-]{0,30}$";
@@ -147,6 +148,68 @@ pub fn publication_view(handle: &str, p: &Publication) -> Value {
         "canonicalPath": format!("/@{handle}/{}", p.slug),
         "updatedAt": p.updated_at,
     })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeleteAccountResult {
+    Deleted { usr_id: String },
+    AlreadyDeleted,
+}
+
+/// Hub アカウントと個人データを削除する（共通の Creo ID 本体は維持）。
+/// 再送で幽霊行を作らないよう、`ensure_user` ではなく `get_user_by_sub` を使う。
+/// 呼び出し側の切断で commit 後のメモリ掃除・失効フェンスが途中キャンセルされないよう、独立タスクで完了させる。
+pub async fn delete_account(
+    storage: &Storage,
+    hub: &PresenceHub,
+    sub: &str,
+    caller_auth_epoch: Option<u64>,
+) -> anyhow::Result<DeleteAccountResult> {
+    let storage = storage.clone();
+    let hub = hub.clone();
+    let sub = sub.to_string();
+    tokio::spawn(async move {
+        let _identity = hub.identity_gate().write().await;
+        let _fields_gate = hub.fields_live().lock_lifecycle().await;
+        if let Some(epoch) = caller_auth_epoch
+            && hub.is_connection_revoked_for_sub(&sub, epoch)
+        {
+            return Ok(DeleteAccountResult::AlreadyDeleted);
+        }
+        let Some(me) = storage.get_user_by_sub(&sub).await? else {
+            return Ok(DeleteAccountResult::AlreadyDeleted);
+        };
+        match storage.delete_account(&me).await? {
+            DeleteAccountOutcome::Deleted {
+                usr_id,
+                deleted_field_ids,
+                deleted_node_ids,
+                deleted_org_ids,
+            } => {
+                for fid in deleted_field_ids {
+                    if let Some(card_id) = hub.fields_live().remove(&fid) {
+                        hub.remove(PresenceKind::ClubField, &card_id);
+                    }
+                }
+                for card_id in hub.fields_live().remove_by_performer(&usr_id) {
+                    hub.remove(PresenceKind::ClubField, &card_id);
+                }
+                for nid in deleted_node_ids {
+                    hub.remove(PresenceKind::Machine, &nid);
+                }
+                hub.remove_by_owner(&usr_id);
+                for org_id in deleted_org_ids {
+                    hub.remove_by_owner(&org_id);
+                }
+                hub.mark_sub_deleted(&sub);
+                tracing::info!(usr_id = %usr_id, "hub account deleted (Creo ID preserved)");
+                Ok(DeleteAccountResult::Deleted { usr_id })
+            }
+            DeleteAccountOutcome::AlreadyDeleted => Ok(DeleteAccountResult::AlreadyDeleted),
+        }
+    })
+    .await
+    .map_err(|e| anyhow::anyhow!("delete_account task failed: {e}"))?
 }
 
 /// 本人が使える名義（handle があれば自分、公開できる役割の団体）。`with_publications` で各名義の公開 URL も付ける。

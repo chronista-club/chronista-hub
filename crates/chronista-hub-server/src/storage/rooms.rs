@@ -256,6 +256,10 @@ impl Storage {
                 IF $role NOT IN ['owner','admin','member'] { THROW 'rooms:forbidden' };
                 -- 団体名義で表に出す（公開・@handle#slug）のは団体の owner/admin だけ
                 IF ($public = true OR $slug != NULL) AND $role NOT IN ['owner','admin'] { THROW 'rooms:forbidden' };
+            } ELSE {
+                UPDATE type::record('user', $actor) SET membership_revision = (membership_revision ?? 0) + 1;
+                LET $person = (SELECT * FROM ONLY type::record('user', $actor));
+                IF $person = NONE OR $person.account_type != 'user' { THROW 'rooms:forbidden' };
             };
             CREATE type::record('room', $id) CONTENT {
                 room_id: $id, name: $name, org_user: IF $org = NULL { NONE } ELSE { $org }, created_by: $actor,
@@ -467,13 +471,17 @@ impl Storage {
                 "IF array::len((SELECT VALUE member_user FROM room_ban WHERE room_id = $scope AND member_user = $target)) > 0 AND NOT ($manager) { THROW 'rooms:forbidden' };"
             }
         };
-        self.room_transaction(&format!("BEGIN TRANSACTION; {}
+        super::retry_on_conflict("invite_member", || async {
+            self.room_transaction(&format!("BEGIN TRANSACTION; {}
             IF NOT ({permission}) {{ THROW 'rooms:forbidden' }};
             {ban_guard}
+            UPDATE type::record('user', $target) SET membership_revision = (membership_revision ?? 0) + 1;
             IF array::len((SELECT VALUE usr_id FROM user WHERE usr_id = $target AND account_type = 'user')) = 0 {{ THROW 'rooms:bad_request' }};
             IF array::len((SELECT VALUE role FROM {members} WHERE {key} = $scope AND member_user = $target)) > 0 {extra_member} {{ THROW 'rooms:conflict' }};
             CREATE {invites} CONTENT {{ {key}: $scope, invitee_user: $target, inviter_user: $actor {role_field} }};
             COMMIT TRANSACTION;", scope.context()), json!({"scope":scope.id(),"actor":actor,"target":target,"role":role})).await
+        })
+        .await
     }
 
     pub async fn accept_invite(&self, scope: &MembershipScope, actor: &str) -> anyhow::Result<()> {

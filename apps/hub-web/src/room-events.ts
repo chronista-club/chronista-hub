@@ -22,6 +22,7 @@ export function senderLabel(m: RoomMessage, myId: string | undefined): string {
   if (m.senderKind !== "human") {
     return m.senderHandle ? `@${m.senderHandle} (Machine)` : "Machine";
   }
+  if (m.senderId === "deleted") return "退会済みユーザー";
   if (myId && m.senderId === myId) return "あなた";
   if (m.senderHandle) return `@${m.senderHandle}`;
   return `…${m.senderId.slice(-4)}`;

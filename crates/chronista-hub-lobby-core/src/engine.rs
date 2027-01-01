@@ -203,6 +203,7 @@ enum Command {
     SetPresence(Option<DesiredPresence>, bool, Reply<()>),
     SelectRoom(Option<String>, Reply<()>),
     MarkRead(u64, Reply<u64>),
+    DeleteAccount(Reply<()>),
     Suspend(Reply<()>),
     Resume(Reply<()>),
     Shutdown(Reply<()>),
@@ -329,6 +330,11 @@ impl LobbyEngine {
         self.request(|r| Command::SetMe(Box::new(me.clone()), r))
             .await?;
         Ok(me)
+    }
+
+    /// Deletes the caller's Hub account and user data on the server (preserving shared Creo ID).
+    pub async fn delete_account(&self) -> Result<(), LobbyError> {
+        self.request(Command::DeleteAccount).await
     }
 
     pub async fn create_organization(
@@ -542,6 +548,7 @@ enum Phase {
     Online,
     Waiting { at: Instant, attempt: u32 },
     Suspended,
+    Deleted,
 }
 
 #[derive(Default)]
@@ -660,7 +667,7 @@ impl Actor {
                         _ = tokio::time::sleep_until(at) => Step::Connect,
                     }
                 }
-                Phase::Suspended => Step::Command(self.commands.recv().await),
+                Phase::Suspended | Phase::Deleted => Step::Command(self.commands.recv().await),
             };
             let flow = match step {
                 Step::Command(None) => Flow::Stop,
@@ -1238,8 +1245,28 @@ impl Actor {
                 self.publish();
                 let _ = reply.send(result);
             }
+            Command::DeleteAccount(reply) => {
+                let result = match self.online_link() {
+                    None => Err(LobbyError::Offline),
+                    Some(link) => {
+                        let timeout = self.cfg.connect_timeout.max(Duration::from_secs(15));
+                        match tokio::time::timeout(timeout, link.account.delete_account()).await {
+                            Ok(Ok(_)) => {
+                                self.drop_link().await;
+                                self.phase = Phase::Deleted;
+                                self.state.connection = ConnectionStatus::Disconnected;
+                                self.publish();
+                                Ok(())
+                            }
+                            Ok(Err(e)) => Err(e.into()),
+                            Err(_) => Err(LobbyError::Transport("delete account timed out".into())),
+                        }
+                    }
+                };
+                let _ = reply.send(result);
+            }
             Command::Suspend(reply) => {
-                if !matches!(self.phase, Phase::Suspended) {
+                if !matches!(self.phase, Phase::Suspended | Phase::Deleted) {
                     self.drop_link().await;
                     self.phase = Phase::Suspended;
                     self.state.connection = ConnectionStatus::Disconnected;
@@ -1252,7 +1279,7 @@ impl Actor {
             }
             Command::Resume(reply) => {
                 match self.phase {
-                    Phase::Online => {}
+                    Phase::Online | Phase::Deleted => {}
                     Phase::Suspended => {
                         self.phase = Phase::Waiting {
                             at: Instant::now(),

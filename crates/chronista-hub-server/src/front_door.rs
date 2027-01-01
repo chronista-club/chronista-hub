@@ -340,6 +340,12 @@ async fn put_activity(
     };
     let created = match st.storage.put_activity(&owner.usr_id, &item, &actor).await {
         Ok(created) => created,
+        Err(e) if matches!(e.downcast_ref::<RoomFault>(), Some(RoomFault::Forbidden)) => {
+            return Ok(status(
+                StatusCode::FORBIDDEN,
+                "the actor cannot publish under this handle",
+            ));
+        }
         Err(e) if matches!(e.downcast_ref::<RoomFault>(), Some(RoomFault::Conflict)) => {
             return Ok(status(
                 StatusCode::CONFLICT,

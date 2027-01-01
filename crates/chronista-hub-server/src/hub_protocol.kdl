@@ -1,4 +1,4 @@
-protocol "chronista-hub" version="0.19.0" {
+protocol "chronista-hub" version="0.20.0" {
     namespace "club.chronista.hub"
 
     channel "unison.discovery" from="client" lifetime="persistent" {
@@ -479,6 +479,13 @@ protocol "chronista-hub" version="0.19.0" {
         request "ListPublishers" description="Names the caller can publish under (themself when they have a handle, plus organizations where their role can publish; role is null for themself) with each name's readable public URLs." {
             returns "Publishers" {
                 field "publishers" type="json" required=#true
+            }
+        }
+        request "DeleteAccount" description="Delete the caller's Chronista Hub account and user data (0.20.0, STORE-1). The shared Creo ID (Auth0) identity is preserved for other Chronista apps. Shared-room messages are anonymized to sender_id='deleted', personal/solo-org machine messages clear sender_owner, direct rooms are anonymized, personal resources/machines/fields (incl. performer-live sessions)/solo rooms/profile/persona/follows/invites are removed, expired handle_reserve rows are dropped without touching reclaimed handles, organizations promote the oldest remaining admin (or member) to owner or are deleted together with their data when no members remain, and pre-deletion connections for the subject are fenced. Idempotent on retry." {
+            returns "AccountDeleted" {
+                field "deleted" type="json" required=#true
+                field "usrId" type="string"
+                field "alreadyDeleted" type="json"
             }
         }
     }

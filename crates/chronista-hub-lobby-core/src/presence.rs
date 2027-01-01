@@ -138,6 +138,17 @@ impl FilePresencePrefStore {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// アカウント削除時など、メモリ上の在席設定を空にし `presence-prefs.json` も削除する。
+    pub fn clear(&self) -> Result<(), StoreError> {
+        let mut map = lock(&self.map);
+        map.clear();
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError(format!("remove {}: {e}", self.path.display()))),
+        }
+    }
 }
 
 impl PresencePrefStore for FilePresencePrefStore {
@@ -260,6 +271,36 @@ mod tests {
         assert_eq!(reopened.get("usr_a").unwrap(), Some(Some(desired)));
         assert_eq!(reopened.get("usr_b").unwrap(), Some(None));
         assert_eq!(reopened.get("usr_c").unwrap(), None);
+
+        reopened.clear().unwrap();
+        assert!(!path.exists());
+        assert_eq!(reopened.get("usr_a").unwrap(), None);
+        assert_eq!(reopened.get("usr_b").unwrap(), None);
+        reopened.clear().unwrap();
         let _ = std::fs::remove_dir_all(path.parent().unwrap());
+    }
+
+    #[test]
+    fn clear_empties_memory_even_when_remove_file_fails() {
+        let dir = test_dir("presence-clear-fail");
+        let path = dir.join("presence-prefs.json");
+        let store = FilePresencePrefStore::open(&path).unwrap();
+        let desired = DesiredPresence {
+            summary: HumanSummary {
+                app: Some("hub".into()),
+                status_text: Some("busy".into()),
+            },
+            visibility: Visibility::Private,
+            audience: None,
+        };
+        store.set("usr_a", Some(&desired)).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("child"), b"x").unwrap();
+
+        assert!(store.clear().is_err());
+        assert_eq!(store.get("usr_a").unwrap(), None);
+
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

@@ -75,6 +75,17 @@ impl FileCursorStore {
     pub fn path(&self) -> &Path {
         &self.path
     }
+
+    /// アカウント削除時など、メモリ上の既読マップを空にし `cursors.json` も削除する。
+    pub fn clear(&self) -> Result<(), StoreError> {
+        let mut map = lock(&self.map);
+        map.clear();
+        match std::fs::remove_file(&self.path) {
+            Ok(()) => Ok(()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(StoreError(format!("remove {}: {e}", self.path.display()))),
+        }
+    }
 }
 
 impl CursorStore for FileCursorStore {
@@ -150,6 +161,11 @@ mod tests {
         assert_eq!(reopened.get("usr_a", "rm_1").unwrap(), Some(2));
         assert_eq!(reopened.get("usr_a", "rm_2").unwrap(), Some(1));
         assert_eq!(reopened.advance("usr_a", "rm_2", 0).unwrap(), 1);
+        reopened.clear().unwrap();
+        assert_eq!(reopened.get("usr_a", "rm_1").unwrap(), None);
+        assert_eq!(reopened.get("usr_a", "rm_2").unwrap(), None);
+        assert!(!path.exists());
+        reopened.clear().unwrap(); // idempotent when file already removed
         let leftovers: Vec<_> = std::fs::read_dir(path.parent().unwrap())
             .unwrap()
             .filter_map(|e| e.ok())
@@ -166,6 +182,22 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&path, b"{not json").unwrap();
         assert!(FileCursorStore::open(&path).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn clear_empties_memory_even_when_remove_file_fails() {
+        let dir = test_dir("cursor-clear-fail");
+        let path = dir.join("cursors.json");
+        let store = FileCursorStore::open(&path).unwrap();
+        store.advance("usr_a", "rm_1", 7).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("child"), b"x").unwrap();
+
+        assert!(store.clear().is_err());
+        assert_eq!(store.get("usr_a", "rm_1").unwrap(), None);
+
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

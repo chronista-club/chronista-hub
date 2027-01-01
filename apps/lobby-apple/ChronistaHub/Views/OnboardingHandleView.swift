@@ -172,6 +172,23 @@ struct OnboardingHandleView: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+
+                            Text("·")
+                                .creoText(.bodyCaption)
+                                .foregroundStyle(theme.textTertiary)
+                                .accessibilityHidden(true)
+
+                            Button {
+                                store.deleteAccountError = nil
+                                store.showDeleteAccount = true
+                            } label: {
+                                Text("アカウント削除")
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.semanticErrorText)
+                                    .frame(minHeight: CreoUITokens.layoutTargetTap)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
                         }
                     }
                 }
@@ -182,6 +199,9 @@ struct OnboardingHandleView: View {
             }
         }
         .background(theme.surfaceBgBase)
+        .sheet(isPresented: $store.showDeleteAccount) {
+            DeleteAccountSheet(store: store)
+        }
     }
 
     private var handleTextField: some View {

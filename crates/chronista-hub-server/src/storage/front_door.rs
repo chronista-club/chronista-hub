@@ -406,22 +406,35 @@ impl Storage {
         item: &ActivityItem,
         actor: &str,
     ) -> anyhow::Result<bool> {
-        let existed = self.get_activity(owner, &item.item_key).await?.is_some();
-        self.room_transaction(
-            "BEGIN TRANSACTION;
-            LET $cur = (SELECT VALUE app_id FROM type::record('activity_item', [$o, $i.itemKey]))[0];
-            IF $cur != NONE AND $cur != $i.appId { THROW 'rooms:conflict' };
-            UPSERT type::record('activity_item', [$o, $i.itemKey]) SET
-                owner_usr_id = $o, item_key = $i.itemKey, kind = $i.kind, title = $i.title,
-                summary = IF $i.summary = NULL { NONE } ELSE { $i.summary },
-                url = IF $i.url = NULL { NONE } ELSE { $i.url },
-                published_at = <datetime> $i.publishedAt, app_id = $i.appId,
-                updated_by = $actor, updated_at = time::now();
-            COMMIT TRANSACTION;",
-            json!({"o":owner,"i":item,"actor":actor}),
-        )
-        .await?;
-        Ok(!existed)
+        super::retry_on_conflict("put_activity", || async {
+            let existed = self.get_activity(owner, &item.item_key).await?.is_some();
+            self.room_transaction(
+                "BEGIN TRANSACTION;
+                UPDATE type::record('user', $actor) SET membership_revision = (membership_revision ?? 0) + 1;
+                IF array::len((SELECT VALUE usr_id FROM type::record('user', $actor) WHERE account_type = 'user')) = 0 {
+                    THROW 'rooms:forbidden';
+                };
+                IF $o != $actor {
+                    UPDATE type::record('user', $o) SET membership_revision = (membership_revision ?? 0) + 1;
+                    IF array::len((SELECT VALUE usr_id FROM type::record('user', $o))) = 0 {
+                        THROW 'rooms:forbidden';
+                    };
+                };
+                LET $cur = (SELECT VALUE app_id FROM type::record('activity_item', [$o, $i.itemKey]))[0];
+                IF $cur != NONE AND $cur != $i.appId { THROW 'rooms:conflict' };
+                UPSERT type::record('activity_item', [$o, $i.itemKey]) SET
+                    owner_usr_id = $o, item_key = $i.itemKey, kind = $i.kind, title = $i.title,
+                    summary = IF $i.summary = NULL { NONE } ELSE { $i.summary },
+                    url = IF $i.url = NULL { NONE } ELSE { $i.url },
+                    published_at = <datetime> $i.publishedAt, app_id = $i.appId,
+                    updated_by = $actor, updated_at = time::now();
+                COMMIT TRANSACTION;",
+                json!({"o":owner,"i":item,"actor":actor}),
+            )
+            .await?;
+            Ok(!existed)
+        })
+        .await
     }
 
     /// 登録したアプリだけが消せる。無ければ `NotFound`、別のアプリのものは `Conflict`（同じトランザクション内で判定）。

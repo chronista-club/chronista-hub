@@ -34,6 +34,9 @@ struct UserProfileSheet: View {
             }
         }
         .background(theme.surfaceBgBase)
+        .sheet(isPresented: $store.showDeleteAccount) {
+            DeleteAccountSheet(store: store)
+        }
     }
 
     private var profileHeader: some View {
@@ -268,6 +271,11 @@ struct UserProfileSheet: View {
                 store.openSupportInBrowser()
             }
             Spacer(minLength: 0)
+            CreoButton("アカウント削除", variant: .ghost, size: .s) {
+                store.deleteAccountError = nil
+                store.showDeleteAccount = true
+            }
+            .foregroundStyle(theme.semanticErrorText)
         }
     }
 

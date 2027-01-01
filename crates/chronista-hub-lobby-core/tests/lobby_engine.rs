@@ -767,3 +767,40 @@ async fn lobby_engine_shutdown_interrupts_stalled_token_refresh_promptly() -> Re
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn resume_after_delete_account_stays_disconnected_without_ghost_user() -> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "lobby-deleted-resume").await?;
+    let migrations = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    run_pending_migrations(&db, &migrations).await?;
+    let storage = Storage::new(db);
+    let presence = PresenceHub::default();
+    let server = spawn_hub("[::1]:0", &storage, &presence).await?;
+    let addr = server.local_addr().to_string();
+
+    let sub = "alice-deleted-resume";
+    let eng = engine(
+        &addr,
+        sub,
+        Arc::new(chronista_hub_lobby_core::cursor::MemoryCursorStore::new()),
+    );
+    until(&eng, "alice connected", |s| connected(s) && s.me.is_some()).await?;
+
+    eng.delete_account().await?;
+    assert_eq!(eng.snapshot().connection, ConnectionStatus::Disconnected);
+    assert!(storage.get_user_by_sub(sub).await?.is_none());
+
+    // Calling resume() after delete_account() must be a no-op (Phase::Deleted).
+    eng.resume().await?;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(eng.snapshot().connection, ConnectionStatus::Disconnected);
+    assert!(
+        storage.get_user_by_sub(sub).await?.is_none(),
+        "resume after delete_account must not reconnect or recreate a ghost user row"
+    );
+
+    eng.shutdown().await?;
+    server.shutdown().await?;
+    Ok(())
+}

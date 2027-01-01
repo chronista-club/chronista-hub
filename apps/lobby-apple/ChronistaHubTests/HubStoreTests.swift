@@ -1798,6 +1798,104 @@ final class HubStoreTests: XCTestCase {
             try checkAppleExternalUrl(url: HubStore.supportURL),
             "https://hub.anycreative.tech/support"
         )
+        XCTAssertEqual(
+            try checkAppleExternalUrl(url: HubStore.contactURL),
+            "https://anycreative.tech/contact"
+        )
+    }
+
+    func testDeleteAccountHandlesErrorLoggedOutPushRaceAndLocalWipeFailure() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try HubStore(config: defaultAppleHubConfig(dataDir: dir.path))
+        // Let the Rust controller's initial `.loggedOut` state callback settle first.
+        try await Task.sleep(nanoseconds: 50_000_000)
+        var loggedIn = store.hostState
+        loggedIn.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+        loggedIn.snapshot.connection = .connected
+        loggedIn.snapshot.me = AppleMeProfile(
+            usrId: "usr_mako",
+            handle: "mako",
+            displayName: "Mako",
+            canonicalPath: "/@mako",
+            creoSub: "sub_mako",
+            handleChangedAt: nil,
+            reservedHandle: nil
+        )
+        store.applyHostState(loggedIn)
+        store.showDeleteAccount = true
+        store.showSelfProfile = true
+
+        // 1. Server failure while still logged in keeps sheets open and surfaces error inline.
+        store.deleteAccountOverride = {
+            throw AppleFfiError.Rpc(message: "hub: temporary delete failure")
+        }
+        store.deleteAccount()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertTrue(store.showDeleteAccount)
+        XCTAssertTrue(store.showSelfProfile)
+        XCTAssertFalse(store.isDeletingAccount)
+        XCTAssertTrue(store.deleteAccountError?.contains("temporary delete failure") == true)
+
+        // 2. Success where Rust pushes `.loggedOut` BEFORE deleteAccount() reply returns:
+        //    completion notice must NOT be dropped by authSessionGen bump.
+        var loggedOut = loggedIn
+        loggedOut.auth = AppleAuthView(status: .loggedOut, attemptId: 1, error: nil)
+        loggedOut.snapshot.me = nil
+        store.deleteAccountOverride = {
+            store.applyHostState(loggedOut)
+        }
+        store.deleteAccount()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(store.showDeleteAccount)
+        XCTAssertFalse(store.showSelfProfile)
+        XCTAssertFalse(store.isDeletingAccount)
+        XCTAssertNil(store.deleteAccountError)
+        XCTAssertEqual(store.notice?.tone, .info)
+        XCTAssertTrue(store.notice?.text.contains("削除しました") == true)
+
+        // 3. Server succeeded & logged out, but local wipe threw Storage error:
+        //    sheet closes and error notice is surfaced outside the sheet.
+        store.applyHostState(loggedIn)
+        store.showDeleteAccount = true
+        store.showSelfProfile = true
+        store.deleteAccountOverride = {
+            store.applyHostState(loggedOut)
+            throw AppleFfiError.Storage(
+                message: "account deleted on server, but failed to clear local files: cursors.json"
+            )
+        }
+        store.deleteAccount()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(store.showDeleteAccount)
+        XCTAssertFalse(store.showSelfProfile)
+        XCTAssertNil(store.deleteAccountError)
+        XCTAssertEqual(store.notice?.tone, .error)
+        XCTAssertTrue(store.notice?.text.contains("cursors.json") == true)
+
+        // 4. Local wipe threw Storage error BEFORE `.loggedOut` push arrived:
+        //    sheets close immediately and error notice survives the delayed `.loggedOut` push.
+        store.applyHostState(loggedIn)
+        store.showDeleteAccount = true
+        store.showSelfProfile = true
+        store.deleteAccountOverride = {
+            throw AppleFfiError.Storage(
+                message: "account deleted on server, but failed to clear local files: cursors.json"
+            )
+        }
+        store.deleteAccount()
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertFalse(store.showDeleteAccount)
+        XCTAssertFalse(store.showSelfProfile)
+        XCTAssertNil(store.deleteAccountError)
+        XCTAssertEqual(store.notice?.tone, .error)
+        XCTAssertTrue(store.notice?.text.contains("cursors.json") == true)
+        store.applyHostState(loggedOut)
+        XCTAssertFalse(store.showDeleteAccount)
+        XCTAssertNil(store.deleteAccountError)
+        XCTAssertEqual(store.notice?.tone, .error)
+        XCTAssertTrue(store.notice?.text.contains("cursors.json") == true)
+        await store.shutdown()
     }
 }
 

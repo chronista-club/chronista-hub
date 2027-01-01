@@ -91,7 +91,7 @@ export async function runDomTests() {
       import { render } from "@solidjs/web";
       import { flush } from "solid-js";
       import { LobbySurface } from "./src/components/LobbySurface";
-      import { createEmptyHostState, createWryBridge } from "./src/bridge";
+      import { createEmptyHostState, createWryBridge, senderLabel } from "./src/bridge";
 
       function assert(cond: unknown, message: string): asserts cond {
         if (!cond) {
@@ -2137,6 +2137,44 @@ export async function runDomTests() {
         assert(
           seenResults.at(-1)?.cmd === "inviteOrgMember",
           "createWryBridge annotates commandResult with the originating cmd",
+        );
+
+        // Deleted human senders render as 「退会済みユーザー」 without affecting machine messages.
+        assert(
+          senderLabel(
+            {
+              msgId: "msg_del_h",
+              roomId: "rm_1",
+              seq: 1,
+              senderKind: "human",
+              senderId: "deleted",
+              body: "hi",
+              target: null,
+              deleted: false,
+              createdAt: "2026-12-31T00:00:00Z",
+              deletedAt: null,
+            },
+            null,
+          ) === "退会済みユーザー",
+          "senderLabel renders deleted human as 退会済みユーザー",
+        );
+        assert(
+          senderLabel(
+            {
+              msgId: "msg_del_m",
+              roomId: "rm_1",
+              seq: 2,
+              senderKind: "machine",
+              senderId: "deleted",
+              body: "hi",
+              target: null,
+              deleted: false,
+              createdAt: "2026-12-31T00:00:00Z",
+              deletedAt: null,
+            },
+            null,
+          ) === "deleted",
+          "senderLabel does not rewrite machine senderId=deleted to 退会済みユーザー",
         );
       }
     `,

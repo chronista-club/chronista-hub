@@ -1,3 +1,5 @@
+mod account;
+pub use account::DeleteAccountOutcome;
 mod mailbox;
 pub use mailbox::{MailboxSnapshot, MessageDeletion, MessageInput, MessagePage, RoomMessage};
 mod display;
@@ -729,21 +731,33 @@ impl Storage {
                 .get_publication(&p.publisher_usr_id, &p.slug)
                 .await?
                 .is_some();
-            self.db
-                .conn()
-                .query(
-                    "UPSERT type::record('publication', [$p, $s]) SET
-                        publisher_usr_id = $p, slug = $s, url = $url, title = $title,
-                        app_id = $app, updated_by = $actor, updated_at = time::now()",
-                )
-                .bind(("p", p.publisher_usr_id.clone()))
-                .bind(("s", p.slug.clone()))
-                .bind(("url", p.url.clone()))
-                .bind(("title", p.title.clone()))
-                .bind(("app", p.app_id.clone()))
-                .bind(("actor", actor_usr_id.to_string()))
-                .await?
-                .check()?;
+            self.room_transaction(
+                "BEGIN TRANSACTION;
+                UPDATE type::record('user', $actor) SET membership_revision = (membership_revision ?? 0) + 1;
+                IF array::len((SELECT VALUE usr_id FROM type::record('user', $actor) WHERE account_type = 'user')) = 0 {
+                    THROW 'rooms:forbidden';
+                };
+                IF $p != $actor {
+                    UPDATE type::record('user', $p) SET membership_revision = (membership_revision ?? 0) + 1;
+                    IF array::len((SELECT VALUE usr_id FROM type::record('user', $p))) = 0 {
+                        THROW 'rooms:forbidden';
+                    };
+                };
+                UPSERT type::record('publication', [$p, $s]) SET
+                    publisher_usr_id = $p, slug = $s, url = $url,
+                    title = IF $title = NULL { NONE } ELSE { $title },
+                    app_id = $app, updated_by = $actor, updated_at = time::now();
+                COMMIT TRANSACTION;",
+                json!({
+                    "p": p.publisher_usr_id,
+                    "s": p.slug,
+                    "url": p.url,
+                    "title": p.title,
+                    "app": p.app_id,
+                    "actor": actor_usr_id,
+                }),
+            )
+            .await?;
             Ok(!existed)
         })
         .await

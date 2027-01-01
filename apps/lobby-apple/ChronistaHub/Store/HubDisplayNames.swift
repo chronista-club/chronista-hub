@@ -61,6 +61,7 @@ enum HubDisplayNames {
         guard msg.senderKind == .human else {
             return at(machineHandles[msg.senderId]) ?? msg.senderId
         }
+        if msg.senderId == "deleted" { return "退会済みユーザー" }
         if let me, me.usrId == msg.senderId, let name = at(me.handle) { return name }
         if let name = at(members.first(where: { $0.memberUser == msg.senderId })?.memberHandle) {
             return name
