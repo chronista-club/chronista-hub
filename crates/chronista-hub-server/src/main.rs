@@ -80,13 +80,17 @@ async fn run() -> anyhow::Result<()> {
 
     // 在席は HTTP と Unison で同じ Hub を共有する（揮発、再起動で消え接続側が再送する）。
     let presence = PresenceHub::default();
+    let moderation = Arc::new(chronista_hub_server::moderation::ModerationPolicy::new(
+        cfg.moderation.clone(),
+    ));
 
     // raw QUIC・WebTransport・WebSocket `/unison` が同じ ProtocolServer（チャネル・接続規則）を共有する。
-    let protocol = chronista_hub_server::unison_server::build_protocol_server(
+    let protocol = chronista_hub_server::unison_server::build_protocol_server_with_moderation(
         verifier.clone(),
         cfg.federation_auth_required,
         storage.clone(),
         presence.clone(),
+        moderation.clone(),
     )
     .await
     .context("build Unison protocol server")?;
@@ -128,6 +132,7 @@ async fn run() -> anyhow::Result<()> {
         settings: cfg.auth.settings.clone(),
         service: SERVICE_NAME.to_string(),
         version: VERSION.to_string(),
+        moderation,
     };
     let app = build_router_with_features(
         state,

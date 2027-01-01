@@ -598,6 +598,17 @@ async fn send_message(
     Json(req): Json<NewMessage>,
 ) -> ApiResult {
     let c = caller(&st, &headers).await?;
+    if let Err(err) = st.app.moderation.check_message(&c.usr_id, &req.body) {
+        let code = match err {
+            crate::moderation::ContentFilterError::Filtered(_) => StatusCode::BAD_REQUEST,
+            crate::moderation::ContentFilterError::RateLimited => StatusCode::TOO_MANY_REQUESTS,
+        };
+        return Ok((
+            code,
+            Json(json!({ "error": err.to_string(), "reason": err.reason() })),
+        )
+            .into_response());
+    }
     let message = st
         .app
         .storage

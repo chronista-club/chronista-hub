@@ -79,13 +79,17 @@ export interface RoomSnapshot {
 export type RoomEvent =
   | { kind: "snapshot"; snapshot: RoomSnapshot }
   | { kind: "message"; message: RoomMessage }
+  | { kind: "visibility_changed"; roomId: string }
   | { kind: "revoked"; roomId: string }
   | { kind: "unknown" };
 
-/** Unison の event は名前を運ばないので、payload の形で見分ける（snapshot / message・message_deleted / revoked）。 */
+/** Unison の event は名前を運ばないので、payload の形で見分ける（snapshot / message・message_deleted / visibility_changed / revoked）。 */
 export function classifyRoomEvent(p: Record<string, unknown>): RoomEvent {
   if (Array.isArray(p.messages)) return { kind: "snapshot", snapshot: p as unknown as RoomSnapshot };
   if (typeof p.seq === "number") return { kind: "message", message: p as unknown as RoomMessage };
+  if (typeof p.roomId === "string" && p.reason === "block_changed") {
+    return { kind: "visibility_changed", roomId: p.roomId };
+  }
   if (typeof p.roomId === "string" && Object.keys(p).length === 1) return { kind: "revoked", roomId: p.roomId };
   return { kind: "unknown" };
 }

@@ -159,6 +159,7 @@ async fn http_fields_client_crud_and_app_token_session() -> Result<()> {
             settings: None,
             service: "chronista-hub".into(),
             version: "0.18.0".into(),
+            moderation: Default::default(),
         },
         presence,
     );

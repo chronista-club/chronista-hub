@@ -116,6 +116,35 @@ struct OnboardingHandleView: View {
                             .foregroundStyle(theme.textTertiary)
                     }
 
+                    if store.needsTermsAgreement {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Toggle(isOn: $store.termsAcceptedDraft) {
+                                Text("利用規約（不適切投稿・嫌がらせの禁止方針を含む）に同意する")
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textPrimary)
+                            }
+                            .toggleStyle(.switch)
+
+                            Button {
+                                store.openTermsInBrowser()
+                            } label: {
+                                Text("利用規約を読む（hub.anycreative.tech/terms） ↗")
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.brandPrimary)
+                                    .frame(minHeight: CreoUITokens.layoutTargetTap, alignment: .leading)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(theme.surfaceSurface)
+                        .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusM))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: CreoUITokens.radiusM)
+                                .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
+                        )
+                    }
+
                     Spacer(minLength: CreoUITokens.spacingM)
 
                     VStack(spacing: 12) {
@@ -131,7 +160,7 @@ struct OnboardingHandleView: View {
                             }
                             .frame(maxWidth: .infinity)
                         }
-                        .disabled(!isValidDraft || store.isClaimingHandle || store.isLoggingOut)
+                        .disabled(!isValidDraft || (store.needsTermsAgreement && !store.termsAcceptedDraft) || store.isClaimingHandle || store.isLoggingOut)
 
                         Button {
                             store.logout()
@@ -145,7 +174,23 @@ struct OnboardingHandleView: View {
                         .buttonStyle(.plain)
                         .disabled(store.isLoggingOut)
 
-                        HStack(spacing: 12) {
+                        HStack(spacing: 10) {
+                            Button {
+                                store.openTermsInBrowser()
+                            } label: {
+                                Text("利用規約")
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textTertiary)
+                                    .frame(minHeight: CreoUITokens.layoutTargetTap)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Text("·")
+                                .creoText(.bodyCaption)
+                                .foregroundStyle(theme.textTertiary)
+                                .accessibilityHidden(true)
+
                             Button {
                                 store.openPrivacyPolicyInBrowser()
                             } label: {

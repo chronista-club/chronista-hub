@@ -32,6 +32,7 @@ async fn router_with(admin_key: Option<&str>) -> axum::Router {
         settings: None,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     })
 }
 

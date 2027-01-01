@@ -340,6 +340,23 @@ pub async fn build_protocol_server(
     storage: Storage,
     presence: PresenceHub,
 ) -> Result<Arc<ProtocolServer>> {
+    build_protocol_server_with_moderation(
+        verifier,
+        auth_required,
+        storage,
+        presence,
+        Arc::new(crate::moderation::ModerationPolicy::default()),
+    )
+    .await
+}
+
+pub async fn build_protocol_server_with_moderation(
+    verifier: Arc<dyn Verifier>,
+    auth_required: bool,
+    storage: Storage,
+    presence: PresenceHub,
+    moderation: Arc<crate::moderation::ModerationPolicy>,
+) -> Result<Arc<ProtocolServer>> {
     let server =
         ProtocolServer::with_identity("chronista-hub", crate::VERSION, "club.chronista.hub");
     server.enable_discovery(HUB_PROTOCOL_KDL).await?;
@@ -479,12 +496,16 @@ pub async fn build_protocol_server(
         let storage = storage.clone();
         let hub = presence.clone();
         let conns = conns.clone();
+        let moderation = moderation.clone();
         server
             .register_channel("rooms", move |ctx, stream| {
                 let storage = storage.clone();
                 let hub = hub.clone();
                 let conn = conns.get(&ctx);
-                async move { serve_rooms(storage, hub, conn, ctx, auth_required, stream).await }
+                let moderation = moderation.clone();
+                async move {
+                    serve_rooms(storage, hub, conn, ctx, auth_required, moderation, stream).await
+                }
             })
             .await;
     }
@@ -506,11 +527,15 @@ pub async fn build_protocol_server(
     {
         let storage = storage.clone();
         let hub = presence.clone();
+        let conns = conns.clone();
+        let moderation = moderation.clone();
         server
             .register_channel("account", move |ctx, stream| {
                 let storage = storage.clone();
                 let hub = hub.clone();
-                async move { serve_account(storage, hub, ctx, stream).await }
+                let conn = conns.get(&ctx);
+                let moderation = moderation.clone();
+                async move { serve_account(storage, hub, conn, ctx, moderation, stream).await }
             })
             .await;
     }
@@ -1333,6 +1358,7 @@ async fn serve_rooms(
     conn: Arc<ConnState>,
     ctx: Arc<ConnectionContext>,
     auth_required: bool,
+    moderation: Arc<crate::moderation::ModerationPolicy>,
     stream: UnisonStream,
 ) -> std::result::Result<(), NetworkError> {
     let channel = UnisonChannel::new(stream);
@@ -1348,25 +1374,34 @@ async fn serve_rooms(
         };
         match step {
             RoomStep::ConnectionChanged => continue,
-            RoomStep::Event(Ok(Some(mut event))) => {
+            RoomStep::Event(Ok(Some(event))) => {
                 if is_revoked_principal(&hub, ctx.principal().await.as_ref()) {
                     return Ok(());
                 }
-                if let Some(s) = sub.as_mut() {
+                let event = if let Some(s) = sub.as_mut() {
+                    let mut current_ev = event;
                     loop {
                         let current = conn.verified();
-                        event = match s.refresh_event(event, &current).await {
-                            Ok(e) => e,
+                        match s.refresh_event(current_ev, &current).await {
+                            Ok(Some(e)) => {
+                                current_ev = e;
+                                if current == conn.verified() {
+                                    break Some(current_ev);
+                                }
+                            }
+                            Ok(None) => break None,
                             Err(e) => {
                                 tracing::warn!(error = %e, "closing Unison mailbox");
                                 return Ok(());
                             }
-                        };
-                        if current == conn.verified() {
-                            break;
                         }
                     }
-                }
+                } else {
+                    Some(event)
+                };
+                let Some(event) = event else {
+                    continue;
+                };
                 channel.send_event(event.name, &event.data).await?;
                 if event.name == "revoked" {
                     return Ok(());
@@ -1428,6 +1463,7 @@ async fn serve_rooms(
                         hub: &hub,
                         conn: &conn,
                         caller: &caller,
+                        moderation: &moderation,
                     };
                     handle_rooms(&cx, &msg.method, msg.payload_as_value()?, &mut sub).await
                 }
@@ -1447,6 +1483,7 @@ struct RoomsCx<'a> {
     hub: &'a PresenceHub,
     conn: &'a ConnState,
     caller: &'a Caller,
+    moderation: &'a crate::moderation::ModerationPolicy,
 }
 
 async fn handle_rooms(
@@ -1581,8 +1618,12 @@ async fn handle_rooms(
             Ok(json!({ "removed": true }))
         }
         "SendMessage" => {
+            let body = req.body.ok_or(RoomFault::BadRequest)?;
+            if let Err(err) = cx.moderation.check_message(&cx.caller.usr_id, &body) {
+                return Ok(json!({ "error": err.to_string(), "reason": err.reason() }));
+            }
             let input = MessageInput {
-                body: req.body.ok_or(RoomFault::BadRequest)?,
+                body,
                 target: req.target,
                 as_machine: req.as_machine,
             };
@@ -1641,7 +1682,10 @@ async fn handle_rooms(
                 .next_event(&machines)
                 .await?
                 .ok_or_else(|| anyhow::anyhow!("missing snapshot"))?;
-            let event = subscription.refresh_event(event, &machines).await?;
+            let event = subscription
+                .refresh_event(event, &machines)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("missing snapshot"))?;
             let mut response = event.data;
             response["event"] = json!(event.name);
             *sub = Some(subscription);
@@ -1660,6 +1704,15 @@ struct AccountRequest {
     handle: Option<String>,
     // SetPersona だけが使う。中身は persona::validate_persona が fail-closed で検証する。
     persona: Option<Value>,
+    // AcceptTerms / BlockUser / UnblockUser / ReportContent 用。
+    version: Option<String>,
+    user: Option<String>,
+    target_kind: Option<String>,
+    room_id: Option<String>,
+    msg_id: Option<String>,
+    target_user: Option<String>,
+    reason: Option<String>,
+    detail: Option<String>,
 }
 
 fn present<'de, D>(d: D) -> std::result::Result<Option<Option<String>>, D::Error>
@@ -1673,7 +1726,9 @@ where
 async fn serve_account(
     storage: Storage,
     hub: PresenceHub,
+    conn: Arc<ConnState>,
     ctx: Arc<ConnectionContext>,
+    moderation: Arc<crate::moderation::ModerationPolicy>,
     stream: UnisonStream,
 ) -> std::result::Result<(), NetworkError> {
     let channel = UnisonChannel::new(stream);
@@ -1687,6 +1742,8 @@ async fn serve_account(
                     handle_account(
                         &storage,
                         &hub,
+                        &conn,
+                        &moderation,
                         principal.as_ref(),
                         &sub,
                         &msg.method,
@@ -1705,15 +1762,19 @@ async fn serve_account(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn handle_account(
     storage: &Storage,
     hub: &PresenceHub,
+    conn: &ConnState,
+    moderation: &crate::moderation::ModerationPolicy,
     principal: Option<&unison::network::Principal>,
     sub: &str,
     method: &str,
     payload: Value,
 ) -> Result<Value> {
     use crate::account::{self, DeleteAccountResult, HandleChange, InitialClaim};
+    use crate::storage::{ReportInput, RoomFault};
     let req: AccountRequest =
         serde_json::from_value(payload).map_err(|e| anyhow::anyhow!("invalid request: {e}"))?;
     if method == "DeleteAccount" {
@@ -1727,6 +1788,100 @@ async fn handle_account(
                 Ok(json!({ "deleted": true, "alreadyDeleted": true }))
             }
         };
+    }
+    match method {
+        "AcceptTerms" => {
+            let version = req
+                .version
+                .as_deref()
+                .unwrap_or(crate::moderation::CURRENT_TERMS_VERSION);
+            let _read = hub.identity_gate().read().await;
+            ensure_not_revoked(hub, principal)?;
+            let me = storage.ensure_user(sub).await?;
+            let updated = storage
+                .accept_terms(&me.usr_id, version)
+                .await?
+                .ok_or_else(|| anyhow::anyhow!("user row vanished while accepting terms"))?;
+            return account::me_json(storage, &updated).await;
+        }
+        "BlockUser" => {
+            let raw = req.user.as_deref().ok_or(RoomFault::BadRequest)?;
+            let blocked = {
+                let _read = hub.identity_gate().read().await;
+                ensure_not_revoked(hub, principal)?;
+                let me = storage.ensure_user(sub).await?;
+                let target = storage
+                    .resolve_room_account(raw, &me.usr_id)
+                    .await?
+                    .filter(|u| u.account_type == "user")
+                    .ok_or(RoomFault::NotFound)?;
+                storage.block_user(&me.usr_id, &target.usr_id).await?
+            };
+            hub.bump_memberships();
+            hub.notify_mailbox();
+            return Ok(json!(blocked));
+        }
+        "UnblockUser" => {
+            let raw = req.user.as_deref().ok_or(RoomFault::BadRequest)?;
+            let unblocked = {
+                let _read = hub.identity_gate().read().await;
+                ensure_not_revoked(hub, principal)?;
+                let Some(me) = storage.get_user_by_sub(sub).await? else {
+                    return Ok(json!({ "unblocked": false }));
+                };
+                let target_id = storage
+                    .resolve_room_account(raw, &me.usr_id)
+                    .await?
+                    .map(|u| u.usr_id)
+                    .unwrap_or_else(|| raw.trim().to_string());
+                storage.unblock_user(&me.usr_id, &target_id).await?
+            };
+            if unblocked {
+                hub.bump_memberships();
+                hub.notify_mailbox();
+            }
+            return Ok(json!({ "unblocked": unblocked }));
+        }
+        "ListBlockedUsers" => {
+            let blocked_users = {
+                let _read = hub.identity_gate().read().await;
+                ensure_not_revoked(hub, principal)?;
+                match storage.get_user_by_sub(sub).await? {
+                    Some(me) => storage.list_blocked_users(&me.usr_id).await?,
+                    None => Vec::new(),
+                }
+            };
+            return Ok(json!({ "blockedUsers": blocked_users }));
+        }
+        "ReportContent" => {
+            let input = ReportInput {
+                target_kind: req.target_kind.ok_or(RoomFault::BadRequest)?,
+                room_id: req.room_id,
+                msg_id: req.msg_id,
+                target_user: req.target_user,
+                reason: req.reason.ok_or(RoomFault::BadRequest)?,
+                detail: req.detail,
+            };
+            let machines = conn.verified();
+            let (report, created) = {
+                let _read = hub.identity_gate().read().await;
+                ensure_not_revoked(hub, principal)?;
+                let caller = crate::presence::resolve_caller(storage, sub).await?;
+                storage
+                    .create_abuse_report(&caller, &machines, input)
+                    .await?
+            };
+            if created {
+                moderation.notify_report(&report);
+            }
+            return Ok(json!({
+                "reportId": report.report_id,
+                "status": report.status,
+                "createdAt": report.created_at,
+                "duplicate": !created,
+            }));
+        }
+        _ => {}
     }
     let _write_guard;
     let _read_guard;

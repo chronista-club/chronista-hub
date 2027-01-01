@@ -5,8 +5,22 @@ use tokio::sync::watch;
 
 use crate::{
     presence::{Caller, PresenceHub},
-    storage::{MailboxSnapshot, RoomFault, RoomMessage, Storage},
+    storage::{MailboxSnapshot, RoomFault, RoomMessage, RoomMessageWithOwner, Storage},
 };
+
+fn is_sender_blocked(blocked: &BTreeSet<String>, fetched: &RoomMessageWithOwner) -> bool {
+    if blocked.is_empty() {
+        return false;
+    }
+    if fetched.message.sender_kind == "human" {
+        blocked.contains(&fetched.message.sender_id)
+    } else {
+        fetched
+            .sender_owner
+            .as_deref()
+            .is_some_and(|owner| blocked.contains(owner))
+    }
+}
 
 pub struct RoomEvent {
     pub name: &'static str,
@@ -24,6 +38,8 @@ pub struct RoomSubscription {
     cursor: u64,
     deleted: BTreeSet<String>,
     pending: VecDeque<RoomMessage>,
+    last_blocked: BTreeSet<String>,
+    last_membership_version: u64,
     finished: bool,
 }
 
@@ -38,6 +54,12 @@ impl RoomSubscription {
     ) -> anyhow::Result<Self> {
         let watch = hub.mailbox_watch();
         storage.authorize_room(&room, &caller, machines).await?;
+        let last_membership_version = hub.membership_version();
+        let last_blocked = if caller.is_guest() {
+            BTreeSet::new()
+        } else {
+            storage.blocked_peer_ids(&caller.usr_id).await?
+        };
         Ok(Self {
             storage,
             hub,
@@ -49,6 +71,8 @@ impl RoomSubscription {
             cursor: 0,
             deleted: BTreeSet::new(),
             pending: VecDeque::new(),
+            last_blocked,
+            last_membership_version,
             finished: false,
         })
     }
@@ -66,45 +90,84 @@ impl RoomSubscription {
         &mut self,
         event: RoomEvent,
         machines: &BTreeSet<String>,
-    ) -> anyhow::Result<RoomEvent> {
+    ) -> anyhow::Result<Option<RoomEvent>> {
         if event.name == "revoked" {
-            return Ok(event);
+            return Ok(Some(event));
         }
         loop {
             let version = self.hub.membership_version();
-            let result = if event.name == "snapshot" {
+            let result = if event.name == "visibility_changed" {
                 self.storage
+                    .authorize_room(&self.room, &self.caller, machines)
+                    .await
+                    .map(|_| {
+                        Some(RoomEvent {
+                            name: "visibility_changed",
+                            data: event.data.clone(),
+                        })
+                    })
+            } else if event.name == "snapshot" {
+                let blocked = if self.caller.is_guest() {
+                    BTreeSet::new()
+                } else {
+                    self.storage.blocked_peer_ids(&self.caller.usr_id).await?
+                };
+                match self
+                    .storage
                     .mailbox_snapshot(&self.room, &self.caller, machines, self.snapshot_after)
                     .await
-                    .map(|snapshot| {
+                {
+                    Ok(snapshot) => {
+                        if version != self.hub.membership_version() {
+                            continue;
+                        }
                         self.cursor = snapshot.cursor(self.snapshot_after);
                         self.deleted.clone_from(&snapshot.deleted_ids);
-                        RoomEvent {
+                        self.last_blocked = blocked;
+                        self.last_membership_version = version;
+                        Ok(Some(RoomEvent {
                             name: "snapshot",
                             data: json!(snapshot),
-                        }
-                    })
+                        }))
+                    }
+                    Err(e) => Err(e),
+                }
             } else {
                 let id = event.data["msgId"]
                     .as_str()
                     .ok_or_else(|| anyhow::anyhow!("missing message id"))?;
                 let sender_handle = event.data["senderHandle"].as_str().map(str::to_string);
+                let blocked = if self.caller.is_guest() {
+                    BTreeSet::new()
+                } else {
+                    match self.storage.blocked_peer_ids(&self.caller.usr_id).await {
+                        Ok(b) => b,
+                        Err(e) => return Err(e),
+                    }
+                };
                 self.storage
-                    .room_message(&self.room, &self.caller, machines, id)
+                    .room_message_with_owner(&self.room, &self.caller, machines, id)
                     .await
-                    .map(|mut message| {
+                    .map(|mut fetched| {
+                        if is_sender_blocked(&blocked, &fetched) {
+                            self.cursor = self.cursor.max(fetched.message.seq);
+                            if fetched.message.deleted {
+                                self.deleted.insert(fetched.message.msg_id);
+                            }
+                            return None;
+                        }
                         // 同じ msg_id の送信者は変わらない。一括解決済みの handle を引き継ぐ。
-                        message.sender_handle = sender_handle;
-                        let name = if message.deleted {
-                            self.deleted.insert(message.msg_id.clone());
+                        fetched.message.sender_handle = sender_handle;
+                        let name = if fetched.message.deleted {
+                            self.deleted.insert(fetched.message.msg_id.clone());
                             "message_deleted"
                         } else {
                             "message"
                         };
-                        RoomEvent {
+                        Some(RoomEvent {
                             name,
-                            data: json!(message),
-                        }
+                            data: json!(fetched.message),
+                        })
                     })
             };
             if version != self.hub.membership_version() {
@@ -118,7 +181,7 @@ impl RoomSubscription {
                         Some(RoomFault::Forbidden | RoomFault::NotFound)
                     ) =>
                 {
-                    Ok(self.revoke())
+                    Ok(Some(self.revoke()))
                 }
                 Err(e) => Err(e),
             };
@@ -171,17 +234,51 @@ impl RoomSubscription {
                 }
                 self.cursor = snapshot.cursor(self.snapshot_after);
                 self.deleted.clone_from(&snapshot.deleted_ids);
+                self.last_blocked = if self.caller.is_guest() {
+                    BTreeSet::new()
+                } else {
+                    self.storage.blocked_peer_ids(&self.caller.usr_id).await?
+                };
+                if version != self.hub.membership_version() {
+                    continue;
+                }
+                self.last_membership_version = version;
                 self.initial = None;
                 return Ok(Some(RoomEvent {
                     name: "snapshot",
                     data: serde_json::to_value(snapshot)?,
                 }));
             }
+            if version != self.last_membership_version {
+                let current_blocked = if self.caller.is_guest() {
+                    BTreeSet::new()
+                } else {
+                    self.storage.blocked_peer_ids(&self.caller.usr_id).await?
+                };
+                if version != self.hub.membership_version() {
+                    continue;
+                }
+                // 全 await の後に同期更新する。select! キャンセルや世代更新競合で通知が落ちない。
+                let changed = current_blocked != self.last_blocked;
+                self.last_blocked = current_blocked;
+                self.last_membership_version = version;
+                if changed {
+                    return Ok(Some(RoomEvent {
+                        name: "visibility_changed",
+                        data: json!({ "roomId": self.room, "reason": "block_changed" }),
+                    }));
+                }
+            }
             if let Some(message) = self.pending.front() {
-                // Re-read before emitting: a queued body may have been erased since notification.
-                let mut latest = match self
+                // Re-read before emitting: a queued body may have been erased or sender blocked since notification.
+                let blocked = if self.caller.is_guest() {
+                    BTreeSet::new()
+                } else {
+                    self.storage.blocked_peer_ids(&self.caller.usr_id).await?
+                };
+                let mut fetched = match self
                     .storage
-                    .room_message(&self.room, &self.caller, machines, &message.msg_id)
+                    .room_message_with_owner(&self.room, &self.caller, machines, &message.msg_id)
                     .await
                 {
                     Ok(m) => m,
@@ -198,10 +295,19 @@ impl RoomSubscription {
                 if version != self.hub.membership_version() {
                     continue;
                 }
-                // 送信者は msg_id ごとに不変。`mailbox_changes` で一括解決した handle を引き継ぐ。
-                if let Some(queued) = self.pending.pop_front() {
-                    latest.sender_handle = queued.sender_handle;
+                let queued = self.pending.pop_front();
+                if is_sender_blocked(&blocked, &fetched) {
+                    self.cursor = self.cursor.max(fetched.message.seq);
+                    if fetched.message.deleted {
+                        self.deleted.insert(fetched.message.msg_id);
+                    }
+                    continue;
                 }
+                // 送信者は msg_id ごとに不変。`mailbox_changes` で一括解決した handle を引き継ぐ。
+                if let Some(queued) = queued {
+                    fetched.message.sender_handle = queued.sender_handle;
+                }
+                let latest = fetched.message;
                 self.cursor = self.cursor.max(latest.seq);
                 let name = if latest.deleted {
                     self.deleted.insert(latest.msg_id.clone());
@@ -215,6 +321,7 @@ impl RoomSubscription {
                 }));
             }
             self.watch.borrow_and_update();
+            let prev_cursor = self.cursor;
             match self
                 .storage
                 .mailbox_changes(
@@ -226,7 +333,13 @@ impl RoomSubscription {
                 )
                 .await
             {
-                Ok(messages) => self.pending.extend(messages),
+                Ok(changes) => {
+                    self.cursor = self.cursor.max(changes.next_cursor);
+                    for id in changes.skipped_deleted_ids {
+                        self.deleted.insert(id);
+                    }
+                    self.pending.extend(changes.messages);
+                }
                 Err(e)
                     if matches!(
                         e.downcast_ref::<RoomFault>(),
@@ -237,7 +350,7 @@ impl RoomSubscription {
                 }
                 Err(e) => return Err(e),
             }
-            if !self.pending.is_empty() {
+            if !self.pending.is_empty() || self.cursor > prev_cursor {
                 continue;
             }
             self.watch.changed().await?;

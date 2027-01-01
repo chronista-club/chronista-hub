@@ -12,7 +12,7 @@ use chronista_hub_lobby_core::cursor::{CursorStore, FileCursorStore};
 use chronista_hub_lobby_core::presence::{FilePresencePrefStore, PresencePrefStore};
 use chronista_hub_lobby_core::{
     Audience, CreateFieldRequest, HumanSummary, LobbyConfig, LobbyEngine, LobbyError, LobbyEvent,
-    LobbySnapshot, OrganizationDetail, ReconnectPolicy, RoomDetail, Visibility,
+    LobbySnapshot, OrganizationDetail, ReconnectPolicy, ReportInput, RoomDetail, Visibility,
 };
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::AbortHandle;
@@ -22,7 +22,8 @@ use crate::config::{
 };
 use crate::types::{
     AppleAuthStatus, AppleAuthView, AppleFfiError, AppleHostEvent, AppleHostState, AppleHubInfo,
-    AppleHubListener, AppleLoginStart, AppleRoomProgress, AppleSnapshot, AppleVisibility,
+    AppleHubListener, AppleLoginStart, AppleReportReason, AppleReportReceipt, AppleRoomProgress,
+    AppleSnapshot, AppleVisibility,
 };
 
 const ENGINE_STOP_TIMEOUT: Duration = Duration::from_secs(2);
@@ -49,6 +50,15 @@ enum EngineCommand {
     OnForeground,
     ClaimInitialHandle {
         handle: String,
+    },
+    AcceptTerms {
+        version: Option<String>,
+    },
+    BlockUser {
+        user: String,
+    },
+    UnblockUser {
+        user: String,
     },
     UpdateDisplayName {
         display_name: Option<String>,
@@ -170,6 +180,10 @@ enum ActorMsg {
     },
     DeleteAccount {
         reply: oneshot::Sender<Result<(), AppleFfiError>>,
+    },
+    ReportContent {
+        input: ReportInput,
+        reply: oneshot::Sender<Result<AppleReportReceipt, AppleFfiError>>,
     },
     OnForeground,
     Rpc {
@@ -663,6 +677,23 @@ impl AppleHubActor {
                         })
                     };
                     let _ = reply.send(result);
+                }
+                ActorMsg::ReportContent { input, reply } => {
+                    let Some(active) = &self.active_engine else {
+                        let _ = reply.send(Err(AppleFfiError::InvalidState {
+                            message: "not logged in".into(),
+                        }));
+                        continue;
+                    };
+                    let engine = Arc::clone(&active.engine);
+                    tokio::spawn(async move {
+                        let res = engine
+                            .report_content(&input)
+                            .await
+                            .map(Into::into)
+                            .map_err(map_lobby_err);
+                        let _ = reply.send(res);
+                    });
                 }
                 ActorMsg::OnForeground => {
                     if let Some(active) = &self.active_engine
@@ -1176,6 +1207,21 @@ async fn execute_engine_command(
         }
         EngineCommand::ClaimInitialHandle { handle } => engine
             .claim_initial_handle(handle.trim().trim_start_matches('@'))
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::AcceptTerms { version } => engine
+            .accept_terms(version.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::BlockUser { user } => engine
+            .block_user(user.trim())
+            .await
+            .map(|_| ())
+            .map_err(map_lobby_err),
+        EngineCommand::UnblockUser { user } => engine
+            .unblock_user(user.trim())
             .await
             .map(|_| ())
             .map_err(map_lobby_err),
@@ -1698,6 +1744,73 @@ impl AppleHubController {
     pub async fn claim_initial_handle(&self, handle: String) -> Result<(), AppleFfiError> {
         self.send_rpc(EngineCommand::ClaimInitialHandle { handle })
             .await
+    }
+
+    pub async fn accept_terms(&self, version: Option<String>) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::AcceptTerms { version }).await
+    }
+
+    pub async fn block_user(&self, user: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::BlockUser { user }).await
+    }
+
+    pub async fn unblock_user(&self, user: String) -> Result<(), AppleFfiError> {
+        self.send_rpc(EngineCommand::UnblockUser { user }).await
+    }
+
+    pub async fn report_message(
+        &self,
+        room_id: String,
+        msg_id: String,
+        reason: AppleReportReason,
+        detail: Option<String>,
+    ) -> Result<AppleReportReceipt, AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::ReportContent {
+                input: ReportInput {
+                    target_kind: "message".into(),
+                    room_id: Some(room_id),
+                    msg_id: Some(msg_id),
+                    target_user: None,
+                    reason: reason.into(),
+                    detail,
+                },
+                reply,
+            })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
+    }
+
+    pub async fn report_user(
+        &self,
+        user: String,
+        reason: AppleReportReason,
+        detail: Option<String>,
+    ) -> Result<AppleReportReceipt, AppleFfiError> {
+        let (reply, rx) = oneshot::channel();
+        self.tx
+            .send(ActorMsg::ReportContent {
+                input: ReportInput {
+                    target_kind: "user".into(),
+                    room_id: None,
+                    msg_id: None,
+                    target_user: Some(user),
+                    reason: reason.into(),
+                    detail,
+                },
+                reply,
+            })
+            .map_err(|_| AppleFfiError::InvalidState {
+                message: "controller is shut down".into(),
+            })?;
+        rx.await.map_err(|_| AppleFfiError::InvalidState {
+            message: "controller is shut down".into(),
+        })?
     }
 
     pub async fn update_display_name(

@@ -41,6 +41,49 @@ public struct HubNotice: Equatable, Sendable {
     public let text: String
 }
 
+public enum ReportSheetTarget: Identifiable, Equatable, Sendable {
+    case message(roomId: String, msgId: String, senderLabel: String, excerpt: String?, blockCandidate: BlockCandidate?)
+    case user(usrId: String, label: String)
+
+    public var id: String {
+        switch self {
+        case .message(let roomId, let msgId, _, _, _):
+            return "msg:\(roomId):\(msgId)"
+        case .user(let usrId, _):
+            return "user:\(usrId)"
+        }
+    }
+}
+
+public struct BlockCandidate: Identifiable, Equatable, Sendable {
+    public let usrId: String
+    public let label: String
+
+    public var id: String { usrId }
+}
+
+extension AppleReportReason {
+    static let allCases: [AppleReportReason] = [
+        .spam,
+        .harassment,
+        .hateSpeech,
+        .inappropriate,
+        .illegal,
+        .other,
+    ]
+
+    var label: String {
+        switch self {
+        case .spam: return "スパム・宣伝"
+        case .harassment: return "嫌がらせ・脅迫"
+        case .hateSpeech: return "差別・ヘイト表現"
+        case .inappropriate: return "不適切なコンテンツ"
+        case .illegal: return "違法行為・権利侵害"
+        case .other: return "その他"
+        }
+    }
+}
+
 private enum BridgeDelivery: Sendable {
     case state(AppleHostState)
     case event(AppleHostEvent)
@@ -194,11 +237,25 @@ public final class HubStore: ObservableObject {
     @Published public var suggestedHandle: String = HubStore.generateHandlePhrase()
     @Published public var onboardingDisplayNameDraft: String = ""
     @Published public var isClaimingHandle: Bool = false
+    @Published public var termsAcceptedDraft: Bool = false
+    @Published public var isAcceptingTerms: Bool = false
     @Published public var isDeletingAccount: Bool = false
     @Published public var showDeleteAccount: Bool = false
     @Published public var deleteAccountError: String?
     @Published public var editingDisplayName: Bool = false
     @Published public var displayNameDraft: String = ""
+
+    // Moderation (STORE-2 / Guideline 1.2)
+    @Published public var hiddenReportedMessageIds: Set<String> = []
+    @Published public var reportTarget: ReportSheetTarget?
+    @Published public var reportReason: AppleReportReason = .inappropriate
+    @Published public var reportDetailDraft: String = ""
+    @Published public var isSubmittingReport: Bool = false
+    @Published public var postReportBlockCandidate: BlockCandidate?
+    @Published public var pendingBlockTarget: BlockCandidate?
+    @Published public var showBlockedUsersSheet: Bool = false
+    private var pendingReportTargetAfterProfileDismiss: ReportSheetTarget?
+    private var pendingPostReportBlockCandidate: BlockCandidate?
 
     // Status / visibility & profile sheet drafts
     @Published public var statusDraft: String = ""
@@ -268,7 +325,12 @@ public final class HubStore: ObservableObject {
     private var authSessionGen: UInt64 = 0
     @Published public private(set) var isLoggingOut: Bool = false
     internal var claimInitialHandleOverride: ((String) async throws -> Void)?
+    internal var acceptTermsOverride: ((String?) async throws -> Void)?
     internal var updateDisplayNameOverride: ((String?) async throws -> Void)?
+    internal var blockUserOverride: ((String) async throws -> Void)?
+    internal var unblockUserOverride: ((String) async throws -> Void)?
+    internal var reportMessageOverride: ((String, String, AppleReportReason, String?) async throws -> AppleReportReceipt)?
+    internal var reportUserOverride: ((String, AppleReportReason, String?) async throws -> AppleReportReceipt)?
     internal var logoutOverride: (() async throws -> Void)?
     internal var deleteAccountOverride: (() async throws -> Void)?
     internal var shutdownBlockingOverride: (() -> Void)?
@@ -550,6 +612,50 @@ public final class HubStore: ObservableObject {
 
     public var needsHandleOnboarding: Bool {
         hostState.auth.status == .loggedIn && me != nil && me?.handle == nil
+    }
+
+    public var needsTermsAgreement: Bool {
+        guard hostState.auth.status == .loggedIn,
+              let profile = me,
+              let required = profile.requiredTermsVersion,
+              !required.isEmpty else { return false }
+        return profile.termsVersion != required
+    }
+
+    public func isBlocked(usrId: String) -> Bool {
+        snapshot.blockedUsers.contains { $0.usrId == usrId }
+    }
+
+    public func visibleMessages(for active: AppleActiveRoom) -> [AppleRoomMessage] {
+        let blockedIds = Set(snapshot.blockedUsers.map(\.usrId))
+        return active.messages.filter { msg in
+            if hiddenReportedMessageIds.contains(msg.msgId) {
+                return false
+            }
+            if msg.senderKind == .human && blockedIds.contains(msg.senderId) {
+                return false
+            }
+            return true
+        }
+    }
+
+    public func canModerateMessage(_ msg: AppleRoomMessage) -> Bool {
+        guard !msg.deleted else { return false }
+        guard let myId = me?.usrId else { return false }
+        if msg.senderKind == .human {
+            return msg.senderId != myId && msg.senderId != "deleted"
+        }
+        return !ownedMachines.contains { $0.id == msg.senderId }
+    }
+
+    public func blockCandidate(for msg: AppleRoomMessage, senderLabel: String) -> BlockCandidate? {
+        guard msg.senderKind == .human,
+              let myId = me?.usrId,
+              msg.senderId != myId,
+              msg.senderId != "deleted" else {
+            return nil
+        }
+        return BlockCandidate(usrId: msg.senderId, label: senderLabel)
     }
 
     public var showsEndpointOnLogin: Bool {
@@ -1165,6 +1271,18 @@ public final class HubStore: ObservableObject {
         suggestedHandle = Self.generateHandlePhrase(excluding: suggestedHandle)
         onboardingDisplayNameDraft = ""
         isClaimingHandle = false
+        termsAcceptedDraft = false
+        isAcceptingTerms = false
+        hiddenReportedMessageIds = []
+        reportTarget = nil
+        reportReason = .inappropriate
+        reportDetailDraft = ""
+        isSubmittingReport = false
+        postReportBlockCandidate = nil
+        pendingBlockTarget = nil
+        showBlockedUsersSheet = false
+        pendingReportTargetAfterProfileDismiss = nil
+        pendingPostReportBlockCandidate = nil
         editingDisplayName = false
         displayNameDraft = ""
         statusDraft = ""
@@ -1393,8 +1511,13 @@ public final class HubStore: ObservableObject {
     }
 
     public static let privacyPolicyURL = "https://hub.anycreative.tech/privacy"
+    public static let termsURL = "https://hub.anycreative.tech/terms"
     public static let supportURL = "https://hub.anycreative.tech/support"
     public static let contactURL = "https://anycreative.tech/contact"
+
+    public func openTermsInBrowser() {
+        openValidatedExternalURL(Self.termsURL)
+    }
 
     public func openSettingsInBrowser() {
         do {
@@ -1686,9 +1809,43 @@ public final class HubStore: ObservableObject {
         }
     }
 
+    public func acceptTerms() {
+        guard termsAcceptedDraft, !isAcceptingTerms, !isLoggingOut else { return }
+        let gen = authSessionGen
+        let requiredVersion = me?.requiredTermsVersion
+        isAcceptingTerms = true
+        notice = nil
+        Task {
+            defer {
+                if authSessionGen == gen {
+                    isAcceptingTerms = false
+                }
+            }
+            do {
+                if let override = acceptTermsOverride {
+                    try await override(requiredVersion)
+                } else {
+                    try await controller.acceptTerms(version: requiredVersion)
+                }
+                guard authSessionGen == gen, hostState.auth.status == .loggedIn, !isLoggingOut else { return }
+                termsAcceptedDraft = false
+            } catch {
+                if authSessionGen == gen && hostState.auth.status == .loggedIn && !isLoggingOut {
+                    reportError(error)
+                }
+            }
+        }
+    }
+
     public func claimInitialHandle() {
         let clean = Self.normalizeHandleDraft(handleDraft)
         guard Self.isValidCanonicalHandle(clean), !isClaimingHandle, !isLoggingOut else { return }
+        if needsTermsAgreement && !termsAcceptedDraft {
+            notice = HubNotice(tone: .error, text: "利用規約への同意が必要です")
+            return
+        }
+        let mustAcceptTerms = needsTermsAgreement
+        let requiredVersion = me?.requiredTermsVersion
         let displayName = onboardingDisplayNameDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         let gen = authSessionGen
         isClaimingHandle = true
@@ -1700,6 +1857,15 @@ public final class HubStore: ObservableObject {
                 }
             }
             do {
+                if mustAcceptTerms {
+                    if let override = acceptTermsOverride {
+                        try await override(requiredVersion)
+                    } else {
+                        try await controller.acceptTerms(version: requiredVersion)
+                    }
+                    guard authSessionGen == gen, hostState.auth.status == .loggedIn, !isLoggingOut else { return }
+                    termsAcceptedDraft = false
+                }
                 if let override = claimInitialHandleOverride {
                     try await override(clean)
                 } else {
@@ -1724,6 +1890,154 @@ public final class HubStore: ObservableObject {
                 }
             } catch {
                 if authSessionGen == gen && hostState.auth.status == .loggedIn && !isLoggingOut {
+                    reportError(error)
+                }
+            }
+        }
+    }
+
+    public func openReportMessage(_ msg: AppleRoomMessage, senderLabel: String) {
+        pendingPostReportBlockCandidate = nil
+        reportReason = .inappropriate
+        reportDetailDraft = ""
+        reportTarget = .message(
+            roomId: msg.roomId,
+            msgId: msg.msgId,
+            senderLabel: senderLabel,
+            excerpt: msg.body,
+            blockCandidate: blockCandidate(for: msg, senderLabel: senderLabel)
+        )
+    }
+
+    public func openReportUser(usrId: String, label: String, afterDismissingProfile: Bool = false) {
+        pendingPostReportBlockCandidate = nil
+        reportReason = .harassment
+        reportDetailDraft = ""
+        let target = ReportSheetTarget.user(usrId: usrId, label: label)
+        if afterDismissingProfile {
+            pendingReportTargetAfterProfileDismiss = target
+            activeOtherProfile = nil
+        } else {
+            reportTarget = target
+        }
+    }
+
+    public func consumePendingReportTargetAfterProfileDismiss() {
+        guard let target = pendingReportTargetAfterProfileDismiss else { return }
+        pendingReportTargetAfterProfileDismiss = nil
+        reportTarget = target
+    }
+
+    public func consumePendingPostReportBlockCandidate() {
+        guard let candidate = pendingPostReportBlockCandidate else { return }
+        pendingPostReportBlockCandidate = nil
+        postReportBlockCandidate = candidate
+    }
+
+    public func submitReport() {
+        guard let target = reportTarget, !isSubmittingReport else { return }
+        let detail = reportDetailDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if detail.count > 1000 {
+            notice = HubNotice(tone: .error, text: "補足は 1,000 文字以内で入力してください。")
+            return
+        }
+        let detailOpt = detail.isEmpty ? nil : detail
+        let reason = reportReason
+        let gen = authSessionGen
+        isSubmittingReport = true
+        Task {
+            defer {
+                if authSessionGen == gen {
+                    isSubmittingReport = false
+                }
+            }
+            do {
+                let receipt: AppleReportReceipt
+                let blockNext: BlockCandidate?
+                switch target {
+                case .message(let roomId, let msgId, _, _, let candidate):
+                    if let override = reportMessageOverride {
+                        receipt = try await override(roomId, msgId, reason, detailOpt)
+                    } else {
+                        receipt = try await controller.reportMessage(
+                            roomId: roomId,
+                            msgId: msgId,
+                            reason: reason,
+                            detail: detailOpt
+                        )
+                    }
+                    guard authSessionGen == gen else { return }
+                    hiddenReportedMessageIds.insert(msgId)
+                    blockNext = candidate
+                case .user(let usrId, let label):
+                    if let override = reportUserOverride {
+                        receipt = try await override(usrId, reason, detailOpt)
+                    } else {
+                        receipt = try await controller.reportUser(
+                            user: usrId,
+                            reason: reason,
+                            detail: detailOpt
+                        )
+                    }
+                    guard authSessionGen == gen else { return }
+                    blockNext = BlockCandidate(usrId: usrId, label: label)
+                }
+                let msg = receipt.duplicate
+                    ? "この通報はすでに受け付けています（24時間以内に確認します）。"
+                    : "通報を受け付けました（24時間以内に確認します）。"
+                notice = HubNotice(tone: .info, text: msg)
+                if reportTarget == target {
+                    reportTarget = nil
+                    reportDetailDraft = ""
+                    if let blockNext, !isBlocked(usrId: blockNext.usrId) {
+                        pendingPostReportBlockCandidate = blockNext
+                    }
+                }
+            } catch {
+                if authSessionGen == gen {
+                    reportError(error)
+                }
+            }
+        }
+    }
+
+    public func blockUser(usrId: String, label: String) {
+        let gen = authSessionGen
+        Task {
+            do {
+                if let override = blockUserOverride {
+                    try await override(usrId)
+                } else {
+                    try await controller.blockUser(user: usrId)
+                }
+                guard authSessionGen == gen else { return }
+                pendingBlockTarget = nil
+                postReportBlockCandidate = nil
+                if activeOtherProfile?.id == usrId {
+                    activeOtherProfile = nil
+                }
+                notice = HubNotice(tone: .info, text: "\(label) をブロックしました。")
+            } catch {
+                if authSessionGen == gen {
+                    reportError(error)
+                }
+            }
+        }
+    }
+
+    public func unblockUser(usrId: String) {
+        let gen = authSessionGen
+        Task {
+            do {
+                if let override = unblockUserOverride {
+                    try await override(usrId)
+                } else {
+                    try await controller.unblockUser(user: usrId)
+                }
+                guard authSessionGen == gen else { return }
+                notice = HubNotice(tone: .info, text: "ブロックを解除しました。")
+            } catch {
+                if authSessionGen == gen {
                     reportError(error)
                 }
             }

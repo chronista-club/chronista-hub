@@ -12,6 +12,7 @@ struct UserProfileSheet: View {
     let subject: ProfileSheetSubject
     @Environment(\.creoTheme) private var theme
     @Environment(\.dismiss) private var dismiss
+    @State private var confirmBlockTarget: BlockCandidate?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -36,6 +37,31 @@ struct UserProfileSheet: View {
         .background(theme.surfaceBgBase)
         .sheet(isPresented: $store.showDeleteAccount) {
             DeleteAccountSheet(store: store)
+        }
+        .sheet(isPresented: $store.showBlockedUsersSheet) {
+            BlockedUsersSheet(store: store)
+                .hubTheme(store.currentThemeSelection)
+        }
+        .confirmationDialog(
+            "このユーザーをブロックしますか？",
+            isPresented: Binding(
+                get: { confirmBlockTarget != nil },
+                set: { if !$0 { confirmBlockTarget = nil } }
+            ),
+            titleVisibility: .visible
+        ) {
+            if let candidate = confirmBlockTarget {
+                Button("\(candidate.label) をブロック", role: .destructive) {
+                    confirmBlockTarget = nil
+                    store.blockUser(usrId: candidate.usrId, label: candidate.label)
+                    closeSheet()
+                }
+            }
+            Button("キャンセル", role: .cancel) {
+                confirmBlockTarget = nil
+            }
+        } message: {
+            Text("相手からのメッセージ・DM・招待・在席表示を双方向で遮断します。")
         }
     }
 
@@ -263,19 +289,29 @@ struct UserProfileSheet: View {
                 .stroke(exposure.isPublic ? theme.brandPrimary : theme.surfaceBorderSubtle, lineWidth: 1)
         )
 
-        HStack(spacing: CreoUITokens.spacingS) {
-            CreoButton("プライバシー", variant: .ghost, size: .s) {
-                store.openPrivacyPolicyInBrowser()
+        VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
+            HStack(spacing: CreoUITokens.spacingS) {
+                CreoButton("利用規約", variant: .ghost, size: .s) {
+                    store.openTermsInBrowser()
+                }
+                CreoButton("プライバシー", variant: .ghost, size: .s) {
+                    store.openPrivacyPolicyInBrowser()
+                }
+                CreoButton("サポート", variant: .ghost, size: .s) {
+                    store.openSupportInBrowser()
+                }
             }
-            CreoButton("サポート", variant: .ghost, size: .s) {
-                store.openSupportInBrowser()
+            HStack(spacing: CreoUITokens.spacingS) {
+                CreoButton("ブロック管理", variant: .ghost, size: .s) {
+                    store.showBlockedUsersSheet = true
+                }
+                Spacer(minLength: 0)
+                CreoButton("アカウント削除", variant: .ghost, size: .s) {
+                    store.deleteAccountError = nil
+                    store.showDeleteAccount = true
+                }
+                .foregroundStyle(theme.semanticErrorText)
             }
-            Spacer(minLength: 0)
-            CreoButton("アカウント削除", variant: .ghost, size: .s) {
-                store.deleteAccountError = nil
-                store.showDeleteAccount = true
-            }
-            .foregroundStyle(theme.semanticErrorText)
         }
     }
 
@@ -313,6 +349,19 @@ struct UserProfileSheet: View {
                 Text("公開プロフィール（/@\(handle)）を開く")
                     .frame(maxWidth: .infinity)
             }
+        }
+
+        let targetLabel = store.humanIdentity(entry).primary
+        HStack(spacing: CreoUITokens.spacingS) {
+            CreoButton("通報", variant: .ghost, size: .s) {
+                store.openReportUser(usrId: entry.id, label: targetLabel, afterDismissingProfile: true)
+                dismiss()
+            }
+            Spacer(minLength: 0)
+            CreoButton("ブロック", variant: .ghost, size: .s) {
+                confirmBlockTarget = BlockCandidate(usrId: entry.id, label: targetLabel)
+            }
+            .foregroundStyle(theme.semanticErrorText)
         }
     }
 

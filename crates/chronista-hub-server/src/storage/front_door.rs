@@ -283,7 +283,7 @@ impl Storage {
         Ok(!n.is_empty())
     }
 
-    /// 新規 Follow は相手の allow_follow（既定 true）が要る。既にあれば何もしない。
+    /// 新規 Follow は相手の allow_follow（既定 true）が要り、双方向ブロック中は不可。既にあれば何もしない。
     pub async fn follow(&self, follower: &str, target: &str) -> anyhow::Result<()> {
         if follower == target {
             return Err(RoomFault::BadRequest.into());
@@ -291,6 +291,10 @@ impl Storage {
         self.room_transaction(
             "BEGIN TRANSACTION;
             UPDATE type::record('user', $t) SET membership_revision = (membership_revision ?? 0) + 1;
+            IF array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$f, $t]))) > 0
+               OR array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$t, $f]))) > 0 {
+                THROW 'rooms:forbidden';
+            };
             IF array::len((SELECT VALUE target_user FROM hub_follow WHERE follower_user = $f AND target_user = $t)) = 0 {
                 LET $allow = (SELECT VALUE allow_follow FROM type::record('hub_profile', $t))[0] ?? true;
                 IF $allow != true { THROW 'rooms:forbidden' };
@@ -349,6 +353,10 @@ impl Storage {
         self.room_transaction(
             "BEGIN TRANSACTION;
             UPDATE type::record('user', $target) SET membership_revision = (membership_revision ?? 0) + 1;
+            IF array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$actor, $target]))) > 0
+               OR array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$target, $actor]))) > 0 {
+                THROW 'rooms:forbidden';
+            };
             LET $allow = (SELECT VALUE allow_direct_contact FROM type::record('hub_profile', $target))[0] ?? true;
             IF $allow != true { THROW 'rooms:forbidden' };
             LET $existing = (SELECT VALUE room_id FROM room WHERE direct_key = $key)[0];

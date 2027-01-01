@@ -1,6 +1,10 @@
+import { createSignal } from "solid-js";
 import { render } from "@solidjs/web";
 import { App } from "../../src/components/App";
+import { RoomStream } from "../../src/components/RoomStream";
 import type { HubConfig } from "../../src/config";
+import type { HubApi, RoomSubscription } from "../../src/hub";
+import type { RoomEvent, RoomMessage } from "../../src/room-events";
 import {
 	$,
 	$$,
@@ -317,7 +321,7 @@ async function settingsForGuestsAndMembers() {
 		"failure does not log out",
 	);
 	blockDelete = false;
-	await click('[data-testid="delete-account-open"]');
+  await click('[data-testid="delete-account-open"]');
 	await click('[data-testid="delete-account-confirm"]');
 	await tick(5);
 	assert(authedHub.count("DeleteAccount") === 2, "delete rpc called twice");
@@ -332,6 +336,56 @@ async function settingsForGuestsAndMembers() {
 		),
 		"completion message remains visible after logout",
 	);
+	dispose();
+}
+
+async function settingsTermsAndBlockedUsers() {
+	history.replaceState(null, "", "/settings");
+	let meState = {
+		...ME,
+		termsAcceptedAt: null as string | null,
+		termsVersion: null as string | null,
+		requiredTermsVersion: "1.0",
+	};
+	let blocked = [
+		{
+			usrId: "usr_spam",
+			handle: "spammer",
+			displayName: "Spammer",
+			createdAt: "2027-01-01T00:00:00Z",
+		},
+	];
+	const h = await harness(
+		at("settings"),
+		{
+			GetMe: () => meState,
+			ListPublishers: () => ({ publishers: [] }),
+			ListBlockedUsers: () => ({ blockedUsers: blocked }),
+			AcceptTerms: (p) => {
+				meState = {
+					...meState,
+					termsAcceptedAt: "2027-01-01T00:00:00Z",
+					termsVersion: String(p.version ?? "1.0"),
+				};
+				return meState;
+			},
+			UnblockUser: (p) => {
+				blocked = blocked.filter((u) => u.usrId !== p.user);
+				return { unblocked: true };
+			},
+		},
+		{ token },
+	);
+	const dispose = mount(h.session);
+	await tick(5);
+	assert($('[data-testid="settings-accept-terms"]'), "shows accept terms CTA");
+	assert($('[data-testid="blocked-user-usr_spam"]'), "shows blocked user");
+	await click('[data-testid="settings-accept-terms"]');
+	await tick(4);
+	assert($('[data-testid="terms-accepted-status"]'), "terms accepted status shown");
+	await click('[data-testid="unblock-user-usr_spam"]');
+	await tick(4);
+	assert($('[data-testid="blocked-users-empty"]'), "unblocked list empty");
 	dispose();
 }
 
@@ -463,10 +517,101 @@ async function reconnectsAfterTheConnectionDrops() {
 	dispose();
 }
 
+async function roomStreamHydratesAndDropsStaleListMessagesOnBlock() {
+	const msgBob: RoomMessage = {
+		msgId: "msg_b1",
+		roomId: "rm_test",
+		seq: 1,
+		senderKind: "human",
+		senderId: "usr_bob",
+		body: "bob-msg",
+		target: null,
+		deleted: false,
+		createdAt: "2027-01-01T00:00:00Z",
+		deletedAt: null,
+		senderHandle: "bob",
+	};
+	const msgCarol: RoomMessage = {
+		msgId: "msg_c2",
+		roomId: "rm_test",
+		seq: 2,
+		senderKind: "human",
+		senderId: "usr_carol",
+		body: "carol-msg",
+		target: null,
+		deleted: false,
+		createdAt: "2027-01-01T00:00:01Z",
+		deletedAt: null,
+		senderHandle: "carol",
+	};
+	const subs: Array<(e: RoomEvent) => void> = [];
+	const resolvers: Array<(v: { messages: RoomMessage[] }) => void> = [];
+	const fakeHub: HubApi = {
+		authenticated: true,
+		async call<T>(_ch: string, method: string) {
+			if (method === "ListMessages") {
+				return await new Promise<{ messages: RoomMessage[] }>((resolve) => {
+					resolvers.push(resolve);
+				}) as T;
+			}
+			if (method === "List") return { presence: [] } as T;
+			if (method === "GetRoom") return { machines: [], machineHandles: {} } as T;
+			return {} as T;
+		},
+		async subscribeRoom(roomId, onEvent): Promise<RoomSubscription> {
+			subs.push(onEvent);
+			return {
+				snapshot: { event: "snapshot", roomId, lastSeq: 2, messages: [] },
+				close: async () => {},
+			};
+		},
+		onDisconnect() {},
+		async close() {},
+	};
+	const h = await harness(at("top"), {});
+	const [hubSig] = createSignal<HubApi | null>(fakeHub);
+	const [meSig] = createSignal(ME);
+	const s = { ...h.session, hub: hubSig, me: meSig };
+	const root = document.getElementById("root")!;
+	root.textContent = "";
+	const dispose = render(
+		() => <RoomStream session={s} roomId="rm_test" postable={false} label="#test" />,
+		root,
+	);
+	await tick();
+	const listCount = () => resolvers.length;
+	assert(listCount() === 1, "hydrates via ListMessages when initial snapshot is empty with lastSeq > 0");
+	// 1 回目の ListMessages を未完了のまま visibility_changed（ブロック通知）を発生させる
+	subs[0]({ kind: "visibility_changed", roomId: "rm_test" });
+	await tick();
+	assert(listCount() === 2, "visibility_changed re-subscribes and re-fetches history");
+	// 2 回目（ブロック後: Carol のみ）が先に到着
+	resolvers[1]({ messages: [msgCarol] });
+	await tick();
+	assert(document.querySelector('[data-testid="msg-2"]')?.textContent?.includes("carol-msg") === true, "carol visible");
+	assert(!document.querySelector('[data-testid="msg-1"]'), "bob hidden");
+	// 遅延していた 1 回目（ブロック前: Bob + Carol）が後から到着しても Bob は復活しない
+	resolvers[0]({ messages: [msgBob, msgCarol] });
+	await tick();
+	assert(!document.querySelector('[data-testid="msg-1"]'), "stale ListMessages must not resurrect bob");
+	assert(document.querySelector('[data-testid="msg-2"]')?.textContent?.includes("carol-msg") === true, "carol stays visible");
+	// 解除通知（visibility_changed）で履歴復元
+	subs[1]({ kind: "visibility_changed", roomId: "rm_test" });
+	await tick();
+	assert(listCount() === 3, "unblock visibility_changed re-fetches history");
+	resolvers[2]({ messages: [msgBob, msgCarol] });
+	await tick();
+	assert(document.querySelector('[data-testid="msg-1"]')?.textContent?.includes("bob-msg") === true, "bob restored after unblock");
+	assert(document.querySelector('[data-testid="msg-2"]')?.textContent?.includes("carol-msg") === true, "carol still visible");
+	dispose();
+}
+
 export async function runSuite() {
 	await topForGuestsAndMembers();
 	await startListsTheApps();
 	await settingsForGuestsAndMembers();
+	await settingsTermsAndBlockedUsers();
+	await roomStreamHydratesAndDropsStaleListMessagesOnBlock();
 	await themeLivesInTheDownEdgeAndIsRemembered();
 	await unknownRoutesShowNotFound();
 	await reconnectsAfterTheConnectionDrops();

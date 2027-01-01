@@ -16,13 +16,13 @@ pub use config::{
 };
 pub use controller::AppleHubController;
 pub use types::{
-    AppleActiveRoom, AppleAudience, AppleAuthStatus, AppleAuthView, AppleConnectionState,
-    AppleDesiredPresence, AppleDiscoveredNode, AppleFfiError, AppleFieldEntry, AppleFieldLiveness,
-    AppleFieldRecord, AppleHostEvent, AppleHostState, AppleHubInfo, AppleHubListener,
-    AppleHumanEntry, AppleInvite, AppleLiveness, AppleLoginStart, AppleMachineEntry,
-    AppleMeProfile, AppleMember, AppleOrganization, AppleOrganizationDetail, AppleReservedHandle,
-    AppleRoom, AppleRoomDetail, AppleRoomMessage, AppleRoomProgress, AppleSenderKind,
-    AppleSnapshot, AppleVisibility,
+    AppleActiveRoom, AppleAudience, AppleAuthStatus, AppleAuthView, AppleBlockedUser,
+    AppleConnectionState, AppleDesiredPresence, AppleDiscoveredNode, AppleFfiError,
+    AppleFieldEntry, AppleFieldLiveness, AppleFieldRecord, AppleHostEvent, AppleHostState,
+    AppleHubInfo, AppleHubListener, AppleHumanEntry, AppleInvite, AppleLiveness, AppleLoginStart,
+    AppleMachineEntry, AppleMeProfile, AppleMember, AppleOrganization, AppleOrganizationDetail,
+    AppleReportReason, AppleReportReceipt, AppleReservedHandle, AppleRoom, AppleRoomDetail,
+    AppleRoomMessage, AppleRoomProgress, AppleSenderKind, AppleSnapshot, AppleVisibility,
 };
 
 uniffi::setup_scaffolding!();

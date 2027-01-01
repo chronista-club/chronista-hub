@@ -139,17 +139,57 @@ describe('3-way CTA single-constant switching (Web Lobby + App Store + Mac DMG)'
 })
 
 describe('4-route portal routing, oldschool-dark default theme, locale, and DEV editor link guard', () => {
-  test('normalizes the 4 canonical portal routes and rejects unknown routes', () => {
-    expect(PORTAL_ROUTES.map((r) => r.path)).toEqual(['/', '/guide', '/privacy', '/support'])
+  test('normalizes the 5 canonical portal routes and rejects unknown routes', () => {
+    expect(PORTAL_ROUTES.map((r) => r.path)).toEqual(['/', '/guide', '/terms', '/privacy', '/support'])
     expect(normalizePortalPath('')).toBe('/')
     expect(normalizePortalPath('/')).toBe('/')
     expect(normalizePortalPath('/guide/')).toBe('/guide')
+    expect(normalizePortalPath('/terms')).toBe('/terms')
     expect(normalizePortalPath('/privacy')).toBe('/privacy')
     expect(normalizePortalPath('/support/')).toBe('/support')
     expect(normalizePortalPath('/unknown')).toBeNull()
 
+    expect(pageTitleForPath('/terms', 'en')).toContain('Terms')
+    expect(pageTitleForPath('/terms', 'ja')).toContain('利用規約')
     expect(pageTitleForPath('/privacy', 'en')).toContain('Privacy')
     expect(pageTitleForPath('/guide', 'ja')).toContain('Chronista Hub')
+  })
+
+  test('documents zero-tolerance UGC terms, report/block/filtering, and 24-hour enforcement in JA and EN without raw markdown', () => {
+    expect(hubPortal.terms.version).toBe('1.0')
+    expect(hubPortal.terms.articles.length).toBeGreaterThanOrEqual(4)
+    const ja = [
+      hubPortal.terms.summary.ja,
+      hubPortal.terms.contactNote.ja,
+      ...hubPortal.terms.articles.flatMap((a) => [
+        a.title.ja,
+        a.body.ja,
+        ...(a.bullets?.map((b) => b.ja) ?? []),
+      ]),
+    ].join(' ')
+    const en = [
+      hubPortal.terms.summary.en,
+      hubPortal.terms.contactNote.en,
+      ...hubPortal.terms.articles.flatMap((a) => [
+        a.title.en,
+        a.body.en,
+        ...(a.bullets?.map((b) => b.en) ?? []),
+      ]),
+    ].join(' ')
+    expect(ja).toContain('ゼロトレランス')
+    expect(ja).toContain('24 時間以内')
+    expect(ja).toContain('通報')
+    expect(ja).toContain('ブロック')
+    expect(ja).toContain('フィルタ')
+    expect(ja).not.toContain('`')
+    expect(ja).not.toContain('**')
+    expect(en.toLowerCase()).toContain('zero tolerance')
+    expect(en).toContain('24 hours')
+    expect(en.toLowerCase()).toContain('report')
+    expect(en.toLowerCase()).toContain('block')
+    expect(en.toLowerCase()).toContain('filter')
+    expect(en).not.toContain('`')
+    expect(en).not.toContain('**')
   })
 
   test('defaults theme to oldschool-dark (distinct from lnx sora-dark) and validates Creo UI 12-theme identifiers', () => {

@@ -184,6 +184,22 @@ struct LoginView: View {
     private var legalLinksFooter: some View {
         HStack(spacing: 12) {
             Button {
+                store.openTermsInBrowser()
+            } label: {
+                Text("利用規約")
+                    .creoText(.bodyCaption)
+                    .foregroundStyle(theme.textTertiary)
+                    .frame(minHeight: CreoUITokens.layoutTargetTap)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+
+            Text("·")
+                .creoText(.bodyCaption)
+                .foregroundStyle(theme.textTertiary)
+                .accessibilityHidden(true)
+
+            Button {
                 store.openPrivacyPolicyInBrowser()
             } label: {
                 Text("プライバシー")

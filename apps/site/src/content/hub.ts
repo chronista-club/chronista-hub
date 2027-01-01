@@ -409,6 +409,101 @@ export const hubPortal: PortalSpec = {
     ],
   },
 
+  terms: {
+    updatedAt: '2027-01-01',
+    version: '1.0',
+    summary: {
+      ja: '本利用規約（EULA）は、ANYCREATIVE, K.K. が提供する Chronista Hub（iOS・iPadOS・visionOS・macOS・Web ロビーおよび関連プロトコル）の利用条件を定めます。不適切な投稿や迷惑行為に対してゼロトレランス方針を採り、利用者による通報・ブロック・基本フィルタと 24 時間以内の対応を行います。',
+      en: 'These Terms of Use (EULA) govern your access to Chronista Hub across iOS, iPadOS, visionOS, macOS, the Web Lobby, and related services provided by ANYCREATIVE, K.K. We enforce a zero-tolerance policy against objectionable content and abusive users, backed by in-app reporting, blocking, basic filtering, and 24-hour moderation review.',
+    },
+    articles: [
+      {
+        id: 'zero-tolerance',
+        title: {
+          ja: '1. 不適切投稿・迷惑行為へのゼロトレランス方針',
+          en: '1. Zero-Tolerance Policy for Objectionable Content & Abuse',
+        },
+        body: {
+          ja: 'Chronista Hub では、不快・有害なコンテンツの投稿および他者を傷つける行為を一切容認しません。以下の行為・投稿は禁止されます。',
+          en: 'Chronista Hub has zero tolerance for objectionable content or abusive behavior. The following are strictly prohibited:',
+        },
+        bullets: [
+          {
+            ja: '嫌がらせ、脅迫、誹謗中傷、ストーキング、プライバシー侵害',
+            en: 'Harassment, threats, defamation, stalking, or invasion of privacy',
+          },
+          {
+            ja: '人種・民族・宗教・性別・性的指向・障がい等に基づく差別やヘイトスピーチ',
+            en: 'Hate speech or discrimination based on race, ethnicity, religion, gender, sexual orientation, disability, or similar traits',
+          },
+          {
+            ja: '児童性的虐待コンテンツ（CSAM）、自傷・自殺の教唆、違法行為の勧誘',
+            en: 'Child sexual abuse material (CSAM), incitement to self-harm or suicide, or illegal activity',
+          },
+          {
+            ja: 'スパム、連投、なりすまし、フィッシング、不正アクセスやマルウェア配布',
+            en: 'Spam, flooding, impersonation, phishing, unauthorized access, or malware distribution',
+          },
+          {
+            ja: '著作権・商標権・営業秘密など第三者の権利を侵害するコンテンツ',
+            en: 'Content that infringes copyrights, trademarks, trade secrets, or other third-party rights',
+          },
+        ],
+      },
+      {
+        id: 'safety-controls',
+        title: {
+          ja: '2. 通報・ブロック・自動フィルタ機能',
+          en: '2. Reporting, Blocking & Content Filtering',
+        },
+        body: {
+          ja: 'すべての利用者は、アプリ内および Web ロビー上で次の安全機能をいつでも利用できます。',
+          en: 'Every user has direct access to the following safety controls inside the apps and Web Lobby:',
+        },
+        bullets: [
+          {
+            ja: '通報機能: 公開・非公開 Channel のメッセージや他ユーザーのプロフィールから理由を選択して通報できます。通報されたメッセージは通報者の画面から即座に非表示になります。',
+            en: 'Report: Submit a report with a reason directly from any message or user profile. Reported messages are immediately hidden from your view.',
+          },
+          {
+            ja: 'ブロック機能: 任意のユーザーを双方向でブロックできます。ブロックすると双方のメッセージ・在席表示が非表示になり、新規 1 対 1 窓口・招待・Follow が遮断されます。ブロック一覧と解除は設定・プロフィールから行えます。',
+            en: 'Block: Bidirectionally block any user. Messages and presence are hidden in both directions, and direct contact, invites, and follows are blocked. Manage or unblock users anytime in Settings or Profile.',
+          },
+          {
+            ja: '基本フィルタ: 制御文字や表示偽装文字（BiDi 制御文字）、過度な結合文字（Zalgo 等）、重大禁止語・管理者が設定した禁止語、および短時間の連投をサーバー側で自動的に拒否します。',
+            en: 'Basic Filtering: The server automatically filters disallowed control and BiDi spoofing characters, excessive combining-mark floods, severe prohibited phrases, configured blocklist terms, and rapid message flooding.',
+          },
+        ],
+      },
+      {
+        id: 'moderation-sla',
+        title: {
+          ja: '3. 24 時間以内の確認・削除・利用停止措置',
+          en: '3. 24-Hour Review, Removal & Ejection',
+        },
+        body: {
+          ja: 'ANYCREATIVE, K.K. は受け付けた通報を原則 24 時間以内に確認します。本規約違反が認められた場合、事前通知なく該当コンテンツの削除、投稿権限の制限、またはアカウントの利用停止・追放措置を講じることがあります。',
+          en: 'ANYCREATIVE, K.K. reviews abuse reports within 24 hours. When a violation is confirmed, we may remove offending content, restrict posting privileges, or suspend and eject the violating account without prior notice.',
+        },
+      },
+      {
+        id: 'account-and-data',
+        title: {
+          ja: '4. アカウント・データ削除および同意の更新',
+          en: '4. Accounts, Deletion & Updates to These Terms',
+        },
+        body: {
+          ja: 'Chronista Hub のアカウントとデータは、iOS・visionOS アプリ内または Web 設定画面（hub.chronista.club/settings）からいつでも削除できます。共通の Creo ID 本体は他の Chronista アプリ向けに保持されます。規約を更新する場合は新しい版番号を提示し、再同意を求めます。',
+          en: 'You may delete your Chronista Hub account and data at any time from the iOS/visionOS app or Web settings (hub.chronista.club/settings). Your shared Creo ID remains preserved for other Chronista apps. Material updates introduce a new Terms version requiring renewed agreement.',
+        },
+      },
+    ],
+    contactNote: {
+      ja: '規約違反の通報、異議申し立て、その他のお問い合わせは ANYCREATIVE, K.K. お問い合わせ窓口（anycreative.tech/contact）までご連絡ください。',
+      en: 'To report a Terms violation, appeal a moderation action, or ask questions about these Terms, contact ANYCREATIVE, K.K. at anycreative.tech/contact.',
+    },
+  },
+
   privacy: {
     updatedAt: '2027-01-01',
     summary: {
@@ -501,8 +596,8 @@ export const hubPortal: PortalSpec = {
           en: 'We rely on infrastructure processors and minimal operational logs for authentication, delivery, reliability, and abuse investigation.',
         },
         detail: {
-          ja: '外部委託先: **Auth0 (Okta)**（`id.creo-memories.in` による Creo ID OAuth2 + PKCE 認証）、**Cloudflare**（`hub.anycreative.tech` ポータルのホスティングおよび observability）、**ANYCREATIVE, K.K. Hub サーバー**（`hub.chronista.club` SurrealDB および運用ログ。障害対応・不正調査のため `handle` / `node_id` / `usr_id` 等を記録）。保持期間: 在席ステータスはメモリ上のみで離席・ログアウト時は即消去（切断時は 60 秒の猶予後に消去）、Channel メッセージは削除操作（本文・`target` を即消去し `seq` tombstone のみ保持）または Room / アカウント削除まで保持、`hub_event` 等の運用・イベントログは配信監査・障害調査目的で保持し、定期的な削除またはアカウント削除時に整理します。',
-          en: 'Processors: **Auth0 (Okta)** (`id.creo-memories.in` for Creo ID OAuth2 + PKCE authentication), **Cloudflare** (`hub.anycreative.tech` portal hosting and observability), and **ANYCREATIVE, K.K. Hub servers** (`hub.chronista.club` SurrealDB and operational logs recording `handle`, `node_id`, and `usr_id` for reliability and abuse investigation). Retention: presence lives strictly in memory and is cleared immediately on leave/logout (or after a 60s disconnect grace); Channel messages remain until deleted by author/manager (immediately erasing body/target while keeping the `seq` tombstone) or until Room/account deletion; `hub_event` and operational logs are retained for delivery auditing and troubleshooting and purged periodically or upon account deletion.',
+          ja: '外部委託先: **Auth0 (Okta)**（`id.creo-memories.in` による Creo ID OAuth2 + PKCE 認証）、**Cloudflare**（`hub.anycreative.tech` ポータルのホスティングおよび observability）、**ANYCREATIVE, K.K. Hub サーバー**（`hub.chronista.club` SurrealDB および運用ログ。障害対応・不正調査のため `handle` / `node_id` / `usr_id` 等を記録）。また運営者が任意で通報通知 Webhook（`HUB_MODERATION_WEBHOOK_URL`）を設定した場合、通報のメタデータ（通報 ID・対象種別 / ID・理由・作成時刻。本文や補足は含めない）を通知先へ送信します。保持期間: 在席ステータスはメモリ上のみで離席・ログアウト時は即消去（切断時は 60 秒の猶予後に消去）、Channel メッセージは削除操作（本文・`target` を即消去し `seq` tombstone のみ保持）または Room / アカウント削除まで保持します。ただし利用者が通報を送信した場合、審査・監査のため通報メタデータ・任意の補足・DB から取得した対象メッセージのスナップショット（`message_snapshot`）を `abuse_report` に保存し、元の Channel メッセージ削除後も監査記録として残ります。`hub_event` 等の運用・イベントログは配信監査・障害調査目的で保持し、定期的な削除またはアカウント削除時に整理します。',
+          en: 'Processors: **Auth0 (Okta)** (`id.creo-memories.in` for Creo ID OAuth2 + PKCE authentication), **Cloudflare** (`hub.anycreative.tech` portal hosting and observability), and **ANYCREATIVE, K.K. Hub servers** (`hub.chronista.club` SurrealDB and operational logs recording `handle`, `node_id`, and `usr_id` for reliability and abuse investigation). If an operator configures an optional moderation webhook (`HUB_MODERATION_WEBHOOK_URL`), only report metadata (report ID, target kind/IDs, reason, and timestamp—never message bodies or details) is sent to that endpoint. Retention: presence lives strictly in memory and is cleared immediately on leave/logout (or after a 60s disconnect grace); Channel messages remain until deleted by author/manager (immediately erasing body/target while keeping the `seq` tombstone) or until Room/account deletion. When a user submits an abuse report, report metadata, optional detail, and a DB-verified snapshot of the reported message (`message_snapshot`) are stored in `abuse_report` for moderation review and audit even after the original Channel message is deleted. `hub_event` and operational logs are retained for delivery auditing and troubleshooting and purged periodically or upon account deletion.',
         },
       },
       {
@@ -516,8 +611,8 @@ export const hubPortal: PortalSpec = {
           en: 'You may turn off presence, delete your messages, sign out, or delete your Chronista Hub account and associated Hub data at any time.',
         },
         detail: {
-          ja: 'Chronista Hub のアカウントとデータ削除は、iOS / visionOS アプリ内（プロフィールシート / 初回オンボーディングの「アカウント削除」）または Web 設定（hub.chronista.club/settings）から直接実行できます。@handle・プロフィール・Persona・Publication・Activity・Field・Follow・招待・参加情報・個人 Machine・単独の独立 Channel・在席情報を削除し、共有 Channel の過去発言と 1対1窓口は「退会済みユーザー」として匿名化されます。owner を務める Organization は、他メンバーがいれば最古の admin（いなければ最古の member）へ権限を自動継承し、他にメンバーがいなければ配下データと一緒に削除します。共通の Creo ID 本体は他の Chronista アプリ向けに保持されます（Sign in with Apple の連携解除は iOS 設定、Creo ID 自体の削除や個人データの開示・消去のご依頼は ANYCREATIVE, K.K. お問い合わせ窓口 anycreative.tech/contact）。',
-          en: 'You can delete your Chronista Hub account and user data directly inside the iOS / visionOS app (Profile sheet or Onboarding “Delete Account”) or via Web settings (hub.chronista.club/settings). Your @handle, profile, Persona, Publications, Activity, Fields, Follows, invites, memberships, personal Machines, solo independent Channels, and presence are removed; past messages in shared Channels and direct-contact rooms are anonymized as “Deleted user.” Organizations where you are an owner automatically promote the oldest remaining admin (or member) if others remain, or are deleted together with their resources if you are the sole member. Your shared Creo ID remains active for other Chronista apps. You can revoke Sign in with Apple in iOS Settings, or request full Creo ID deletion and privacy inquiries via ANYCREATIVE, K.K. at anycreative.tech/contact.',
+          ja: 'Chronista Hub のアカウントとデータ削除は、iOS / visionOS アプリ内（プロフィールシート / 初回オンボーディングの「アカウント削除」）または Web 設定（hub.chronista.club/settings）から直接実行できます。@handle・プロフィール・Persona・Publication・Activity・Field・Follow・招待・参加情報・個人 Machine・単独の独立 Channel・双方向のユーザーブロック・在席情報を削除し、共有 Channel の過去発言と 1対1窓口は「退会済みユーザー」として匿名化されます。既存の通報レコード（abuse_report）は審査・監査記録として残りますが、退会した利用者の ID（reporter_user / target_user）は「deleted」へ匿名化されます。owner を務める Organization は、他メンバーがいれば最古の admin（いなければ最古の member）へ権限を自動継承し、他にメンバーがいなければ配下データと一緒に削除します。共通の Creo ID 本体は他の Chronista アプリ向けに保持されます（Sign in with Apple の連携解除は iOS 設定、Creo ID 自体の削除や個人データの開示・消去のご依頼は ANYCREATIVE, K.K. お問い合わせ窓口 anycreative.tech/contact）。',
+          en: 'You can delete your Chronista Hub account and user data directly inside the iOS / visionOS app (Profile sheet or Onboarding “Delete Account”) or via Web settings (hub.chronista.club/settings). Your @handle, profile, Persona, Publications, Activity, Fields, Follows, invites, memberships, personal Machines, solo independent Channels, bidirectional user blocks, and presence are removed; past messages in shared Channels and direct-contact rooms are anonymized as “Deleted user.” Existing abuse report records (abuse_report) remain for moderation audit, with the deleted user’s IDs (reporter_user / target_user) anonymized as “deleted.” Organizations where you are an owner automatically promote the oldest remaining admin (or member) if others remain, or are deleted together with their resources if you are the sole member. Your shared Creo ID remains active for other Chronista apps. You can revoke Sign in with Apple in iOS Settings, or request full Creo ID deletion and privacy inquiries via ANYCREATIVE, K.K. at anycreative.tech/contact.',
         },
       },
     ],

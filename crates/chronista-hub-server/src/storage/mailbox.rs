@@ -49,13 +49,28 @@ pub struct MailboxSnapshot {
     pub messages: Vec<RoomMessage>,
     #[serde(skip)]
     pub deleted_ids: BTreeSet<String>,
+    #[serde(skip)]
+    pub(crate) cursor_seq: Option<u64>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RoomMessageWithOwner {
+    pub message: RoomMessage,
+    pub sender_owner: Option<String>,
+}
+
+#[derive(Debug)]
+pub(crate) struct MailboxChanges {
+    pub messages: Vec<RoomMessage>,
+    pub next_cursor: u64,
+    pub skipped_deleted_ids: Vec<String>,
 }
 
 impl MailboxSnapshot {
     pub(crate) fn cursor(&self, after: Option<u64>) -> u64 {
         match after {
             None => self.last_seq,
-            Some(after) => self.messages.last().map_or(after, |message| message.seq),
+            Some(after) => self.cursor_seq.unwrap_or(after),
         }
     }
 }
@@ -66,6 +81,12 @@ const FIELDS: &str = "msg_id AS msgId, room_id AS roomId, seq,
  IF deleted_at = NONE { target } ELSE { NULL } AS target,
  deleted_at != NONE AS deleted, <string> created_at AS createdAt,
  IF deleted_at = NONE { NULL } ELSE { <string> deleted_at } AS deletedAt";
+const BLOCKED_PEERS: &str = "
+LET $blocked_out = IF $actor = '' { [] } ELSE { (SELECT VALUE blocked_user FROM user_block WHERE blocker_user = $actor) };
+LET $blocked_in = IF $actor = '' { [] } ELSE { (SELECT VALUE blocker_user FROM user_block WHERE blocked_user = $actor) };
+LET $blocked = array::distinct(array::concat($blocked_out, $blocked_in));
+";
+const NOT_BLOCKED: &str = "NOT (array::len($blocked) > 0 AND ((sender_kind = 'human' AND sender_id IN $blocked) OR (sender_kind = 'machine' AND sender_owner != NONE AND sender_owner != NULL AND sender_owner IN $blocked)))";
 // 公開 standard Room は読取系（$public_read = true）だけ誰にでも開く。非公開 Room は常に active membership が必要。
 const ACCESS: &str = "
 LET $public_access = $public_read = true AND ($room.is_public ?? false) = true AND ($room.kind ?? 'standard') = 'standard';
@@ -186,6 +207,15 @@ impl Storage {
             }} ELSE {{
                 IF NOT ($active) OR $enrolled = NONE {{ THROW 'rooms:forbidden' }};
             }};
+            IF ($room.kind ?? 'standard') = 'direct' AND $room.org_user = NONE {{
+                LET $peer = IF $room.direct_user = $actor {{ $room.created_by }} ELSE {{ $room.direct_user }};
+                IF $peer != NONE AND $peer != NULL {{
+                    IF array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$actor, $peer]))) > 0
+                       OR array::len((SELECT VALUE blocked_user FROM type::record('user_block', [$peer, $actor]))) > 0 {{
+                        THROW 'rooms:forbidden';
+                    }};
+                }};
+            }};
             LET $sender_owner = IF $kind = 'machine' {{
                 $enrolled.owner_user ?? $enrolled.added_by ?? $actor
             }} ELSE {{ NONE }};
@@ -209,8 +239,14 @@ impl Storage {
             return Err(RoomFault::BadRequest.into());
         }
         let mut page: MessagePage = self.mailbox_transaction(Mode::Read, &format!("
-            LET $messages = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after ORDER BY seq LIMIT $cap);
-            RETURN {{ messages: $messages, hasMore: false, lastSeq: $room.last_seq ?? 0 }};
+            {BLOCKED_PEERS}
+            LET $messages = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after AND {NOT_BLOCKED} ORDER BY seq LIMIT $cap);
+            LET $visible_last = IF array::len($blocked) = 0 {{
+                $room.last_seq ?? 0
+            }} ELSE {{
+                (SELECT VALUE seq FROM room_message WHERE room_id = $scope AND {NOT_BLOCKED} ORDER BY seq DESC LIMIT 1)[0] ?? 0
+            }};
+            RETURN {{ messages: $messages, hasMore: false, lastSeq: $visible_last }};
         "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"after":after_seq,"cap":limit+1})).await?;
         page.has_more = page.messages.len() > limit;
         page.messages.truncate(limit);
@@ -225,13 +261,37 @@ impl Storage {
         machines: &BTreeSet<String>,
         msg: &str,
     ) -> anyhow::Result<RoomMessage> {
-        // `senderHandle` は解決しない。呼び出し元は削除前の所有者確認と購読の読み直しだけで、
+        Ok(self
+            .room_message_with_owner(room, caller, machines, msg)
+            .await?
+            .message)
+    }
+
+    pub(crate) async fn room_message_with_owner(
+        &self,
+        room: &str,
+        caller: &Caller,
+        machines: &BTreeSet<String>,
+        msg: &str,
+    ) -> anyhow::Result<RoomMessageWithOwner> {
+        // `senderHandle` は解決しない。呼び出し元は削除前の所有者確認・通報検証・購読の読み直しだけで、
         // 購読は一括解決済みの handle を引き継ぐ（1 件ずつ user を引かない）。
-        self.mailbox_transaction(Mode::Read, &format!("
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            message: RoomMessage,
+            sender_owner: Option<String>,
+        }
+        let raw: Raw = self.mailbox_transaction(Mode::Read, &format!("
+            LET $meta = (SELECT sender_owner FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
+            IF $meta = NONE {{ THROW 'rooms:not_found' }};
             LET $message = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND msg_id = $msg)[0];
-            IF $message = NONE {{ THROW 'rooms:not_found' }};
-            RETURN $message;
-        "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"msg":msg})).await
+            RETURN {{ message: $message, senderOwner: IF $meta.sender_owner = NULL {{ NONE }} ELSE {{ $meta.sender_owner }} }};
+        "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"msg":msg})).await?;
+        Ok(RoomMessageWithOwner {
+            message: raw.message,
+            sender_owner: raw.sender_owner,
+        })
     }
 
     pub async fn delete_room_message(
@@ -282,36 +342,67 @@ impl Storage {
             return Err(RoomFault::BadRequest.into());
         }
         #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
         struct Raw {
             snapshot: MailboxSnapshot,
             deleted: BTreeSet<String>,
+            cursor_seq: Option<u64>,
         }
         let raw: Raw = self.mailbox_transaction(Mode::Read, &format!("
-            LET $messages = IF $after = NULL {{ [] }} ELSE {{ (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after ORDER BY seq LIMIT 200) }};
-            LET $cursor = IF $after = NULL {{ $room.last_seq ?? 0 }} ELSE {{ array::last($messages).seq ?? $after }};
-            RETURN {{ snapshot: {{ roomId: $scope, lastSeq: $room.last_seq ?? 0, messages: $messages }}, deleted: (SELECT VALUE msg_id FROM room_message WHERE room_id = $scope AND deleted_at != NONE AND seq <= $cursor) }};
+            {BLOCKED_PEERS}
+            LET $raw_seqs = IF $after = NULL {{ [] }} ELSE {{ (SELECT VALUE seq FROM room_message WHERE room_id = $scope AND seq > $after ORDER BY seq LIMIT 200) }};
+            LET $cursor = IF $after = NULL {{ $room.last_seq ?? 0 }} ELSE {{ array::last($raw_seqs) ?? $after }};
+            LET $messages = IF $after = NULL {{ [] }} ELSE {{ (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $after AND seq <= $cursor AND {NOT_BLOCKED} ORDER BY seq) }};
+            LET $visible_last = IF array::len($blocked) = 0 {{
+                $room.last_seq ?? 0
+            }} ELSE {{
+                (SELECT VALUE seq FROM room_message WHERE room_id = $scope AND {NOT_BLOCKED} ORDER BY seq DESC LIMIT 1)[0] ?? 0
+            }};
+            RETURN {{ snapshot: {{ roomId: $scope, lastSeq: $visible_last, messages: $messages }}, deleted: (SELECT VALUE msg_id FROM room_message WHERE room_id = $scope AND deleted_at != NONE AND seq <= $cursor), cursorSeq: $cursor }};
         "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"after":after})).await?;
         let mut snapshot = MailboxSnapshot {
             deleted_ids: raw.deleted,
+            cursor_seq: raw.cursor_seq,
             ..raw.snapshot
         };
         self.attach_sender_handles(&mut snapshot.messages).await?;
         Ok(snapshot)
     }
 
-    pub async fn mailbox_changes(
+    pub(crate) async fn mailbox_changes(
         &self,
         room: &str,
         caller: &Caller,
         machines: &BTreeSet<String>,
         cursor: u64,
         deleted: &BTreeSet<String>,
-    ) -> anyhow::Result<Vec<RoomMessage>> {
-        let mut messages: Vec<RoomMessage> = self.mailbox_transaction(Mode::Read, &format!("
-            RETURN (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND (seq > $cursor OR (deleted_at != NONE AND msg_id NOT IN $deleted)) ORDER BY seq LIMIT 200);
+    ) -> anyhow::Result<MailboxChanges> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Raw {
+            messages: Vec<RoomMessage>,
+            next_cursor: u64,
+            skipped_deleted_ids: Vec<String>,
+        }
+        let mut raw: Raw = self.mailbox_transaction(Mode::Read, &format!("
+            {BLOCKED_PEERS}
+            LET $raw_new = (SELECT VALUE seq FROM room_message WHERE room_id = $scope AND seq > $cursor ORDER BY seq LIMIT 200);
+            LET $next_cursor = array::last($raw_new) ?? $cursor;
+            LET $new_msgs = IF $next_cursor > $cursor {{
+                (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND seq > $cursor AND seq <= $next_cursor AND {NOT_BLOCKED} ORDER BY seq)
+            }} ELSE {{ [] }};
+            LET $del_msgs = (SELECT {FIELDS} FROM room_message WHERE room_id = $scope AND deleted_at != NONE AND seq <= $cursor AND msg_id NOT IN $deleted AND {NOT_BLOCKED} ORDER BY seq LIMIT 200);
+            LET $skipped_del = IF array::len($blocked) > 0 {{
+                (SELECT VALUE msg_id FROM room_message WHERE room_id = $scope AND deleted_at != NONE AND seq <= $cursor AND msg_id NOT IN $deleted AND NOT ({NOT_BLOCKED}) LIMIT 200)
+            }} ELSE {{ [] }};
+            RETURN {{ messages: array::concat($del_msgs, $new_msgs), nextCursor: $next_cursor, skippedDeletedIds: $skipped_del }};
         "), json!({"scope":room,"actor":caller.usr_id,"machines":machines,"cursor":cursor,"deleted":deleted})).await?;
-        self.attach_sender_handles(&mut messages).await?;
-        Ok(messages)
+        self.attach_sender_handles(&mut raw.messages).await?;
+        Ok(MailboxChanges {
+            messages: raw.messages,
+            next_cursor: raw.next_cursor,
+            skipped_deleted_ids: raw.skipped_deleted_ids,
+        })
     }
 
     async fn with_sender_handle(&self, mut message: RoomMessage) -> anyhow::Result<RoomMessage> {

@@ -769,11 +769,13 @@ pub mod ops {
             .map(|(org, role)| (org.usr_id, role))
             .collect();
         let rooms = storage.room_groups(&caller.usr_id).await?;
+        let blocked_users = storage.blocked_peer_ids(&caller.usr_id).await?;
         Ok(Caller {
             usr_id: caller.usr_id.clone(),
             sub: caller.sub.clone(),
             memberships,
             rooms,
+            blocked_users,
             handle: caller.handle.clone(),
             display_name: caller.display_name.clone(),
         })

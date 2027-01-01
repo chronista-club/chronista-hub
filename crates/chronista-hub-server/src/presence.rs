@@ -227,6 +227,7 @@ pub struct ViewerContext {
     pub legacy_sub: Option<String>,
     pub groups: BTreeSet<String>,
     pub verified_machines: BTreeSet<String>,
+    pub blocked_users: BTreeSet<String>,
 }
 
 impl ViewerContext {
@@ -243,6 +244,7 @@ impl ViewerContext {
 }
 
 // 分岐順は Lean の canView と揃える（formal/lean/README.md の対応表）。
+// `user_block` は Lean モデル（可視性・audience 格子）の外側で評価する直交プリフィルタ。
 pub fn can_view_presence(
     owner: Option<&str>,
     visibility: Visibility,
@@ -252,6 +254,9 @@ pub fn can_view_presence(
     let Some(me) = viewer.usr_id.as_deref() else {
         return visibility == Visibility::Public;
     };
+    if !viewer.is_owner(owner) && owner.is_some_and(|o| viewer.blocked_users.contains(o)) {
+        return false;
+    }
     match visibility {
         Visibility::Public => true,
         _ if viewer.is_owner(owner) => true,
@@ -287,6 +292,7 @@ pub struct Caller {
     pub sub: String,
     pub memberships: Vec<(String, String)>,
     pub rooms: BTreeSet<String>,
+    pub blocked_users: BTreeSet<String>,
     pub handle: Option<String>,
     pub display_name: Option<String>,
 }
@@ -300,6 +306,7 @@ impl Caller {
             sub: String::new(),
             memberships: Vec::new(),
             rooms: BTreeSet::new(),
+            blocked_users: BTreeSet::new(),
             handle: None,
             display_name: None,
         }
@@ -326,6 +333,7 @@ impl Caller {
             legacy_sub: Some(self.sub.clone()),
             groups,
             verified_machines,
+            blocked_users: self.blocked_users.clone(),
         }
     }
 
@@ -369,8 +377,10 @@ async fn caller_from_user(
         .map(|(org, role)| (org.usr_id, role))
         .collect();
     let rooms = storage.room_groups(&me.usr_id).await?;
+    let blocked_users = storage.blocked_peer_ids(&me.usr_id).await?;
     Ok(Caller {
         rooms,
+        blocked_users,
         usr_id: me.usr_id,
         sub: sub.to_string(),
         memberships,
@@ -389,6 +399,7 @@ pub async fn refresh_viewer_groups(
 ) -> anyhow::Result<()> {
     let Some(user) = viewer.usr_id.as_deref() else {
         viewer.groups.clear();
+        viewer.blocked_users.clear();
         return Ok(());
     };
     let mut groups = BTreeSet::new();
@@ -400,6 +411,7 @@ pub async fn refresh_viewer_groups(
     }
     groups.extend(storage.room_groups(user).await?);
     viewer.groups = groups;
+    viewer.blocked_users = storage.blocked_peer_ids(user).await?;
     Ok(())
 }
 

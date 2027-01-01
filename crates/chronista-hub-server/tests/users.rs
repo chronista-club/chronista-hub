@@ -35,6 +35,7 @@ async fn router_with_db() -> (axum::Router, chronista_hub_server::db::Db) {
         settings: None,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     });
     (r, db)
 }
@@ -118,6 +119,7 @@ async fn app_tokens_and_product_tokens_are_not_users() {
         settings: None,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     });
     let req = Request::builder()
         .uri("/v1/me")
@@ -587,6 +589,7 @@ async fn router_with_shared_hub() -> (
             settings: None,
             service: "chronista-hub".into(),
             version: "0.0.1".into(),
+            moderation: Default::default(),
         },
         hub.clone(),
     );
@@ -876,6 +879,7 @@ async fn delete_account_cascades_user_data_anonymizes_messages_transfers_room_an
         sub: alice_sub.into(),
         memberships: vec![],
         rooms: BTreeSet::new(),
+        blocked_users: BTreeSet::new(),
         handle: alice.handle.clone(),
         display_name: alice.display_name.clone(),
     };
@@ -2547,4 +2551,90 @@ async fn delete_account_races_with_invite_member_leave_no_orphan_invites() {
             "orphan room_invite for iter {i}"
         );
     }
+}
+
+#[tokio::test]
+async fn delete_account_clears_user_blocks_and_anonymizes_abuse_reports() {
+    let (r, db, _hub) = router_with_shared_hub().await;
+    let st = Storage::new(db.clone());
+    let alice_sub = "auth0|mod-del-alice";
+    let bob_sub = "auth0|mod-del-bob";
+    let alice = st.ensure_user(alice_sub).await.unwrap();
+    let bob = st.ensure_user(bob_sub).await.unwrap();
+
+    st.block_user(&alice.usr_id, &bob.usr_id).await.unwrap();
+    st.block_user(&bob.usr_id, &alice.usr_id).await.unwrap();
+    let alice_caller = chronista_hub_server::presence::resolve_caller(&st, alice_sub)
+        .await
+        .unwrap();
+    let bob_caller = chronista_hub_server::presence::resolve_caller(&st, bob_sub)
+        .await
+        .unwrap();
+    st.create_abuse_report(
+        &alice_caller,
+        &Default::default(),
+        chronista_hub_server::storage::ReportInput {
+            target_kind: "user".into(),
+            room_id: None,
+            msg_id: None,
+            target_user: Some(bob.usr_id.clone()),
+            reason: "harassment".into(),
+            detail: None,
+        },
+    )
+    .await
+    .unwrap();
+    st.create_abuse_report(
+        &bob_caller,
+        &Default::default(),
+        chronista_hub_server::storage::ReportInput {
+            target_kind: "user".into(),
+            room_id: None,
+            msg_id: None,
+            target_user: Some(alice.usr_id.clone()),
+            reason: "spam".into(),
+            detail: None,
+        },
+    )
+    .await
+    .unwrap();
+
+    let (status, deleted) = delete_me_http(&r, alice_sub).await;
+    assert_eq!(status, StatusCode::OK, "{deleted}");
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT VALUE 1 FROM user_block WHERE blocker_user = $u",
+            json!({ "u": alice.usr_id })
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT VALUE 1 FROM user_block WHERE blocked_user = $u",
+            json!({ "u": alice.usr_id })
+        )
+        .await,
+        0
+    );
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT VALUE 1 FROM abuse_report WHERE reporter_user = 'deleted'",
+            json!({})
+        )
+        .await,
+        1
+    );
+    assert_eq!(
+        count_rows(
+            &db,
+            "SELECT VALUE 1 FROM abuse_report WHERE target_user = 'deleted'",
+            json!({})
+        )
+        .await,
+        1
+    );
 }

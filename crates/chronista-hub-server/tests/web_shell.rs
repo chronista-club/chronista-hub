@@ -41,6 +41,7 @@ async fn web(name: &str, settings: Option<SettingsConfig>) -> Web {
         settings,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     });
     Web { router, st }
 }
@@ -65,6 +66,7 @@ async fn web_with_features(
             settings,
             service: "chronista-hub".into(),
             version: "0.0.1".into(),
+            moderation: Default::default(),
         },
         chronista_hub_server::presence::PresenceHub::default(),
         features,

@@ -64,6 +64,13 @@ export interface PermissionDisclosure {
   detail: LocalizedText
 }
 
+export interface TermsArticle {
+  id: string
+  title: LocalizedText
+  body: LocalizedText
+  bullets?: LocalizedText[]
+}
+
 export interface FaqItem {
   q: LocalizedText
   a: LocalizedText
@@ -95,6 +102,13 @@ export interface PortalSpec {
     intro: LocalizedText
     quickSteps: GuideStep[]
     sections: GuideSection[]
+  }
+  terms: {
+    updatedAt: string
+    version: string
+    summary: LocalizedText
+    articles: TermsArticle[]
+    contactNote: LocalizedText
   }
   privacy: {
     updatedAt: string

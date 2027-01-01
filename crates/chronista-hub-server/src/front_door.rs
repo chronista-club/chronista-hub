@@ -457,6 +457,8 @@ mod tests {
                 display_name: None,
                 creo_sub: None,
                 handle_changed_at: None,
+                terms_accepted_at: None,
+                terms_version: None,
                 account_type: "user".into(),
             },
             settings,

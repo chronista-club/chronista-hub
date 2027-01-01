@@ -529,6 +529,7 @@ async fn rest_read_hides_nonpublic_vp_nodes() {
         settings: None,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     });
     for vis in ["private", "shared"] {
         let resp = router
@@ -715,6 +716,7 @@ async fn http_publish_then_read() {
         settings: None,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     };
     let router = build_router(state);
 
@@ -871,6 +873,7 @@ async fn admin_endpoints_gated_and_issue_flow() {
         settings: None,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     };
     let router = build_router(state_no_admin);
     let resp = router
@@ -897,6 +900,7 @@ async fn admin_endpoints_gated_and_issue_flow() {
         settings: None,
         service: "chronista-hub".into(),
         version: "0.0.1".into(),
+        moderation: Default::default(),
     };
     let router = build_router(state);
 

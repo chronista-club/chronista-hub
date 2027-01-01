@@ -44,6 +44,12 @@ enum HubErrorText {
             return "この @handle はすでに使われているか予約されています。別の候補をお試しください。"
         case "handle already set; use /settings to rename":
             return "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。"
+        case "message rejected by content filter":
+            return "不適切な表現または使用できない文字が含まれているため送信できませんでした。"
+        case "message rate limit exceeded":
+            return "短時間に送信しすぎています。少し待ってからお試しください。"
+        case "report rate limit exceeded":
+            return "通報の送信回数が上限に達しました。しばらくしてからお試しください。"
         default:
             return trimmed
         }

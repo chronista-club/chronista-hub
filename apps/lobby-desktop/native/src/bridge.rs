@@ -265,6 +265,31 @@ pub enum UiCommand {
     ClaimInitialHandle {
         handle: String,
     },
+    AcceptTerms {
+        #[serde(default)]
+        version: Option<String>,
+    },
+    BlockUser {
+        user: String,
+    },
+    UnblockUser {
+        user: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReportMessage {
+        room_id: String,
+        msg_id: String,
+        reason: chronista_hub_lobby_core::ReportReason,
+        #[serde(default)]
+        detail: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    ReportUser {
+        user: String,
+        reason: chronista_hub_lobby_core::ReportReason,
+        #[serde(default)]
+        detail: Option<String>,
+    },
     #[serde(rename_all = "camelCase")]
     UpdateDisplayName {
         display_name: Option<String>,
@@ -383,6 +408,9 @@ pub enum UiCommand {
     #[serde(rename_all = "camelCase")]
     OpenFrontDoorWeb {
         handle: String,
+    },
+    OpenExternal {
+        url: String,
     },
     Console {
         level: String,
@@ -1099,6 +1127,10 @@ impl LobbyBridgeHost {
                     .map(|_| ());
                 self.reply(req_id, res);
             }
+            UiCommand::OpenExternal { url } => {
+                let res = open_external_url(&*self.browser, &url).map(|_| ());
+                self.reply(req_id, res);
+            }
             UiCommand::StartLogin => {
                 let res = self.begin_pkce_login().await;
                 self.reply(req_id, res);
@@ -1284,6 +1316,54 @@ async fn execute_engine_command(
         }
         UiCommand::ClaimInitialHandle { handle } => engine
             .claim_initial_handle(handle.trim().trim_start_matches('@'))
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::AcceptTerms { version } => engine
+            .accept_terms(version.as_deref())
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::BlockUser { user } => engine
+            .block_user(user.trim())
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::UnblockUser { user } => engine
+            .unblock_user(user.trim())
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::ReportMessage {
+            room_id,
+            msg_id,
+            reason,
+            detail,
+        } => engine
+            .report_content(&chronista_hub_lobby_core::ReportInput {
+                target_kind: "message".into(),
+                room_id: Some(room_id),
+                msg_id: Some(msg_id),
+                target_user: None,
+                reason,
+                detail,
+            })
+            .await
+            .map(|_| ())
+            .map_err(map_err),
+        UiCommand::ReportUser {
+            user,
+            reason,
+            detail,
+        } => engine
+            .report_content(&chronista_hub_lobby_core::ReportInput {
+                target_kind: "user".into(),
+                room_id: None,
+                msg_id: None,
+                target_user: Some(user),
+                reason,
+                detail,
+            })
             .await
             .map(|_| ())
             .map_err(map_err),
@@ -1500,6 +1580,7 @@ async fn execute_engine_command(
         | UiCommand::OpenSettings
         | UiCommand::OpenFieldWeb { .. }
         | UiCommand::OpenFrontDoorWeb { .. }
+        | UiCommand::OpenExternal { .. }
         | UiCommand::Console { .. } => Ok(()),
     }
 }

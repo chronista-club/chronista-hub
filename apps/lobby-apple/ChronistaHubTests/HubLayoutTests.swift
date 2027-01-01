@@ -163,7 +163,10 @@ final class HubLayoutTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
 
         let storeOff = try HubStore(config: defaultAppleHubConfig(dataDir: dirOff.path))
@@ -264,7 +267,10 @@ final class HubLayoutTests: XCTestCase {
             canonicalPath: nil,
             creoSub: "sub_new",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         store.applyHostState(state)
 
@@ -282,7 +288,10 @@ final class HubLayoutTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         state.snapshot.myPresence = AppleDesiredPresence(
             statusText: "とても長い一言ステータスを入力しても320pt幅のヘッダからはみ出さずに省略されることを確認するテスト",
@@ -327,7 +336,10 @@ final class HubLayoutTests: XCTestCase {
             canonicalPath: "/@mako",
             creoSub: "sub_mako",
             handleChangedAt: nil,
-            reservedHandle: nil
+            reservedHandle: nil,
+            termsAcceptedAt: nil,
+            termsVersion: nil,
+            requiredTermsVersion: nil
         )
         store.applyHostState(state)
 

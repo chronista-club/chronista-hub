@@ -9,6 +9,7 @@ pub mod fields;
 pub mod front_door;
 pub mod mailbox;
 pub mod model;
+pub mod moderation;
 pub mod persona;
 pub mod presence;
 pub mod product_token;

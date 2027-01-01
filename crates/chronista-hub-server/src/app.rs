@@ -33,6 +33,7 @@ pub struct AppState {
     pub settings: Option<SettingsConfig>,
     pub service: String,
     pub version: String,
+    pub moderation: Arc<crate::moderation::ModerationPolicy>,
 }
 
 pub struct AppError(anyhow::Error);
@@ -139,6 +140,17 @@ pub fn build_router_with_features(
         // 本人の名前の変更・削除は在席中の human カードにも反映するため、Hub を持つ側に置く。
         .route("/v1/me", axum::routing::patch(patch_me).delete(delete_me))
         .route("/v1/me/handle", axum::routing::put(claim_handle))
+        .route("/v1/me/terms", post(accept_terms_http))
+        .route("/v1/me/blocks", get(list_blocks_http).post(block_user_http))
+        .route(
+            "/v1/me/blocks/{user}",
+            axum::routing::delete(unblock_user_http),
+        )
+        .route("/v1/reports", post(create_report_http))
+        .route(
+            "/v1/admin/reports/{report_id}",
+            axum::routing::patch(admin_update_report),
+        )
         .with_state(PresenceState {
             app: state.clone(),
             hub: presence.clone(),
@@ -157,6 +169,7 @@ pub fn build_router_with_features(
         .route("/v1/resources/{id}", get(resource_by_id))
         .route("/v1/apps", get(list_apps))
         .route("/v1/me", get(me))
+        .route("/v1/admin/reports", get(admin_list_reports))
         .route("/v1/users/{handle}", get(user_by_handle))
         .route("/v1/me/publishers", get(my_publishers))
         .route("/v1/users/{handle}/publications", get(publications_of))
@@ -632,6 +645,273 @@ async fn delete_me(
         )
             .into_response()),
     }
+}
+
+fn room_fault_response(e: anyhow::Error) -> Result<Response, AppError> {
+    if let Some(f) = e.downcast_ref::<crate::storage::RoomFault>() {
+        let status = match f {
+            crate::storage::RoomFault::BadRequest => StatusCode::BAD_REQUEST,
+            crate::storage::RoomFault::Forbidden => StatusCode::FORBIDDEN,
+            crate::storage::RoomFault::NotFound => StatusCode::NOT_FOUND,
+            crate::storage::RoomFault::Conflict => StatusCode::CONFLICT,
+        };
+        return Ok((status, Json(json!({ "error": f.to_string() }))).into_response());
+    }
+    if e.to_string().contains("report rate limit exceeded") {
+        return Ok((
+            StatusCode::TOO_MANY_REQUESTS,
+            Json(json!({ "error": "report rate limit exceeded", "reason": "rate_limited" })),
+        )
+            .into_response());
+    }
+    Err(AppError(e))
+}
+
+#[derive(Debug, Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct AcceptTermsHttpRequest {
+    version: Option<String>,
+}
+
+async fn accept_terms_http(
+    State(ps): State<PresenceState>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    let req: AcceptTermsHttpRequest = if body.is_empty() {
+        AcceptTermsHttpRequest::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(r) => r,
+            Err(_) => {
+                return Ok((
+                    StatusCode::BAD_REQUEST,
+                    Json(json!({ "error": "invalid JSON" })),
+                )
+                    .into_response());
+            }
+        }
+    };
+    let version = req
+        .version
+        .as_deref()
+        .unwrap_or(crate::moderation::CURRENT_TERMS_VERSION);
+    let me = st.storage.ensure_user(&sub).await?;
+    let updated = match st.storage.accept_terms(&me.usr_id, version).await {
+        Ok(Some(u)) => u,
+        Ok(None) => return Err(AppError(anyhow::anyhow!("user row vanished"))),
+        Err(e) => return room_fault_response(e),
+    };
+    Ok(Json(me_json(st, &updated).await?).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct BlockUserHttpRequest {
+    user: String,
+}
+
+async fn list_blocks_http(
+    State(ps): State<PresenceState>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    let blocked = match st.storage.get_user_by_sub(&sub).await? {
+        Some(me) => st.storage.list_blocked_users(&me.usr_id).await?,
+        None => Vec::new(),
+    };
+    Ok(Json(json!({ "blockedUsers": blocked })).into_response())
+}
+
+async fn block_user_http(
+    State(ps): State<PresenceState>,
+    headers: HeaderMap,
+    Json(req): Json<BlockUserHttpRequest>,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    let me = st.storage.ensure_user(&sub).await?;
+    let Some(target) = st
+        .storage
+        .resolve_room_account(&req.user, &me.usr_id)
+        .await?
+        .filter(|u| u.account_type == "user")
+    else {
+        return Ok((StatusCode::NOT_FOUND, Json(json!({ "error": "not found" }))).into_response());
+    };
+    let blocked = match st.storage.block_user(&me.usr_id, &target.usr_id).await {
+        Ok(b) => b,
+        Err(e) => return room_fault_response(e),
+    };
+    ps.hub.bump_memberships();
+    ps.hub.notify_mailbox();
+    Ok((StatusCode::CREATED, Json(blocked)).into_response())
+}
+
+async fn unblock_user_http(
+    State(ps): State<PresenceState>,
+    Path(user): Path<String>,
+    headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    let Some(me) = st.storage.get_user_by_sub(&sub).await? else {
+        return Ok(Json(json!({ "unblocked": false })).into_response());
+    };
+    let target_id = st
+        .storage
+        .resolve_room_account(&user, &me.usr_id)
+        .await?
+        .map(|u| u.usr_id)
+        .unwrap_or_else(|| user.trim().to_string());
+    let unblocked = st.storage.unblock_user(&me.usr_id, &target_id).await?;
+    if unblocked {
+        ps.hub.bump_memberships();
+        ps.hub.notify_mailbox();
+    }
+    Ok(Json(json!({ "unblocked": unblocked })).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct CreateReportHttpRequest {
+    target_kind: String,
+    room_id: Option<String>,
+    msg_id: Option<String>,
+    target_user: Option<String>,
+    reason: String,
+    detail: Option<String>,
+}
+
+async fn create_report_http(
+    State(ps): State<PresenceState>,
+    headers: HeaderMap,
+    Json(req): Json<CreateReportHttpRequest>,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    let sub = match require_user(st, &headers).await {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
+    let input = crate::storage::ReportInput {
+        target_kind: req.target_kind,
+        room_id: req.room_id,
+        msg_id: req.msg_id,
+        target_user: req.target_user,
+        reason: req.reason,
+        detail: req.detail,
+    };
+    let (report, created) = {
+        // Unison と同様に identity_gate(read) で退会処理・匿名化と直列化する。
+        let _read = ps.hub.identity_gate().read().await;
+        let caller = resolve_caller(&st.storage, &sub).await?;
+        match st
+            .storage
+            .create_abuse_report(&caller, &std::collections::BTreeSet::new(), input)
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return room_fault_response(e),
+        }
+    };
+    if created {
+        st.moderation.notify_report(&report);
+    }
+    Ok((
+        if created {
+            StatusCode::CREATED
+        } else {
+            StatusCode::OK
+        },
+        Json(json!({
+            "reportId": report.report_id,
+            "status": report.status,
+            "createdAt": report.created_at,
+            "duplicate": !created,
+        })),
+    )
+        .into_response())
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct AdminReportsQuery {
+    status: Option<String>,
+    limit: Option<usize>,
+}
+
+async fn admin_list_reports(
+    State(st): State<AppState>,
+    headers: HeaderMap,
+    Query(q): Query<AdminReportsQuery>,
+) -> Result<Response, AppError> {
+    if let Err(resp) = check_admin(&st, &headers) {
+        return Ok(*resp);
+    }
+    let reports = match st
+        .storage
+        .list_abuse_reports(q.status.as_deref(), q.limit.unwrap_or(50))
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return room_fault_response(e),
+    };
+    Ok(Json(json!({ "reports": reports })).into_response())
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct AdminUpdateReportRequest {
+    status: Option<String>,
+    #[serde(default, deserialize_with = "double_option")]
+    resolution_note: Option<Option<String>>,
+    #[serde(default)]
+    delete_message: bool,
+}
+
+async fn admin_update_report(
+    State(ps): State<PresenceState>,
+    Path(report_id): Path<String>,
+    headers: HeaderMap,
+    Json(req): Json<AdminUpdateReportRequest>,
+) -> Result<Response, AppError> {
+    let st = &ps.app;
+    if let Err(resp) = check_admin(st, &headers) {
+        return Ok(*resp);
+    }
+    let (report, message_deleted) = match st
+        .storage
+        .update_abuse_report(
+            &report_id,
+            crate::storage::ReportUpdate {
+                status: req.status,
+                resolution_note: req.resolution_note,
+                delete_message: req.delete_message,
+            },
+        )
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => return room_fault_response(e),
+    };
+    if message_deleted {
+        ps.hub.notify_mailbox();
+    }
+    Ok(Json(json!({ "report": report, "messageDeleted": message_deleted })).into_response())
 }
 
 #[derive(Debug, Deserialize)]
@@ -1387,6 +1667,7 @@ mod tests {
             settings: None,
             service: "chronista-hub".into(),
             version: "0.0.1".into(),
+            moderation: Default::default(),
         });
         (r, db)
     }

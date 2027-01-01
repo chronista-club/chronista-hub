@@ -173,6 +173,10 @@ FOR $tid IN $owner_targets {
     DELETE type::record('user', $tid);
 };
 DELETE user_persona WHERE usr_id = $usr;
+DELETE user_block WHERE blocker_user = $usr;
+DELETE user_block WHERE blocked_user = $usr;
+UPDATE abuse_report SET reporter_user = 'deleted' WHERE reporter_user = $usr;
+UPDATE abuse_report SET target_user = 'deleted' WHERE target_user = $usr;
 UPDATE field SET performer_users = array::filter(performer_users, |$u| $u != $usr) WHERE $usr IN performer_users;
 RETURN {
     status: 'deleted',

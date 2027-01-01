@@ -15,7 +15,38 @@ pub struct Config {
     pub web_transport_addr: Option<String>,
     pub federation_auth_required: bool,
     pub fields_ui_enabled: bool,
+    pub moderation: ModerationConfig,
     pub auth: AuthConfig,
+}
+
+#[derive(Clone)]
+pub struct ModerationConfig {
+    pub webhook_url: Option<String>,
+    pub blocked_terms: Vec<String>,
+    pub burst_limit: usize,
+}
+
+impl std::fmt::Debug for ModerationConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ModerationConfig")
+            .field(
+                "webhook_url",
+                &self.webhook_url.as_ref().map(|_| "<redacted>"),
+            )
+            .field("blocked_terms_count", &self.blocked_terms.len())
+            .field("burst_limit", &self.burst_limit)
+            .finish()
+    }
+}
+
+impl Default for ModerationConfig {
+    fn default() -> Self {
+        Self {
+            webhook_url: None,
+            blocked_terms: Vec::new(),
+            burst_limit: 20,
+        }
+    }
 }
 
 // 資格情報を Debug ログへ漏らさないよう、password は伏せる。
@@ -123,6 +154,25 @@ impl Config {
                 .ok()
                 .as_deref(),
         );
+        let moderation = ModerationConfig {
+            webhook_url: parse_moderation_webhook_url(
+                std::env::var("HUB_MODERATION_WEBHOOK_URL").ok().as_deref(),
+            ),
+            blocked_terms: std::env::var("HUB_CONTENT_FILTER_WORDS")
+                .ok()
+                .map(|s| {
+                    s.split(',')
+                        .map(str::trim)
+                        .filter(|w| !w.is_empty())
+                        .map(String::from)
+                        .collect()
+                })
+                .unwrap_or_default(),
+            burst_limit: std::env::var("HUB_MESSAGE_BURST_LIMIT")
+                .ok()
+                .and_then(|s| s.trim().parse::<usize>().ok())
+                .unwrap_or(20),
+        };
 
         let db_url = resolve_db_url(
             std::env::var("CHRONISTA_HUB_DB_URL").ok().as_deref(),
@@ -160,6 +210,7 @@ impl Config {
                 .filter(|s| !s.is_empty()),
             federation_auth_required,
             fields_ui_enabled,
+            moderation,
             auth: AuthConfig {
                 issuer,
                 jwks_url,
@@ -208,6 +259,28 @@ pub fn parse_fields_ui_enabled(value: Option<&str>) -> bool {
     value
         .map(str::trim)
         .is_some_and(|v| v.eq_ignore_ascii_case("true") || v == "1")
+}
+
+/// 通報 Webhook URL は `https://` またはローカル試験用の loopback `http://` のみ受理する。
+pub fn parse_moderation_webhook_url(value: Option<&str>) -> Option<String> {
+    let raw = value.map(str::trim).filter(|s| !s.is_empty())?;
+    let parsed = reqwest::Url::parse(raw).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let ok = match parsed.scheme() {
+        "https" => true,
+        "http" => matches!(host.as_str(), "127.0.0.1" | "localhost" | "::1" | "[::1]"),
+        _ => false,
+    };
+    if ok {
+        Some(raw.to_string())
+    } else {
+        tracing::warn!(
+            scheme = %parsed.scheme(),
+            host = %host,
+            "ignoring HUB_MODERATION_WEBHOOK_URL with disallowed scheme/host"
+        );
+        None
+    }
 }
 
 pub fn resolve_db_url(db_url: Option<&str>, db_path: Option<&str>) -> String {

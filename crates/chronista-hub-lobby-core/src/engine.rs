@@ -11,9 +11,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use chronista_hub_sdk::{
-    Audience, CreateFieldRequest, DiscoveredNode, FieldRecord, HumanSummary, MeProfile,
-    Organization, OrganizationDetail, PresenceDelta, PresenceKind, PresenceUpsertRequest, Room,
-    RoomDetail, RoomMessage, RoomStreamEvent, SdkError, UnisonAccountSession, UnisonFieldsSession,
+    Audience, BlockedUser, CreateFieldRequest, DiscoveredNode, FieldRecord, HumanSummary,
+    MeProfile, Organization, OrganizationDetail, PresenceDelta, PresenceKind,
+    PresenceUpsertRequest, ReportInput, ReportReceipt, Room, RoomDetail, RoomMessage,
+    RoomStreamEvent, SdkError, SenderKind, UnisonAccountSession, UnisonFieldsSession,
     UnisonFrontDoorSession, UnisonNodesSession, UnisonPresenceSession, UnisonPresenceSubscription,
     UnisonRoomSubscription, UnisonRoomsSession, Visibility,
 };
@@ -200,6 +201,8 @@ type Reply<T> = oneshot::Sender<Result<T, LobbyError>>;
 enum Command {
     Refresh(Reply<()>),
     SetMe(Box<MeProfile>, Reply<()>),
+    UserBlocked(BlockedUser, Reply<()>),
+    UserUnblocked(String, Reply<()>),
     SetPresence(Option<DesiredPresence>, bool, Reply<()>),
     SelectRoom(Option<String>, Reply<()>),
     MarkRead(u64, Reply<u64>),
@@ -330,6 +333,42 @@ impl LobbyEngine {
         self.request(|r| Command::SetMe(Box::new(me.clone()), r))
             .await?;
         Ok(me)
+    }
+
+    /// Accept the current Terms of Use / EULA (protocol 0.21.0, STORE-2).
+    pub async fn accept_terms(&self, version: Option<&str>) -> Result<MeProfile, LobbyError> {
+        let me = self.link()?.account.accept_terms(version).await?;
+        self.request(|r| Command::SetMe(Box::new(me.clone()), r))
+            .await?;
+        Ok(me)
+    }
+
+    /// Block a user bidirectionally and immediately strip their messages/presence from snapshot.
+    pub async fn block_user(&self, user: &str) -> Result<BlockedUser, LobbyError> {
+        let blocked = self.link()?.account.block_user(user).await?;
+        self.request(|r| Command::UserBlocked(blocked.clone(), r))
+            .await?;
+        let _ = self.refresh().await;
+        Ok(blocked)
+    }
+
+    /// Unblock a previously blocked user and refresh active room/presence.
+    pub async fn unblock_user(&self, user: &str) -> Result<bool, LobbyError> {
+        let unblocked = self.link()?.account.unblock_user(user).await?;
+        self.request(|r| {
+            Command::UserUnblocked(user.trim().trim_start_matches('@').to_string(), r)
+        })
+        .await?;
+        let _ = self.refresh().await;
+        Ok(unblocked)
+    }
+
+    pub async fn list_blocked_users(&self) -> Result<Vec<BlockedUser>, LobbyError> {
+        Ok(self.link()?.account.list_blocked_users().await?)
+    }
+
+    pub async fn report_content(&self, input: &ReportInput) -> Result<ReportReceipt, LobbyError> {
+        Ok(self.link()?.account.report_content(input).await?)
     }
 
     /// Deletes the caller's Hub account and user data on the server (preserving shared Creo ID).
@@ -562,6 +601,7 @@ struct State {
     discovered_nodes: Vec<DiscoveredNode>,
     room_machines: BTreeMap<String, Vec<String>>,
     field_records: Vec<FieldRecord>,
+    blocked_users: Vec<BlockedUser>,
     front_door_show_presence: Option<bool>,
     roster: Roster,
     desired: Option<DesiredPresence>,
@@ -721,6 +761,7 @@ impl Actor {
                 &s.field_records,
                 &s.roster.fields(),
             ),
+            blocked_users: s.blocked_users.clone(),
             my_presence: s.desired.clone(),
             front_door_show_presence: s.front_door_show_presence,
             active_room: s.buffer.as_ref().map(RoomBuffer::view),
@@ -888,9 +929,14 @@ impl Actor {
                 Ok(()) => {}
                 Err(e) if is_revocation(&e) => self.purge_room(&room, false).await,
                 Err(e @ LobbyError::Transport(_)) => return Err(e),
-                Err(e) => self.emit(LobbyEvent::Error {
-                    message: e.to_string(),
-                }),
+                Err(e) => {
+                    if let Some(b) = self.state.buffer.as_mut() {
+                        b.subscribed = false;
+                    }
+                    self.emit(LobbyEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
             }
         }
         *self.link_slot.write().unwrap_or_else(|p| p.into_inner()) = Some(link);
@@ -953,6 +999,9 @@ impl Actor {
             Some(fields) => fields.list_fields(None).await.unwrap_or_default(),
             None => Vec::new(),
         };
+        if let Ok(list) = link.account.list_blocked_users().await {
+            self.state.blocked_users = list;
+        }
         self.state.front_door_show_presence = match (
             &link.front_door,
             self.state.me.as_ref().and_then(|m| m.handle.as_deref()),
@@ -1050,36 +1099,27 @@ impl Actor {
         }
     }
 
-    /// 保存済み既読カーソルを after_seq にして購読を開く。既存バッファは保ったまま重複なく統合する。
+    /// 保存済み既読カーソルを after_seq にして購読を開く。
+    /// 再接続時も切断中のブロック反映を落とさないよう、サーバー側のフィルタ済み履歴からバッファを再構築する。
     async fn subscribe_room(&mut self, link: &Link, room: &str) -> Result<(), LobbyError> {
         let usr = self.usr_id().ok_or(LobbyError::Offline)?;
         let cursor = self.cfg.cursors.get(&usr, room)?.unwrap_or(0);
-        let mut buffer = match self.state.buffer.take() {
-            Some(b) if b.room_id == room => b,
-            _ => RoomBuffer::new(room.to_string(), cursor),
-        };
-        buffer.read_seq = buffer.read_seq.max(cursor);
-        buffer.subscribed = false;
-        let fresh = buffer.messages.is_empty();
-        self.state.buffer = Some(buffer);
+        let mut buffer = RoomBuffer::new(room.to_string(), cursor);
         self.room_sub = None;
-        if fresh && cursor > 0 && self.cfg.history_page > 0 {
+        if cursor > 0 && self.cfg.history_page > 0 {
             let history = self.cfg.history_page;
             let page = link
                 .rooms
                 .list_messages(room, cursor.saturating_sub(history as u64), history)
                 .await?;
-            if let Some(b) = self.state.buffer.as_mut() {
-                page.messages.into_iter().for_each(|m| b.merge(m));
-            }
+            page.messages.into_iter().for_each(|m| buffer.merge(m));
         }
         let (snapshot, sub) =
             UnisonRoomSubscription::subscribe(&link.client, room, Some(cursor)).await?;
-        if let Some(b) = self.state.buffer.as_mut() {
-            snapshot.messages.into_iter().for_each(|m| b.merge(m));
-            b.observe_last_seq(snapshot.last_seq);
-            b.subscribed = true;
-        }
+        snapshot.messages.into_iter().for_each(|m| buffer.merge(m));
+        buffer.observe_last_seq(snapshot.last_seq);
+        buffer.subscribed = true;
+        self.state.buffer = Some(buffer);
         self.room_sub = Some(sub);
         Ok(())
     }
@@ -1111,9 +1151,14 @@ impl Actor {
             match self.sync_lists(&link).await {
                 Ok(()) => self.publish(),
                 Err(e @ LobbyError::Transport(_)) => self.link_lost(e.to_string()).await,
-                Err(e) => self.emit(LobbyEvent::Error {
-                    message: e.to_string(),
-                }),
+                Err(e) => {
+                    if let Some(b) = self.state.buffer.as_mut() {
+                        b.subscribed = false;
+                    }
+                    self.emit(LobbyEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
             }
         }
         self.emit(LobbyEvent::RoomRevoked {
@@ -1168,12 +1213,38 @@ impl Actor {
         match event {
             Ok(Some(RoomStreamEvent::Snapshot(s))) => {
                 if let Some(b) = self.state.buffer.as_mut() {
-                    s.messages.into_iter().for_each(|m| b.merge(m));
+                    let blocked = &self.state.blocked_users;
+                    s.messages
+                        .into_iter()
+                        .filter(|m| {
+                            !(m.sender_kind == SenderKind::Human
+                                && blocked.iter().any(|u| u.usr_id == m.sender_id))
+                        })
+                        .for_each(|m| b.merge(m));
                     b.observe_last_seq(s.last_seq);
                 }
                 self.publish();
             }
+            Ok(Some(RoomStreamEvent::VisibilityChanged { .. })) => {
+                if let Some(room) = self.state.selected.clone() {
+                    let _ = self.select_room(Some(room)).await;
+                } else if let Some(link) = self.online_link()
+                    && let Ok(list) = link.account.list_blocked_users().await
+                {
+                    self.state.blocked_users = list;
+                }
+                self.publish();
+            }
             Ok(Some(RoomStreamEvent::Message(m))) => {
+                if m.sender_kind == SenderKind::Human
+                    && self
+                        .state
+                        .blocked_users
+                        .iter()
+                        .any(|u| u.usr_id == m.sender_id)
+                {
+                    return;
+                }
                 if let Some(b) = self.state.buffer.as_mut() {
                     b.merge((*m).clone());
                 }
@@ -1227,6 +1298,39 @@ impl Actor {
             }
             Command::SetMe(me, reply) => {
                 self.state.me = Some(*me);
+                self.publish();
+                let _ = reply.send(Ok(()));
+            }
+            Command::UserBlocked(blocked, reply) => {
+                if !self
+                    .state
+                    .blocked_users
+                    .iter()
+                    .any(|u| u.usr_id == blocked.usr_id)
+                {
+                    self.state.blocked_users.insert(0, blocked.clone());
+                }
+                if let Some(b) = self.state.buffer.as_mut() {
+                    b.messages.retain(|_, m| {
+                        !(m.sender_kind == SenderKind::Human && m.sender_id == blocked.usr_id)
+                    });
+                }
+                self.state.roster.remove_by_owner(&blocked.usr_id);
+                if self.online_link().is_some()
+                    && let Some(room) = self.state.selected.clone()
+                {
+                    let _ = self.select_room(Some(room)).await;
+                }
+                self.publish();
+                let _ = reply.send(Ok(()));
+            }
+            Command::UserUnblocked(target, reply) => {
+                self.state
+                    .blocked_users
+                    .retain(|u| u.usr_id != target && u.handle.as_deref() != Some(target.as_str()));
+                if let Some(room) = self.state.selected.clone() {
+                    let _ = self.select_room(Some(room)).await;
+                }
                 self.publish();
                 let _ = reply.send(Ok(()));
             }
@@ -1403,6 +1507,9 @@ impl Actor {
             self.state.buffer = Some(RoomBuffer::new(room, read));
             return Ok(());
         };
+        if let Ok(list) = link.account.list_blocked_users().await {
+            self.state.blocked_users = list;
+        }
         match self.subscribe_room(&link, &room).await {
             Ok(()) => Ok(()),
             Err(e) if is_revocation(&e) => {
