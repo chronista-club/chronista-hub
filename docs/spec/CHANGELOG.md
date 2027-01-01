@@ -6,6 +6,7 @@
 
 ### Changed
 
+- App Store 提出準備（`STORE-3` / `STORE-4` / `M-6`）: iOS / visionOS 両ターゲットに `PrivacyInfo.xcprivacy`（`NSPrivacyTracking = false`、収集データ 4 種、`NSPrivacyAccessedAPICategoryFileTimestamp` 理由コード `C617.1`）を追加し、`scripts/build-apple-app.sh` の `verify_plist` でバンドル同梱と値を検証。Apple アプリのログイン画面・オンボーディング・`⋯` メニュー・プロフィールシートからプライバシーポリシー（`https://hub.anycreative.tech/privacy`）とサポート（`https://hub.anycreative.tech/support`）へ直接遷移可能にし、ポータル `apps/site/src/content/hub.ts` に外部委託先（Auth0 / Cloudflare）・保持期間・初期在席既定・SEC-1 後の認可定義・端末別カーソル・アカウント削除案内を反映。Unison protocol・REST・DB は不変。
 - v1.0 セキュリティ強化（SEC-1〜SEC-4、migration `022_room_machine_owner.surql`・forward-only / 冪等）:
   - **SEC-1**: Room の認可から `room_machine` 単体バイパスを撤去し、active な直接 / Org membership を必須化。除名・退出トランザクションで対象個人が所有する `room_machine` を連動削除（Org 所有 Machine は保持）。Machine 名義の `SendMessage` / `DeleteMessage` でも `owner_user` 一致を検証。
   - **SEC-2**: Org Room の直接 `owner` 権限に現在の Org active membership を必須化し（`cancel_invite` を含む）、`022` で孤立した Org Room 直接 `owner` 行を掃除（外部ゲスト `member` と独立 Room は保持）。Org 除名・退出時に配下 Org Room の直接 `room_member` / `room_invite` も連動削除。Room 自動削除を独立 Room の本人退出時のみに限定。

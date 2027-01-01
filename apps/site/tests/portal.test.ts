@@ -42,8 +42,8 @@ describe('Chronista Hub portal content & App Store review invariants', () => {
     )
   })
 
-  test('documents Creo ID PKCE auth, @handle/presence visibility, zero device sensor permissions, and account deletion in JA and EN', () => {
-    expect(hubPortal.privacy.permissions.length).toBeGreaterThanOrEqual(5)
+  test('documents Creo ID PKCE auth, @handle/presence visibility, zero device sensor permissions, processors/retention, and account deletion in JA and EN', () => {
+    expect(hubPortal.privacy.permissions.length).toBeGreaterThanOrEqual(6)
     const joinedJa = hubPortal.privacy.permissions
       .map((p) => `${p.title.ja} ${p.purpose.ja} ${p.detail.ja}`)
       .join(' ')
@@ -56,12 +56,21 @@ describe('Chronista Hub portal content & App Store review invariants', () => {
     expect(joinedJa).toContain('@handle')
     expect(joinedJa).toContain('カメラ')
     expect(joinedJa).toContain('要求しません')
+    expect(joinedJa).toContain('Auth0')
+    expect(joinedJa).toContain('Cloudflare')
+    expect(joinedJa).toContain('保持期間')
+    expect(joinedJa).toContain('端末ごとの未読カーソル')
     expect(joinedJa).toContain('削除')
 
     expect(joinedEn).toContain('Creo ID')
     expect(joinedEn).toContain('PKCE')
     expect(joinedEn).toContain('@handle')
     expect(joinedEn).toContain('zero permissions')
+    expect(joinedEn).toContain('Auth0')
+    expect(joinedEn).toContain('Cloudflare')
+    expect(joinedEn).toContain('Retention')
+    expect(joinedEn).toContain('per-device read cursors')
+    expect(joinedEn).not.toContain('read cursors across your devices')
     expect(joinedEn).toContain('deletion')
   })
 })

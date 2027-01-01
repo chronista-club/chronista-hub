@@ -1786,6 +1786,19 @@ final class HubStoreTests: XCTestCase {
         store2.shutdownOverride = nil
         await store2.shutdown()
     }
+
+    func testPrivacyAndSupportURLsAreCanonicalAndPassExternalURLValidator() throws {
+        XCTAssertEqual(HubStore.privacyPolicyURL, "https://hub.anycreative.tech/privacy")
+        XCTAssertEqual(HubStore.supportURL, "https://hub.anycreative.tech/support")
+        XCTAssertEqual(
+            try checkAppleExternalUrl(url: HubStore.privacyPolicyURL),
+            "https://hub.anycreative.tech/privacy"
+        )
+        XCTAssertEqual(
+            try checkAppleExternalUrl(url: HubStore.supportURL),
+            "https://hub.anycreative.tech/support"
+        )
+    }
 }
 
 private extension AppleHostState {

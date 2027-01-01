@@ -144,6 +144,35 @@ struct OnboardingHandleView: View {
                         }
                         .buttonStyle(.plain)
                         .disabled(store.isLoggingOut)
+
+                        HStack(spacing: 12) {
+                            Button {
+                                store.openPrivacyPolicyInBrowser()
+                            } label: {
+                                Text("プライバシー")
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textTertiary)
+                                    .frame(minHeight: CreoUITokens.layoutTargetTap)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+
+                            Text("·")
+                                .creoText(.bodyCaption)
+                                .foregroundStyle(theme.textTertiary)
+                                .accessibilityHidden(true)
+
+                            Button {
+                                store.openSupportInBrowser()
+                            } label: {
+                                Text("サポート")
+                                    .creoText(.bodyCaption)
+                                    .foregroundStyle(theme.textTertiary)
+                                    .frame(minHeight: CreoUITokens.layoutTargetTap)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
                     }
                 }
                 .frame(maxWidth: 420, alignment: .leading)

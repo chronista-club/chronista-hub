@@ -77,7 +77,29 @@ verify_plist() {
         echo "error: ${label} CFBundleShortVersionString='${short_ver}' (expected '${CARGO_VERSION}')" >&2
         exit 1
     fi
-    echo "==> Verified ${label} Info.plist (Bundle ID=${bundle_id}, Version=${short_ver}, NonExemptEncryption=${exempt})"
+    local app_dir
+    app_dir="$(dirname "${plist_path}")"
+    local privacy_path="${app_dir}/PrivacyInfo.xcprivacy"
+    if [[ ! -f "${privacy_path}" ]]; then
+        echo "error: Missing PrivacyInfo.xcprivacy at ${privacy_path} (${label})" >&2
+        exit 1
+    fi
+    plutil -lint "${privacy_path}" >/dev/null
+    local tracking
+    tracking="$(/usr/libexec/PlistBuddy -c "Print :NSPrivacyTracking" "${privacy_path}")"
+    if [[ "${tracking}" != "false" ]]; then
+        echo "error: ${label} NSPrivacyTracking='${tracking}' (expected 'false')" >&2
+        exit 1
+    fi
+    local api_type
+    api_type="$(/usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes:0:NSPrivacyAccessedAPIType" "${privacy_path}")"
+    local api_reason
+    api_reason="$(/usr/libexec/PlistBuddy -c "Print :NSPrivacyAccessedAPITypes:0:NSPrivacyAccessedAPITypeReasons:0" "${privacy_path}")"
+    if [[ "${api_type}" != "NSPrivacyAccessedAPICategoryFileTimestamp" ]] || [[ "${api_reason}" != "C617.1" ]]; then
+        echo "error: ${label} PrivacyInfo.xcprivacy FileTimestamp declaration mismatch (${api_type} / ${api_reason})" >&2
+        exit 1
+    fi
+    echo "==> Verified ${label} Info.plist & PrivacyInfo.xcprivacy (Bundle ID=${bundle_id}, Version=${short_ver}, NonExemptEncryption=${exempt}, Tracking=${tracking}, API=${api_type}:${api_reason})"
 }
 
 # 3. Build & verify iOS Simulator (including ChronistaHubTests compile check)

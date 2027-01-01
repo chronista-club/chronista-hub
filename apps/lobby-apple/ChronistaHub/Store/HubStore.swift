@@ -1386,9 +1386,30 @@ public final class HubStore: ObservableObject {
         }
     }
 
+    public static let privacyPolicyURL = "https://hub.anycreative.tech/privacy"
+    public static let supportURL = "https://hub.anycreative.tech/support"
+
     public func openSettingsInBrowser() {
         do {
             let validated = try checkAppleExternalUrl(url: controller.settingsUrl())
+            guard let url = URL(string: validated) else { return }
+            UIApplication.shared.open(url)
+        } catch {
+            reportError(error)
+        }
+    }
+
+    public func openPrivacyPolicyInBrowser() {
+        openValidatedExternalURL(Self.privacyPolicyURL)
+    }
+
+    public func openSupportInBrowser() {
+        openValidatedExternalURL(Self.supportURL)
+    }
+
+    private func openValidatedExternalURL(_ raw: String) {
+        do {
+            let validated = try checkAppleExternalUrl(url: raw)
             guard let url = URL(string: validated) else { return }
             UIApplication.shared.open(url)
         } catch {
