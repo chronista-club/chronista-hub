@@ -1,5 +1,5 @@
 // ============================================================================
-// Chronista Hub — Node Tree Spec v0.3
+// Chronista Hub — Node Tree Spec v0.5.0
 // ----------------------------------------------------------------------------
 // Creo ID / 各 product 横断の stateful resource meta-registry 仕様。
 // v0.2 は v0.1 の self-review (gap G1-G14) を踏まえた enrichment。
@@ -141,7 +141,8 @@ handle-namespace {
     style "shared"
     differentiator-field "account_type"
 
-    reserved-handles  "chronista-club" "chronista" "creo-memories" "creo" "vantage-point" "vp" "cplp" "fleetstage" "fleetflow" "gfp" "go-fast-packing" "chronista-hub"
+    // "chronista-club" は migration 017_public_hub_front_door.surql で公式の団体へ解放済み（予約対象は残り 11 件）。
+    reserved-handles  "chronista" "creo-memories" "creo" "vantage-point" "vp" "cplp" "fleetstage" "fleetflow" "gfp" "go-fast-packing" "chronista-hub"
 }
 
 // ============================================================================
@@ -231,11 +232,15 @@ api {
 
     egress-read {
         endpoint "GET /users/{handle}"                         auth="user-jwt-or-public"
+        // 未実装（将来予定）。現行の resource 読取は GET /v1/tree/{handle}・GET /v1/tree/{handle}/{*path}・GET /v1/resources/{id}。
         endpoint "GET /users/{handle}/{product}"               auth="user-jwt-or-public"
+        // 未実装（将来予定）。現行は GET /v1/tree/{handle}/{*path}・GET /v1/resources/{id}。
         endpoint "GET /users/{handle}/{product}/{type}/{id}"   auth="user-jwt-or-public"
         endpoint "GET /apps"                                   auth="public"
+        // 未実装（将来予定）。現行の /v1/apps/{app_id} は登録・更新の PUT のみ（取得は GET /v1/apps および GET /v1/apps/{app_id}/manifest）。
         endpoint "GET /apps/{app_id}"                          auth="public"
         endpoint "GET /apps/{app_id}/manifest"                 auth="public"
+        // 未実装（将来予定）
         endpoint "GET /search"                                 auth="user-jwt-or-public" {
             param "q"       required=#true
             param "type"    multiple=#true
@@ -243,6 +248,7 @@ api {
             param "product"
             param "search-mode" enum-values= "keyword" "semantic" "hybrid" default="hybrid"
         }
+        // 未実装（将来予定）。アプリ一覧は GET /v1/apps。
         endpoint "GET /products"                               auth="public"
     }
 
@@ -287,6 +293,7 @@ api {
         membership-change "Presence 購読者の groups を再取得し removed を配信。 未承認招待は権限なし"
     }
 
+    // 未実装（将来予定）。現行は SSE（GET /v1/presence/events 等）および Unison 購読を使用。
     egress-push {
         endpoint "POST /subscriptions"                         auth="user-jwt"
         endpoint "DELETE /subscriptions/{id}"                  auth="user-jwt"
@@ -370,6 +377,7 @@ sync-protocol {
         dlq-on-exhaustion         #true
     }
 
+    // 未実装（将来予定）
     replay {
         bootstrap-endpoint        "POST /v1/events/replay"
         per-resource-endpoint     "GET /v1/users/{handle}/{product}/{type}/{id}/history"
@@ -423,6 +431,7 @@ event-schema {
 
 tombstone-policy {
     default-retention "indefinite"
+    // 未実装（将来予定）。Hub アカウント・データ削除は DELETE /v1/me（account.DeleteAccount, protocol 0.20.0）で提供中。
     purge-endpoint "POST /v1/resources/{id}/purge"
     purge-confirmation "2-step"
     cascade-mode "retain-orphan"
@@ -437,6 +446,7 @@ tombstone-policy {
 
 gdpr {
     right-to-be-forgotten {
+        // 未実装（将来予定）。現行の Hub アカウント削除は DELETE /v1/me（account.DeleteAccount, protocol 0.20.0）。
         endpoint "POST /v1/users/{handle}/gdpr-purge"
         sla-days 30
         user-record-tombstone-retention-days 180
@@ -479,6 +489,7 @@ auth {
         phase "2"
     }
 
+    // 未実装（将来予定）
     introspection-endpoint "POST /v1/oauth/introspect"
     revocation-list-fetch-interval-seconds 60
     jwks-cache-ttl-seconds 300
@@ -499,6 +510,7 @@ auth {
     }
 
     least-privilege-rule "declare-only-what-you-emit"
+    // 未実装（将来予定）
     scope-discovery-endpoint "GET /v1/scopes"
 }
 
@@ -524,7 +536,9 @@ product-manifest {
         on-jwks-uri-change "key-rotation-audit"
     }
 
+    // 現行実装は PUT /v1/apps/{app_id}（POST /v1/apps は未実装）。
     registration-endpoint   "POST /v1/apps"
+    // 未実装（将来予定）
     deregistration-endpoint "POST /v1/apps/{app_id}/deregister"
     tombstone-retention-days 90
 }
@@ -541,6 +555,7 @@ observability {
     }
 
     metrics {
+        // 未実装（将来予定）
         endpoint "GET /metrics"
         format   "prometheus"
         auth     "admin-or-internal"

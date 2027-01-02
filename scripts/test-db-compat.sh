@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# SDK の接続可否だけでなく、同じ API / recovery テストを両 server に対して走らせる。
+# SDK の接続可否だけでなく、同じ API / recovery テストを SurrealDB 4.1.5 server に対して走らせる。
 # DB はこの script が作る loopback の使い捨て memory instance のみ。
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -13,11 +13,8 @@ cleanup() {
 }
 trap cleanup EXIT
 
-for version in 3.3.4 4.0.0; do
+for version in 4.1.5; do
   image="docker.io/surrealdb/surrealdb:v$version"
-  if [[ "$version" == 4.0.0 ]]; then
-    image="docker.io/surrealdb/surrealdb@sha256:c35893410644e65fa90aa1bef446ac9cb0a0c2733b9d405ce3eb56754b85c330"
-  fi
   CONTAINER=$("$ENGINE" run -d --name "hub-compat-${version//./-}-$$" -p 127.0.0.1::8000 "$image" \
     start --user root --pass root memory)
   port=$("$ENGINE" port "$CONTAINER" 8000/tcp | sed -n 's/^127\.0\.0\.1://p')
@@ -38,7 +35,7 @@ for version in 3.3.4 4.0.0; do
   CHRONISTA_HUB_SURREAL_TEST_USERNAME=root CHRONISTA_HUB_SURREAL_TEST_PASSWORD=root \
     cargo test --locked -p chronista-hub-server \
     --test db_connect --test db_resilience --test apps --test integration --test orgs \
-    --test relay --test settings --test start --test users --test rooms --test room_mailbox --test presence --test unison_lobby --test front_door --test account_web --test persona --test web_shell --test principal_bounds --test unison_ws --test fields -- --test-threads=1
+    --test relay --test settings --test start --test users --test rooms --test room_mailbox --test presence --test unison_lobby --test front_door --test account_web --test persona --test web_shell --test principal_bounds --test unison_ws --test fields --test moderation -- --test-threads=1
   cleanup
   CONTAINER=""
 done
