@@ -27,11 +27,11 @@ struct RoomDetailSheet: View {
                 }
             }
             .background(theme.surfaceBgBase)
-            .navigationTitle("詳細")
+            .navigationTitle("Details")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("閉じる") {
+                    Button("Close") {
                         dismiss()
                     }
                 }
@@ -42,11 +42,11 @@ struct RoomDetailSheet: View {
     private func noticeBanner(_ item: HubNotice) -> some View {
         let isError = item.tone == .error
         return HStack(spacing: CreoUITokens.spacingS) {
-            Text(item.text)
+            Text(verbatim: item.text)
                 .creoText(.bodyHelper)
                 .foregroundStyle(isError ? theme.semanticErrorText : theme.semanticInfoText)
             Spacer()
-            CreoButton("閉じる", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                 store.notice = nil
             }
         }
@@ -58,32 +58,32 @@ struct RoomDetailSheet: View {
     private var membersSection: some View {
         CreoCard(variant: .default, padding: .m) {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                Text("メンバー")
+                Text("Members")
                     .creoText(.titleCard)
                     .foregroundStyle(theme.textPrimary)
 
                 let members = store.hostState.activeRoomDetail?.members ?? []
                 if members.isEmpty {
-                    Text("読み込み中…")
+                    Text("Loading…")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     ForEach(members, id: \.memberUser) { member in
                         HStack {
-                            Text(HubDisplayNames.member(member, me: store.me))
+                            Text(verbatim: HubDisplayNames.member(member, me: store.me))
                                 .creoText(.bodyHelper)
                                 .foregroundStyle(theme.textPrimary)
                             Spacer()
-                            CreoBadge(member.role, variant: .neutral, size: .s)
+                            CreoBadge(HubDisplayNames.role(member.role), variant: .neutral, size: .s)
                         }
                     }
                 }
 
                 HStack(spacing: CreoUITokens.spacingXs) {
-                    CreoTextField("@handle を招待", text: $store.roomInviteDraft, size: .s)
+                    CreoTextField(String(localized: "Invite @handle"), text: $store.roomInviteDraft, size: .s)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    CreoButton("招待", variant: .secondary, size: .s) {
+                    CreoButton(String(localized: "Invite"), variant: .secondary, size: .s) {
                         store.inviteRoomMember()
                     }
                 }
@@ -94,24 +94,24 @@ struct RoomDetailSheet: View {
     private var machinesSection: some View {
         CreoCard(variant: .default, padding: .m) {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                Text("参加中の Machines")
+                Text("Enrolled Machines")
                     .creoText(.titleCard)
                     .foregroundStyle(theme.textPrimary)
 
                 let machines = store.hostState.activeRoomDetail?.machines ?? []
                 let machineHandles = store.hostState.activeRoomDetail?.machineHandles ?? [:]
                 if machines.isEmpty {
-                    Text("登録された Machine はありません")
+                    Text("No enrolled Machines")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     ForEach(machines, id: \.self) { nodeId in
                         HStack {
-                            Text(HubDisplayNames.enrolledMachine(nodeId, machineHandles: machineHandles))
+                            Text(verbatim: HubDisplayNames.enrolledMachine(nodeId, machineHandles: machineHandles))
                                 .creoText(.bodyHelper)
                                 .foregroundStyle(theme.textPrimary)
                             Spacer()
-                            CreoButton("外す", variant: .ghost, size: .s) {
+                            CreoButton(String(localized: "Remove"), variant: .ghost, size: .s) {
                                 store.removeMachineFromActiveRoom(nodeId)
                             }
                         }
@@ -124,7 +124,7 @@ struct RoomDetailSheet: View {
                             Button {
                                 store.addMachineToActiveRoom(machine.id)
                             } label: {
-                                Text("+ \(machine.name ?? machine.id)")
+                                Text(verbatim: "+ \(machine.name ?? machine.id)")
                                     .font(.system(size: CreoUITokens.typographySizeXs, weight: .medium))
                                     .foregroundStyle(theme.brandPrimary)
                                     .padding(.horizontal, 10)
@@ -141,7 +141,7 @@ struct RoomDetailSheet: View {
                     CreoTextField("nd_...", text: $store.machineNodeDraft, size: .s)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
-                    CreoButton("追加", variant: .secondary, size: .s) {
+                    CreoButton(String(localized: "Add"), variant: .secondary, size: .s) {
                         store.addMachineToActiveRoom(store.machineNodeDraft)
                     }
                 }
@@ -157,7 +157,7 @@ struct RoomDetailSheet: View {
         return Button(role: .destructive) {
             showLeaveConfirm = true
         } label: {
-            Text("この Channel から退出")
+            Text("Leave Channel")
                 .font(.system(size: CreoUITokens.typographySizeM, weight: .semibold))
                 .foregroundStyle(theme.semanticErrorText)
                 .frame(maxWidth: .infinity, minHeight: 46)
@@ -171,12 +171,12 @@ struct RoomDetailSheet: View {
         .buttonStyle(.plain)
         .confirmationDialog(
             isSoleIndependent
-                ? "この Channel と全メッセージを削除して退出しますか？"
-                : "この Channel から退出しますか？",
+                ? String(localized: "Delete this Channel and all messages and leave?")
+                : String(localized: "Leave this Channel?"),
             isPresented: $showLeaveConfirm,
             titleVisibility: .visible
         ) {
-            Button(isSoleIndependent ? "削除して退出" : "退出する", role: .destructive) {
+            Button(isSoleIndependent ? String(localized: "Delete & Leave") : String(localized: "Leave"), role: .destructive) {
                 Task {
                     let left = await store.leaveActiveRoom()
                     if left {
@@ -184,12 +184,12 @@ struct RoomDetailSheet: View {
                     }
                 }
             }
-            Button("キャンセル", role: .cancel) {}
+            Button("Cancel", role: .cancel) {}
         } message: {
             Text(
                 isSoleIndependent
-                    ? "他にメンバーがいないため、退出すると Channel とすべてのメッセージが完全に削除され、元に戻せません。"
-                    : "退出すると、再招待されるまでこの Channel の履歴を閲覧・投稿できません。"
+                    ? String(localized: "Because there are no other members, leaving will permanently delete this Channel and all its messages. This cannot be undone.")
+                    : String(localized: "After leaving, you won't be able to view or post in this Channel until you are invited again.")
             )
         }
     }

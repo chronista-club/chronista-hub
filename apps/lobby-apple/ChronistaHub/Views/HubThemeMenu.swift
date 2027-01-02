@@ -14,7 +14,7 @@ struct HubThemeMenu: View {
         CreoMenu {
             HStack(spacing: CreoUITokens.spacingXs) {
                 CreoIcon(.palette, size: CreoUITokens.typographyIconXs)
-                Text(selection.label)
+                Text(verbatim: selection.label)
                     .creoText(.bodyCaption)
                     .lineLimit(1)
             }
@@ -23,26 +23,26 @@ struct HubThemeMenu: View {
             .frame(minWidth: CreoUITokens.layoutTargetTap, minHeight: CreoUITokens.layoutTargetTap)
             .contentShape(Rectangle())
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel("テーマ")
+            .accessibilityLabel("Theme")
             .accessibilityValue(selection.label)
-            .accessibilityHint("外観モードとスタイルを切り替えます")
+            .accessibilityHint("Switch appearance mode and style")
         } content: {
-            Picker("外観モード", selection: Binding(
+            Picker("Appearance", selection: Binding(
                 get: { store.currentThemeSelection.mode },
                 set: { store.setThemeMode($0) }
             )) {
                 ForEach(HubThemeMode.allCases) { mode in
-                    Text(mode.label).tag(mode)
+                    Text(verbatim: mode.label).tag(mode)
                 }
             }
             .pickerStyle(.inline)
 
-            Picker("テーマ", selection: Binding(
+            Picker("Theme", selection: Binding(
                 get: { store.currentThemeSelection.family },
                 set: { store.setThemeFamily($0) }
             )) {
                 ForEach(HubThemeFamily.allCases) { family in
-                    Text(family.label).tag(family)
+                    Text(verbatim: family.label).tag(family)
                 }
             }
             .pickerStyle(.inline)

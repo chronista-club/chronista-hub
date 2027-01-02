@@ -16,42 +16,42 @@ struct ReportContentSheet: View {
                     Divider().overlay(theme.surfaceBorderSubtle)
                 }
                 Form {
-                    Section("通報対象") {
+                    Section("Target") {
                         switch target {
                         case .message(_, let msgId, let senderLabel, let excerpt, _):
-                            Text("メッセージ: \(senderLabel)")
+                            Text("Message: \(senderLabel)")
                                 .creoText(.bodyHelper)
                             if let excerpt, !excerpt.isEmpty {
-                                Text(excerpt)
+                                Text(verbatim: excerpt)
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textSecondary)
                                     .lineLimit(3)
                             }
-                            Text("ID: \(msgId)")
+                            Text(verbatim: "ID: \(msgId)")
                                 .font(.system(size: CreoUITokens.typographySizeXs, design: .monospaced))
                                 .foregroundStyle(theme.textTertiary)
                         case .user(_, let label):
-                            Text("ユーザー: \(label)")
+                            Text("User: \(label)")
                                 .creoText(.bodyHelper)
                         }
                     }
 
-                    Section("理由") {
-                        Picker("通報の理由", selection: $store.reportReason) {
+                    Section("Reason") {
+                        Picker("Report Reason", selection: $store.reportReason) {
                             ForEach(AppleReportReason.allCases, id: \.self) { reason in
-                                Text(reason.label).tag(reason)
+                                Text(verbatim: reason.label).tag(reason)
                             }
                         }
                     }
 
                     Section {
-                        TextField("補足があれば入力してください", text: $store.reportDetailDraft, axis: .vertical)
+                        TextField("Add details if helpful", text: $store.reportDetailDraft, axis: .vertical)
                             .lineLimit(3...6)
                     } header: {
-                        Text("詳細（任意）")
+                        Text("Details (optional)")
                     } footer: {
                         if store.reportDetailDraft.count > 900 {
-                            Text("\(store.reportDetailDraft.count) / 1000 文字")
+                            Text("\(store.reportDetailDraft.count) / 1000 characters")
                                 .foregroundStyle(store.reportDetailDraft.count > 1000 ? theme.semanticErrorText : theme.textSecondary)
                         }
                     }
@@ -65,7 +65,7 @@ struct ReportContentSheet: View {
                                     ProgressView()
                                         .tint(theme.textInverse)
                                 }
-                                Text("通報を送信")
+                                Text("Submit Report")
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -73,11 +73,11 @@ struct ReportContentSheet: View {
                     }
                 }
             }
-            .navigationTitle("通報")
+            .navigationTitle("Report")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("キャンセル") {
+                    Button("Cancel") {
                         store.reportTarget = nil
                         dismiss()
                     }
@@ -91,11 +91,11 @@ struct ReportContentSheet: View {
     private func noticeBanner(_ item: HubNotice) -> some View {
         let isError = item.tone == .error
         return HStack(spacing: CreoUITokens.spacingS) {
-            Text(item.text)
+            Text(verbatim: item.text)
                 .creoText(.bodyHelper)
                 .foregroundStyle(isError ? theme.semanticErrorText : theme.semanticInfoText)
             Spacer()
-            CreoButton("閉じる", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                 store.notice = nil
             }
         }

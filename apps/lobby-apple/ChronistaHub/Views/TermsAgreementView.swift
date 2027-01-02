@@ -11,27 +11,27 @@ struct TermsAgreementView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                        Text("利用規約への同意")
+                        Text("Terms of Service")
                             .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(theme.textPrimary)
 
-                        Text("Chronista Hub を安心してご利用いただくため、利用規約および不適切投稿の禁止方針への同意が必要です。")
+                        Text("To keep Chronista Hub safe, please agree to the Terms of Service and our zero-tolerance policy against abusive content.")
                             .creoText(.bodyHelper)
                             .foregroundStyle(theme.textSecondary)
                     }
 
                     CreoCard(variant: .default, padding: .m) {
                         VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                            Text("ゼロトレランス方針")
+                            Text("Zero-Tolerance Policy")
                                 .font(.system(size: CreoUITokens.typographySizeS, weight: .semibold))
                                 .foregroundStyle(theme.textPrimary)
-                            Text("不適切な投稿、嫌がらせ、差別的表現、違法コンテンツ、スパム行為は禁止です。通報されたコンテンツは 24 時間以内に確認し、必要に応じて削除・利用停止を行います。")
+                            Text("Inappropriate posts, harassment, hate speech, illegal content, and spam are strictly prohibited. Reported content is reviewed within 24 hours and may be removed or result in account suspension.")
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textSecondary)
                             Button {
                                 store.openTermsInBrowser()
                             } label: {
-                                Text("利用規約全文を読む（hub.anycreative.tech/terms） ↗")
+                                Text("Read full Terms (hub.anycreative.tech/terms) ↗")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.brandPrimary)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap, alignment: .leading)
@@ -42,7 +42,7 @@ struct TermsAgreementView: View {
                     }
 
                     Toggle(isOn: $store.termsAcceptedDraft) {
-                        Text("利用規約（不適切投稿の禁止方針を含む）に同意する")
+                        Text("I agree to the Terms of Service (including the zero-tolerance policy)")
                             .creoText(.bodyHelper)
                             .foregroundStyle(theme.textPrimary)
                     }
@@ -59,7 +59,7 @@ struct TermsAgreementView: View {
                                     ProgressView()
                                         .tint(theme.textInverse)
                                 }
-                                Text("同意してはじめる")
+                                Text("Agree & Continue")
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -69,7 +69,7 @@ struct TermsAgreementView: View {
                             Button {
                                 store.logout()
                             } label: {
-                                Text("ログアウト")
+                                Text("Sign Out")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textTertiary)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -78,7 +78,7 @@ struct TermsAgreementView: View {
                             .buttonStyle(.plain)
                             .disabled(store.isLoggingOut)
 
-                            Text("·")
+                            Text(verbatim: "·")
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textTertiary)
                                 .accessibilityHidden(true)
@@ -87,7 +87,7 @@ struct TermsAgreementView: View {
                                 store.deleteAccountError = nil
                                 store.showDeleteAccount = true
                             } label: {
-                                Text("アカウント削除")
+                                Text("Delete Account")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.semanticErrorText)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap)

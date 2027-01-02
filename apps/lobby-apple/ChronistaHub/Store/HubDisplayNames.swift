@@ -19,7 +19,7 @@ struct HumanIdentity: Equatable, Sendable {
 
     /// プロフィールの 1 行目。
     var primary: String {
-        displayName ?? HubDisplayNames.at(handle) ?? "名前未設定"
+        displayName ?? HubDisplayNames.at(handle) ?? String(localized: "Unnamed")
     }
 
     /// プロフィールの 2 行目。1 行目が表示名のときだけ `@handle` を添える。
@@ -61,7 +61,7 @@ enum HubDisplayNames {
         guard msg.senderKind == .human else {
             return at(machineHandles[msg.senderId]) ?? msg.senderId
         }
-        if msg.senderId == "deleted" { return "退会済みユーザー" }
+        if msg.senderId == "deleted" { return String(localized: "Deleted user") }
         if let me, me.usrId == msg.senderId, let name = at(me.handle) { return name }
         if let name = at(members.first(where: { $0.memberUser == msg.senderId })?.memberHandle) {
             return name
@@ -145,5 +145,14 @@ enum HubDisplayNames {
     /// 招待元（handle があるときだけ控えめに併記する）。
     static func inviter(_ inv: AppleInvite) -> String? {
         at(inv.inviterHandle)
+    }
+
+    static func role(_ raw: String) -> String {
+        switch raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+        case "owner": return String(localized: "Owner")
+        case "admin": return String(localized: "Admin")
+        case "member": return String(localized: "Member")
+        default: return raw
+        }
     }
 }

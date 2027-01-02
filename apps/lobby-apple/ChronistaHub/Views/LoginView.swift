@@ -22,7 +22,7 @@ struct LoginView: View {
                     }
 
                     if let authError = store.hostState.auth.error, !authError.isEmpty {
-                        Text(HubErrorText.describe(authError, context: .general))
+                        Text(verbatim: HubErrorText.describe(authError, context: .general))
                             .creoText(.bodyHelper)
                             .foregroundStyle(theme.semanticErrorText)
                             .padding(CreoUITokens.spacingS)
@@ -49,12 +49,12 @@ struct LoginView: View {
             HubBrandIconView(size: 64)
                 .accessibilityHidden(true)
 
-            Text("Chronista Hub")
+            Text(verbatim: "Chronista Hub")
                 .font(.system(size: 26, weight: .bold))
                 .foregroundStyle(theme.textPrimary)
                 .multilineTextAlignment(.center)
 
-            Text("人とマシンと場の、息遣いのインデックス。")
+            Text("A quiet index of people, machines, and places.")
                 .creoText(.bodyHelper)
                 .foregroundStyle(theme.textSecondary)
                 .multilineTextAlignment(.center)
@@ -67,24 +67,24 @@ struct LoginView: View {
                 pillarRow(
                     systemImage: "person.2",
                     title: "People",
-                    description: "仲間の「いま」を静かに感じる"
+                    description: "Quietly sense who's around right now"
                 )
                 pillarRow(
                     systemImage: "cpu",
                     title: "Machines",
-                    description: "自分のマシンや AI エージェントとつながる"
+                    description: "Connect with your machines and AI agents"
                 )
                 pillarRow(
                     systemImage: "bubble.left",
                     title: "Channels",
-                    description: "チームや仲間と会話・呼びかけをする"
+                    description: "Talk and coordinate with your team and friends"
                 )
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func pillarRow(systemImage: String, title: String, description: String) -> some View {
+    private func pillarRow(systemImage: String, title: String, description: LocalizedStringKey) -> some View {
         HStack(spacing: 12) {
             Image(systemName: systemImage)
                 .font(.system(size: 16, weight: .semibold))
@@ -95,7 +95,7 @@ struct LoginView: View {
                 .accessibilityHidden(true)
 
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Text(verbatim: title)
                     .font(.system(size: CreoUITokens.typographySizeS, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
                 Text(description)
@@ -112,12 +112,12 @@ struct LoginView: View {
                     .fill(theme.brandPrimary)
                     .frame(width: 7, height: 7)
                     .accessibilityHidden(true)
-                Text("Creo ID ではじめます")
+                Text("Get started with Creo ID")
                     .font(.system(size: CreoUITokens.typographySizeS, weight: .semibold))
                     .foregroundStyle(theme.textPrimary)
             }
 
-            Text("Chronista の共通アカウントです。Google・Apple・Discord などのアカウントでそのまま始められます（このアプリから初めて使う方も自動で登録されます）。")
+            Text("One shared account for Chronista. Sign in with Google, Apple, or Discord (new users are registered automatically).")
                 .creoText(.bodyCaption)
                 .foregroundStyle(theme.textSecondary)
         }
@@ -151,14 +151,14 @@ struct LoginView: View {
                 HStack(spacing: CreoUITokens.spacingS) {
                     ProgressView()
                         .tint(theme.brandPrimary)
-                    Text("ブラウザで Creo ID の認証完了を待っています…")
+                    Text("Waiting for Creo ID sign-in in your browser…")
                         .creoText(.bodyHelper)
                         .foregroundStyle(theme.textSecondary)
                 }
                 CreoButton(variant: .secondary, size: .m) {
                     store.cancelLogin()
                 } label: {
-                    Text("キャンセル")
+                    Text("Cancel")
                         .frame(maxWidth: .infinity)
                 }
             }
@@ -167,11 +167,11 @@ struct LoginView: View {
                 CreoButton(variant: .primary, size: .l) {
                     store.startLogin()
                 } label: {
-                    Text("Creo ID で続ける")
+                    Text("Continue with Creo ID")
                         .frame(maxWidth: .infinity)
                 }
 
-                Text("ログイン後に @handle を決めて利用を始めます")
+                Text("You'll choose your @handle after signing in")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
                     .multilineTextAlignment(.center)
@@ -186,7 +186,7 @@ struct LoginView: View {
             Button {
                 store.openTermsInBrowser()
             } label: {
-                Text("利用規約")
+                Text("Terms")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
                     .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -194,7 +194,7 @@ struct LoginView: View {
             }
             .buttonStyle(.plain)
 
-            Text("·")
+            Text(verbatim: "·")
                 .creoText(.bodyCaption)
                 .foregroundStyle(theme.textTertiary)
                 .accessibilityHidden(true)
@@ -202,7 +202,7 @@ struct LoginView: View {
             Button {
                 store.openPrivacyPolicyInBrowser()
             } label: {
-                Text("プライバシー")
+                Text("Privacy")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
                     .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -210,7 +210,7 @@ struct LoginView: View {
             }
             .buttonStyle(.plain)
 
-            Text("·")
+            Text(verbatim: "·")
                 .creoText(.bodyCaption)
                 .foregroundStyle(theme.textTertiary)
                 .accessibilityHidden(true)
@@ -218,7 +218,7 @@ struct LoginView: View {
             Button {
                 store.openSupportInBrowser()
             } label: {
-                Text("サポート")
+                Text("Support")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
                     .frame(minHeight: CreoUITokens.layoutTargetTap)

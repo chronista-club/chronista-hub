@@ -1,0 +1,2878 @@
+{
+  "sourceLanguage": "en",
+  "strings": {
+    " and %lld more": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": " ほか %lld 件"
+          }
+        }
+      }
+    },
+    "\"%@\"": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "「%@」"
+          }
+        }
+      }
+    },
+    "%@ (auto if blank)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@（空欄でこの名前）"
+          }
+        }
+      }
+    },
+    "%@, %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@、%@"
+          }
+        }
+      }
+    },
+    "%@: enabled (not shown while non-public)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: 掲載設定 ON（現在は非公開のため未表示）"
+          }
+        }
+      }
+    },
+    "%@: hidden on public page": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: 非掲載"
+          }
+        }
+      }
+    },
+    "%@: hidden on public page (turn on in Settings)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: 非掲載（設定で ON 可）"
+          }
+        }
+      }
+    },
+    "%@: manage visibility in Web /settings": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: 掲載設定は Web /settings で管理"
+          }
+        }
+      }
+    },
+    "%@: shown on your public page": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@: 公開ページにも表示中"
+          }
+        }
+      }
+    },
+    "%lld / 1000 characters": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld / 1000 文字"
+          }
+        }
+      }
+    },
+    "%lld lanes": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld lanes"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lane"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lanes"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%lld lanes active (details unavailable)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%lld lanes 稼働中（詳細リスト未通知）"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lane active (details unavailable)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%lld lanes active (details unavailable)"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "%u people": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%u 人"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%u person"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "%u people"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    ", ": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "、"
+          }
+        }
+      }
+    },
+    "@%@ (You)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@%@（自分）"
+          }
+        }
+      }
+    },
+    "@handle (required)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@handle（必須）"
+          }
+        }
+      }
+    },
+    "@handle not set": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@handle 未設定"
+          }
+        }
+      }
+    },
+    "A quiet index of people, machines, and places.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "人とマシンと場の、息遣いのインデックス。"
+          }
+        }
+      }
+    },
+    "About your shared Creo ID": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共通の Creo ID について"
+          }
+        }
+      }
+    },
+    "Access to Channel (%@) ended.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel (%@) へのアクセスが終了しました。"
+          }
+        }
+      }
+    },
+    "Action canceled because the URL can't be opened.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "開けない URL のため操作を中止しました。"
+          }
+        }
+      }
+    },
+    "Active Lanes (%lld)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稼働中 Lanes (%lld)"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Active Lane (%lld)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Active Lanes (%lld)"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "Add": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追加"
+          }
+        }
+      }
+    },
+    "Add details if helpful": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "補足があれば入力してください"
+          }
+        }
+      }
+    },
+    "Add to Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel に追加"
+          }
+        }
+      }
+    },
+    "Admin": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "管理者"
+          }
+        }
+      }
+    },
+    "After leaving, you won't be able to view or post in this Channel until you are invited again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出すると、再招待されるまでこの Channel の履歴を閲覧・投稿できません。"
+          }
+        }
+      }
+    },
+    "Agent Addresses": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Agent 宛先・呼び出し"
+          }
+        }
+      }
+    },
+    "Agree & Continue": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同意してはじめる"
+          }
+        }
+      }
+    },
+    "All machines in the Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel 内の全参加マシン宛て"
+          }
+        }
+      }
+    },
+    "Already a member or invited.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すでにメンバー、または招待済みです"
+          }
+        }
+      }
+    },
+    "Another suggestion": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別の候補"
+          }
+        }
+      }
+    },
+    "Appearance": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外観モード"
+          }
+        }
+      }
+    },
+    "Audience": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開先"
+          }
+        }
+      }
+    },
+    "Authentication error: %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証エラー: %@"
+          }
+        }
+      }
+    },
+    "Authentication failed or your session expired. Please sign in again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"
+          }
+        }
+      }
+    },
+    "Because there are no other members, leaving will permanently delete this Channel and all its messages. This cannot be undone.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "他にメンバーがいないため、退出すると Channel とすべてのメッセージが完全に削除され、元に戻せません。"
+          }
+        }
+      }
+    },
+    "Block": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブロック"
+          }
+        }
+      }
+    },
+    "Block %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ をブロック"
+          }
+        }
+      }
+    },
+    "Block this user?": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このユーザーをブロックしますか？"
+          }
+        }
+      }
+    },
+    "Blocked %@.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ をブロックしました。"
+          }
+        }
+      }
+    },
+    "Blocked Users": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブロック管理"
+          }
+        }
+      }
+    },
+    "Cancel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "キャンセル"
+          }
+        }
+      }
+    },
+    "Channel invite: %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel 招待: %@"
+          }
+        }
+      }
+    },
+    "Channel name": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel 名"
+          }
+        }
+      }
+    },
+    "Choose your @handle": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あなたの @handle を決めましょう"
+          }
+        }
+      }
+    },
+    "Chronista Hub": {
+      "shouldTranslate": false
+    },
+    "Close": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "閉じる"
+          }
+        }
+      }
+    },
+    "Connect with your machines and AI agents": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自分のマシンや AI エージェントとつながる"
+          }
+        }
+      }
+    },
+    "Connected": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続中"
+          }
+        }
+      }
+    },
+    "Connected (direct relay available)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直結オンライン（即時到達可）"
+          }
+        }
+      }
+    },
+    "Connecting…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続しています…"
+          }
+        }
+      }
+    },
+    "Continue with Creo ID": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creo ID で続ける"
+          }
+        }
+      }
+    },
+    "Copied": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コピー済み"
+          }
+        }
+      }
+    },
+    "Copy": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "コピー"
+          }
+        }
+      }
+    },
+    "Couldn't connect to the server. Please check your network and try again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"
+          }
+        }
+      }
+    },
+    "Couldn't launch Chronista Hub": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chronista Hub を起動できませんでした"
+          }
+        }
+      }
+    },
+    "Couldn't open the authentication sheet.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証シートを起動できませんでした。"
+          }
+        }
+      }
+    },
+    "Couldn't retrieve the authorization code. Please sign in again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "認証コードを取得できませんでした。もう一度ログインしてください。"
+          }
+        }
+      }
+    },
+    "Couldn't save local data on this device. Please check available storage.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "端末内のデータ保存に失敗しました。空き容量を確認してください。"
+          }
+        }
+      }
+    },
+    "Couldn't sync your presence status. Please try again later.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在席状態の同期に失敗しました。しばらくしてからもう一度お試しください。"
+          }
+        }
+      }
+    },
+    "Couldn't verify the sign-in state. Please try again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインの有効確認に失敗しました。もう一度お試しください。"
+          }
+        }
+      }
+    },
+    "Create Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel を作成"
+          }
+        }
+      }
+    },
+    "Create Field": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Field を作成"
+          }
+        }
+      }
+    },
+    "Create Org": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Org を作成"
+          }
+        }
+      }
+    },
+    "Dark": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ダーク"
+          }
+        }
+      }
+    },
+    "Decline": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "辞退"
+          }
+        }
+      }
+    },
+    "Delete": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除"
+          }
+        }
+      }
+    },
+    "Delete & Leave": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除して退出"
+          }
+        }
+      }
+    },
+    "Delete Account": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウント削除"
+          }
+        }
+      }
+    },
+    "Delete Account & Hub Data": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アカウントと Hub データを削除"
+          }
+        }
+      }
+    },
+    "Delete this Channel and all messages and leave?": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Channel と全メッセージを削除して退出しますか？"
+          }
+        }
+      }
+    },
+    "Delete this message?": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このメッセージを削除しますか？"
+          }
+        }
+      }
+    },
+    "Delete your Chronista Hub account and data?": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chronista Hub のアカウントとデータを削除しますか？"
+          }
+        }
+      }
+    },
+    "Deleted message": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除されたメッセージ"
+          }
+        }
+      }
+    },
+    "Deleted user": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退会済みユーザー"
+          }
+        }
+      }
+    },
+    "Deleting removes the message text and target from all participants' devices.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除すると、本文と宛先はすべての参加端末から消去されます。"
+          }
+        }
+      }
+    },
+    "Details": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細"
+          }
+        }
+      }
+    },
+    "Details (optional)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "詳細（任意）"
+          }
+        }
+      }
+    },
+    "Direct to this machine": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "このマシン単体宛て"
+          }
+        }
+      }
+    },
+    "Disconnected": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未接続"
+          }
+        }
+      }
+    },
+    "Display Name": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示名"
+          }
+        }
+      }
+    },
+    "Display name (blank to clear)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示名 (空欄で解除)"
+          }
+        }
+      }
+    },
+    "Display name (optional)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示名 (任意)"
+          }
+        }
+      }
+    },
+    "Edit status and visibility": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ステータスと公開範囲を編集します"
+          }
+        }
+      }
+    },
+    "Endpoints (%lld)": {
+      "localizations": {
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Endpoint (%lld)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Endpoints (%lld)"
+                }
+              }
+            }
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "エンドポイント (%lld)"
+          }
+        }
+      }
+    },
+    "Enrolled Machines": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参加中の Machines"
+          }
+        }
+      }
+    },
+    "Failed to initialize the app.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "アプリの初期化に失敗しました。"
+          }
+        }
+      }
+    },
+    "Field Owner": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Field 名義"
+          }
+        }
+      }
+    },
+    "Field name (e.g. Midnight Burst)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Field 名 (例: Midnight Burst)"
+          }
+        }
+      }
+    },
+    "For Organizations you own, ownership automatically transfers to the oldest admin (or oldest member if no admin exists). If you are the only member, the Organization and its Channels and data are deleted together.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "あなたが owner の Organization は、他にメンバーがいれば最古の admin（いなければ最古の member）へ owner 権限を自動継承し、他にメンバーがいなければ Organization と配下の Channel・データも一緒に削除します。"
+          }
+        }
+      }
+    },
+    "Get started with Creo ID": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creo ID ではじめます"
+          }
+        }
+      }
+    },
+    "Grace period": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切断猶予中"
+          }
+        }
+      }
+    },
+    "Grace period (60s)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "切断猶予中 (60s)"
+          }
+        }
+      }
+    },
+    "Harassment / Threats": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "嫌がらせ・脅迫"
+          }
+        }
+      }
+    },
+    "Hate Speech / Discrimination": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "差別・ヘイト表現"
+          }
+        }
+      }
+    },
+    "Hidden from others and public pages": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "他ユーザー・公開面: 非表示"
+          }
+        }
+      }
+    },
+    "Hub": {
+      "shouldTranslate": false
+    },
+    "Hub Menu": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Hub メニュー"
+          }
+        }
+      }
+    },
+    "I agree to the Terms of Service (including our policy against abusive content and harassment)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約（不適切投稿・嫌がらせの禁止方針を含む）に同意する"
+          }
+        }
+      }
+    },
+    "I agree to the Terms of Service (including the zero-tolerance policy)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約（不適切投稿の禁止方針を含む）に同意する"
+          }
+        }
+      }
+    },
+    "Identity & Connection": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "識別・接続ステータス"
+          }
+        }
+      }
+    },
+    "If you use Sign in with Apple, you can revoke access under iOS Settings → Apple Account → Sign-In & Security → Sign in with Apple.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Apple でサインインをご利用の方は、iOS の「設定 → Apple Account → サインインとセキュリティ → Apple でサインイン」から連携を解除できます。"
+          }
+        }
+      }
+    },
+    "If you want to delete your Creo ID itself, you can request it through our contact page.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Creo ID 自体の削除をご希望の場合は、お問い合わせ窓口から申請できます。"
+          }
+        }
+      }
+    },
+    "Illegal / Rights Violation": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "違法行為・権利侵害"
+          }
+        }
+      }
+    },
+    "Inappropriate Content": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不適切なコンテンツ"
+          }
+        }
+      }
+    },
+    "Inappropriate posts, harassment, hate speech, illegal content, and spam are strictly prohibited. Reported content is reviewed within 24 hours and may be removed or result in account suspension.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不適切な投稿、嫌がらせ、差別的表現、違法コンテンツ、スパム行為は禁止です。通報されたコンテンツは 24 時間以内に確認し、必要に応じて削除・利用停止を行います。"
+          }
+        }
+      }
+    },
+    "Independent Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "独立 Channel"
+          }
+        }
+      }
+    },
+    "Invalid @handle": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不正な @handle です"
+          }
+        }
+      }
+    },
+    "Invalid configuration.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定内容に誤りがあります。"
+          }
+        }
+      }
+    },
+    "Invalid format": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "形式エラー"
+          }
+        }
+      }
+    },
+    "Invite": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "招待"
+          }
+        }
+      }
+    },
+    "Invite @handle": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@handle を招待"
+          }
+        }
+      }
+    },
+    "Invite member to @%@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@%@ にメンバーを招待"
+          }
+        }
+      }
+    },
+    "Join": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参加"
+          }
+        }
+      }
+    },
+    "Join an Organization or Channel to use Shared presence.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定公開にするには Organization または Channel に参加してください。"
+          }
+        }
+      }
+    },
+    "Joined Channels (%lld)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参加中の Channels (%lld)"
+          }
+        },
+        "en": {
+          "variations": {
+            "plural": {
+              "one": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Joined Channel (%lld)"
+                }
+              },
+              "other": {
+                "stringUnit": {
+                  "state": "translated",
+                  "value": "Joined Channels (%lld)"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "LIVE": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "LIVE"
+          }
+        }
+      }
+    },
+    "Last Updated": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "最終更新"
+          }
+        }
+      }
+    },
+    "Leave": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "退出する"
+          }
+        }
+      }
+    },
+    "Leave Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Channel から退出"
+          }
+        }
+      }
+    },
+    "Leave this Channel?": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Channel から退出しますか？"
+          }
+        }
+      }
+    },
+    "Light": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ライト"
+          }
+        }
+      }
+    },
+    "Linked Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "関連 Channel"
+          }
+        }
+      }
+    },
+    "Loading…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "読み込み中…"
+          }
+        }
+      }
+    },
+    "Lowercase ASCII letters, numbers, and hyphens (starts with alphanumeric, up to 31 characters)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "半角の英小文字・数字・ハイフン（先頭は英数字・最大 31 文字）"
+          }
+        }
+      }
+    },
+    "Member": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メンバー"
+          }
+        }
+      }
+    },
+    "Members": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メンバー"
+          }
+        }
+      }
+    },
+    "Members of @%@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@%@ のメンバー"
+          }
+        }
+      }
+    },
+    "Message actions": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージの操作"
+          }
+        }
+      }
+    },
+    "Message couldn't be sent because it contains disallowed content or characters.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "不適切な表現または使用できない文字が含まれているため送信できませんでした。"
+          }
+        }
+      }
+    },
+    "Message: %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージ: %@"
+          }
+        }
+      }
+    },
+    "Messages, DMs, invites, and presence from %@ will be hidden.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ からのメッセージ・DM・招待・在席表示を非表示にします。"
+          }
+        }
+      }
+    },
+    "No Fields yet": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Field はまだありません"
+          }
+        }
+      }
+    },
+    "No active Machines": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稼働中の Machine はありません"
+          }
+        }
+      }
+    },
+    "No active lanes": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "稼働中の lane はありません"
+          }
+        }
+      }
+    },
+    "No blocked users": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブロック中のユーザーはいません"
+          }
+        }
+      }
+    },
+    "No direct address yet because no nodes handle is registered (you can still reach it via agent@machine).": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "nodes handle 未登録のため個別宛先はまだありません（全体宛て agent@machine で呼び出せます）。"
+          }
+        }
+      }
+    },
+    "No direct endpoints published (via Hub Relay)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "直接公開されている endpoint はありません（Hub Relay 経由）"
+          }
+        }
+      }
+    },
+    "No enrolled Machines": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "登録された Machine はありません"
+          }
+        }
+      }
+    },
+    "No joined Channels": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "参加中の Channel はありません"
+          }
+        }
+      }
+    },
+    "No joined Organizations": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所属している Organization はありません"
+          }
+        }
+      }
+    },
+    "No linked Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "関連 Channel なし"
+          }
+        }
+      }
+    },
+    "No messages yet": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージはまだありません"
+          }
+        }
+      }
+    },
+    "No one is online": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンラインのユーザーはいません"
+          }
+        }
+      }
+    },
+    "Not Now": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "今はしない"
+          }
+        }
+      }
+    },
+    "Not entered": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未入力"
+          }
+        }
+      }
+    },
+    "Not selected": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未選択"
+          }
+        }
+      }
+    },
+    "Off": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフ"
+          }
+        }
+      }
+    },
+    "Offline": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オフライン"
+          }
+        }
+      }
+    },
+    "One shared account for Chronista. Sign in with Google, Apple, or Discord (new users are registered automatically).": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chronista の共通アカウントです。Google・Apple・Discord などのアカウントでそのまま始められます（このアプリから初めて使う方も自動で登録されます）。"
+          }
+        }
+      }
+    },
+    "Online": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オンライン"
+          }
+        }
+      }
+    },
+    "Only on your device (hidden from others and public pages)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自分の端末のみ（他ユーザー・公開面には非表示）"
+          }
+        }
+      }
+    },
+    "Open Contact Page": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "お問い合わせ窓口を開く"
+          }
+        }
+      }
+    },
+    "Open Support": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サポートを開く"
+          }
+        }
+      }
+    },
+    "Open public profile (/@%@)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開プロフィール（/@%@）を開く"
+          }
+        }
+      }
+    },
+    "Org invite: %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Org 招待: %@"
+          }
+        }
+      }
+    },
+    "Organization": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "所属 Organization"
+          }
+        }
+      }
+    },
+    "Other": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "その他"
+          }
+        }
+      }
+    },
+    "Owner": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "オーナー"
+          }
+        }
+      }
+    },
+    "Page": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "玄関"
+          }
+        }
+      }
+    },
+    "Past messages in shared Channels are anonymized as \"Deleted user\". Direct message windows are also anonymized for the other participant. Signing back in with the same Creo ID will not restore previous data or permissions.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "他のメンバーと共有している Channel に残る過去の発言は「退会済みユーザー」として匿名化されます。1対1窓口も相手側の表示名と紐づけが匿名化されます。同じ Creo ID で再ログインしても、以前のデータや権限には戻りません。"
+          }
+        }
+      }
+    },
+    "Pending Invites": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "招待中"
+          }
+        }
+      }
+    },
+    "Please check your input.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "入力内容を確認してください。"
+          }
+        }
+      }
+    },
+    "Please enter a Field name.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Field 名を入力してください。"
+          }
+        }
+      }
+    },
+    "Please keep details within 1,000 characters.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "補足は 1,000 文字以内で入力してください。"
+          }
+        }
+      }
+    },
+    "Presence": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在席状態"
+          }
+        }
+      }
+    },
+    "Presence off": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在席表示オフ"
+          }
+        }
+      }
+    },
+    "Presence only (no status text)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在席中のみ（テキストなし）"
+          }
+        }
+      }
+    },
+    "Present": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在席中"
+          }
+        }
+      }
+    },
+    "Privacy": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プライバシー"
+          }
+        }
+      }
+    },
+    "Private": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自分のみ"
+          }
+        }
+      }
+    },
+    "Public": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全体公開"
+          }
+        }
+      }
+    },
+    "Quietly sense who's around right now": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "仲間の「いま」を静かに感じる"
+          }
+        }
+      }
+    },
+    "Random if blank": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "空欄でランダム採番"
+          }
+        }
+      }
+    },
+    "Read Terms (hub.anycreative.tech/terms) ↗": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約を読む（hub.anycreative.tech/terms） ↗"
+          }
+        }
+      }
+    },
+    "Read full Terms (hub.anycreative.tech/terms) ↗": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約全文を読む（hub.anycreative.tech/terms） ↗"
+          }
+        }
+      }
+    },
+    "Reason": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "理由"
+          }
+        }
+      }
+    },
+    "Reconnecting (%u)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再接続中 (%u)"
+          }
+        }
+      }
+    },
+    "Refresh": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        }
+      }
+    },
+    "Registered": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "初回登録"
+          }
+        }
+      }
+    },
+    "Remove": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外す"
+          }
+        }
+      }
+    },
+    "Report": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通報"
+          }
+        }
+      }
+    },
+    "Report Reason": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通報の理由"
+          }
+        }
+      }
+    },
+    "Report received (we'll review it within 24 hours).": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通報を受け付けました（24時間以内に確認します）。"
+          }
+        }
+      }
+    },
+    "Retry": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "再試行"
+          }
+        }
+      }
+    },
+    "Save": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "保存"
+          }
+        }
+      }
+    },
+    "Select a Channel or Machine": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Channel または Machine を選択してください"
+          }
+        }
+      }
+    },
+    "Select at least one Organization or Channel to share with.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開先の Organization または Channel を 1 つ以上選んでください。"
+          }
+        }
+      }
+    },
+    "Selected": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "選択中"
+          }
+        }
+      }
+    },
+    "Selected audience only (hidden from external and signed-out visitors)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開先のみ表示（外部・未ログインには非表示）"
+          }
+        }
+      }
+    },
+    "Send": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "送信"
+          }
+        }
+      }
+    },
+    "Settings": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "設定"
+          }
+        }
+      }
+    },
+    "Shared": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定公開"
+          }
+        }
+      }
+    },
+    "Shared (%@)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定公開（%@）"
+          }
+        }
+      }
+    },
+    "Shared with: %@%@ (hidden from external and signed-out visitors)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開先: %@%@（外部・未ログインには非表示）"
+          }
+        }
+      }
+    },
+    "Showing: %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "表示中: %@"
+          }
+        }
+      }
+    },
+    "Shown in People and chats": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "People 一覧やチャットで表示される呼び名です"
+          }
+        }
+      }
+    },
+    "Shows a green dot while connected": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続中は緑のドットで表示されます"
+          }
+        }
+      }
+    },
+    "Sign Out": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログアウト"
+          }
+        }
+      }
+    },
+    "Sign in with Apple": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Sign in with Apple をお使いの方"
+          }
+        }
+      }
+    },
+    "Sign-in was canceled.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインをキャンセルしました。"
+          }
+        }
+      }
+    },
+    "Sign-in wasn't permitted. Please try again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインが許可されませんでした。もう一度お試しください。"
+          }
+        }
+      }
+    },
+    "Spam / Promotion": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "スパム・宣伝"
+          }
+        }
+      }
+    },
+    "Standby": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "待機中"
+          }
+        }
+      }
+    },
+    "Start with this @handle": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この @handle で Hub をはじめる"
+          }
+        }
+      }
+    },
+    "Status and profile": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ステータスとプロフィール"
+          }
+        }
+      }
+    },
+    "Step 2 / 2 · Profile Setup": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Step 2 / 2 · プロフィール設定"
+          }
+        }
+      }
+    },
+    "Submit Report": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通報を送信"
+          }
+        }
+      }
+    },
+    "Support": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サポート"
+          }
+        }
+      }
+    },
+    "Switch appearance mode and style": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "外観モードとスタイルを切り替えます"
+          }
+        }
+      }
+    },
+    "Syncing profile…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "プロフィールを同期しています…"
+          }
+        }
+      }
+    },
+    "Syncing…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "同期中…"
+          }
+        }
+      }
+    },
+    "System": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "システム"
+          }
+        }
+      }
+    },
+    "Talk and coordinate with your team and friends": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チームや仲間と会話・呼びかけをする"
+          }
+        }
+      }
+    },
+    "Target": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通報対象"
+          }
+        }
+      }
+    },
+    "Target Channel": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "追加先 Channel"
+          }
+        }
+      }
+    },
+    "Target…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "宛先指定…"
+          }
+        }
+      }
+    },
+    "Terms": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約"
+          }
+        }
+      }
+    },
+    "Terms of Service": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約への同意"
+          }
+        }
+      }
+    },
+    "The connection or request timed out. Please wait a moment and try again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "接続または応答がタイムアウトしました。少し待ってからもう一度お試しください。"
+          }
+        }
+      }
+    },
+    "The sign-in callback URL didn't match. Please try again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログインのコールバック先が一致しませんでした。もう一度お試しください。"
+          }
+        }
+      }
+    },
+    "The target group or invite could not be found.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "対象のグループまたは招待が見つかりません"
+          }
+        }
+      }
+    },
+    "Theme": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "テーマ"
+          }
+        }
+      }
+    },
+    "This @handle is already taken or reserved. Please try another.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この @handle はすでに使われているか予約されています。別の候補をお試しください。"
+          }
+        }
+      }
+    },
+    "This action cannot be undone. Your shared Creo ID itself will remain.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この操作は取り消せません。共通の Creo ID 本体は残ります。"
+          }
+        }
+      }
+    },
+    "This action isn't available in the current state.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在の状態ではこの操作を行えません。"
+          }
+        }
+      }
+    },
+    "This deletes your @handle, display name, profile, Persona, Publications, Activity, Fields, Follows, invites, memberships, personal Machines, sole-member independent Channels, presence state, and locally stored sign-in credentials, read cursors, and presence preferences on this device.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@handle・表示名・プロフィール・Persona・Publication・Activity・Field・Follow・招待・参加情報・個人 Machine・単独の独立 Channel・在席情報、およびこの端末に保存されているログイン情報・既読位置・在席設定を削除します。"
+          }
+        }
+      }
+    },
+    "This is your address on Chronista Hub. You can change it later in Settings.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chronista Hub での住所になります。あとから設定で変更できます。"
+          }
+        }
+      }
+    },
+    "This mutually blocks messages, DMs, invites, and presence visibility.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "相手からのメッセージ・DM・招待・在席表示を双方向で遮断します。"
+          }
+        }
+      }
+    },
+    "This report has already been received (we'll review it within 24 hours).": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この通報はすでに受け付けています（24時間以内に確認します）。"
+          }
+        }
+      }
+    },
+    "To keep Chronista Hub safe, please agree to the Terms of Service and our zero-tolerance policy against abusive content.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chronista Hub を安心してご利用いただくため、利用規約および不適切投稿の禁止方針への同意が必要です。"
+          }
+        }
+      }
+    },
+    "Turns off your presence indicator": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "在席表示をオフにします"
+          }
+        }
+      }
+    },
+    "Unblock": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブロック解除"
+          }
+        }
+      }
+    },
+    "Unnamed": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "名前未設定"
+          }
+        }
+      }
+    },
+    "Unsaved changes": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存の変更あり"
+          }
+        }
+      }
+    },
+    "Unsaved changes (tap Update to apply)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "未保存の変更あり（「更新」で反映）"
+          }
+        }
+      }
+    },
+    "Update": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "更新"
+          }
+        }
+      }
+    },
+    "Use @%@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@%@ を使う"
+          }
+        }
+      }
+    },
+    "Use a different account": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "別のアカウントでやり直す"
+          }
+        }
+      }
+    },
+    "User not found. Please check the @handle.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "指定したユーザーが見つかりません（@handle を確認してください）"
+          }
+        }
+      }
+    },
+    "User unblocked.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブロックを解除しました。"
+          }
+        }
+      }
+    },
+    "User: %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ユーザー: %@"
+          }
+        }
+      }
+    },
+    "Valid format": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "形式 OK"
+          }
+        }
+      }
+    },
+    "Venue": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "会場"
+          }
+        }
+      }
+    },
+    "Visibility": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開範囲"
+          }
+        }
+      }
+    },
+    "Visible to everyone (including signed-out visitors)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "全員に表示（未ログイン含む）"
+          }
+        }
+      }
+    },
+    "Waiting for Creo ID sign-in in your browser…": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ブラウザで Creo ID の認証完了を待っています…"
+          }
+        }
+      }
+    },
+    "What are you up to?": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "いま何してる？"
+          }
+        }
+      }
+    },
+    "What will be deleted (Chronista Hub)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "削除されるもの（Chronista Hub）"
+          }
+        }
+      }
+    },
+    "Write a message": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "メッセージを入力"
+          }
+        }
+      }
+    },
+    "You": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "自分"
+          }
+        }
+      }
+    },
+    "You can also start a message with %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "チャット先頭 %@ でも送信可"
+          }
+        }
+      }
+    },
+    "You don't have access to this Channel.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この Channel へのアクセス権がありません。"
+          }
+        }
+      }
+    },
+    "You don't have permission for this action.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "この操作を行う権限がありません"
+          }
+        }
+      }
+    },
+    "You must agree to the Terms of Service.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "利用規約への同意が必要です"
+          }
+        }
+      }
+    },
+    "You'll choose your @handle after signing in": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ログイン後に @handle を決めて利用を始めます"
+          }
+        }
+      }
+    },
+    "You're already signed in.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "すでにログインしています。"
+          }
+        }
+      }
+    },
+    "You're offline. Please reconnect and try again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "現在オフラインです。再接続してからもう一度お試しください。"
+          }
+        }
+      }
+    },
+    "You're sending messages too quickly. Please wait a moment and try again.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "短時間に送信しすぎています。少し待ってからお試しください。"
+          }
+        }
+      }
+    },
+    "You've reached the report limit. Please try again later.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "通報の送信回数が上限に達しました。しばらくしてからお試しください。"
+          }
+        }
+      }
+    },
+    "Your @handle is already set. You can change it in /settings.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。"
+          }
+        }
+      }
+    },
+    "Your Chronista Hub account and data have been deleted (your shared Creo ID remains).": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Chronista Hub のアカウントとデータを削除しました（共通の Creo ID 本体は残ります）。"
+          }
+        }
+      }
+    },
+    "Your account was deleted on the server, but local files could not be cleared (%@).": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバー上のアカウント削除は完了しましたが、端末内ファイルの消去に失敗しました（%@）。"
+          }
+        }
+      }
+    },
+    "Your account was deleted on the server, but local files could not be cleared.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "サーバー上のアカウント削除は完了しましたが、端末内ファイルの消去に失敗しました。"
+          }
+        }
+      }
+    },
+    "Your shared Creo ID itself will not be deleted, so other Chronista apps such as Creo Memories will continue to work normally.": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "共通の Creo ID 本体は削除されないため、Creo Memories など他の Chronista アプリは引き続きそのまま利用できます。"
+          }
+        }
+      }
+    },
+    "Zero-Tolerance Policy": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "ゼロトレランス方針"
+          }
+        }
+      }
+    },
+    "e.g. Mako": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "例: Mako"
+          }
+        }
+      }
+    },
+    "field.visibility.private": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Private"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "非公開"
+          }
+        }
+      }
+    },
+    "field.visibility.public": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Public"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "公開"
+          }
+        }
+      }
+    },
+    "field.visibility.shared": {
+      "localizations": {
+        "en": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "Shared"
+          }
+        },
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "限定公開"
+          }
+        }
+      }
+    },
+    "from %@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "%@ より"
+          }
+        }
+      }
+    },
+    "org handle (e.g. studio-team)": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "org handle (例: studio-team)"
+          }
+        }
+      }
+    },
+    "~slug must use lowercase letters, numbers, and hyphens (starting with a letter or number).": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "~slug は小文字英数とハイフン（先頭は英数）にしてください。"
+          }
+        }
+      }
+    },
+    "→ Open with @%@": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "→ @%@ で開く"
+          }
+        }
+      }
+    },
+    "→ Open with Machine Agent": {
+      "localizations": {
+        "ja": {
+          "stringUnit": {
+            "state": "translated",
+            "value": "→ Machine Agent で開く"
+          }
+        }
+      }
+    }
+  },
+  "version": "1.0"
+}

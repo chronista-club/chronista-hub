@@ -2,41 +2,45 @@ import XCTest
 @testable import ChronistaHub
 
 final class HubErrorTextTests: XCTestCase {
+    private func loc(_ key: String) -> String {
+        Bundle.main.localizedString(forKey: key, value: key, table: nil)
+    }
+
     // MARK: - 招待（Org / Room に @handle を招く）
 
     func testInviteConflictSaysAlreadyMemberOrInvited() {
         XCTAssertEqual(
             HubErrorText.describe("hub: conflict", context: .invite),
-            "すでにメンバー、または招待済みです"
+            loc("Already a member or invited.")
         )
     }
 
     func testInviteInvalidRequestPointsAtTheHandle() {
         XCTAssertEqual(
             HubErrorText.describe("hub: invalid request", context: .invite),
-            "指定したユーザーが見つかりません（@handle を確認してください）"
+            loc("User not found. Please check the @handle.")
         )
     }
 
     func testInviteAcceptsSnakeCaseCodesToo() {
         XCTAssertEqual(
             HubErrorText.describe("hub: bad_request", context: .invite),
-            "指定したユーザーが見つかりません（@handle を確認してください）"
+            loc("User not found. Please check the @handle.")
         )
         XCTAssertEqual(
             HubErrorText.describe("hub: not_found", context: .invite),
-            "対象のグループまたは招待が見つかりません"
+            loc("The target group or invite could not be found.")
         )
     }
 
     func testInviteForbiddenAndNotFound() {
         XCTAssertEqual(
             HubErrorText.describe("hub: forbidden", context: .invite),
-            "この操作を行う権限がありません"
+            loc("You don't have permission for this action.")
         )
         XCTAssertEqual(
             HubErrorText.describe("hub: not found", context: .invite),
-            "対象のグループまたは招待が見つかりません"
+            loc("The target group or invite could not be found.")
         )
     }
 
@@ -45,11 +49,11 @@ final class HubErrorTextTests: XCTestCase {
     func testMembershipForbiddenAndNotFound() {
         XCTAssertEqual(
             HubErrorText.describe("hub: forbidden", context: .membership),
-            "この操作を行う権限がありません"
+            loc("You don't have permission for this action.")
         )
         XCTAssertEqual(
             HubErrorText.describe("hub: not found", context: .membership),
-            "対象のグループまたは招待が見つかりません"
+            loc("The target group or invite could not be found.")
         )
     }
 
@@ -57,7 +61,7 @@ final class HubErrorTextTests: XCTestCase {
         // 取消・除名の conflict は「招待済み」ではない（例: 最後の owner の除名）。
         XCTAssertEqual(
             HubErrorText.describe("hub: conflict", context: .membership),
-            "現在の状態ではこの操作を行えません"
+            loc("This action isn't available in the current state.")
         )
     }
 
@@ -71,7 +75,7 @@ final class HubErrorTextTests: XCTestCase {
     func testGeneralForbiddenIsStillReadable() {
         XCTAssertEqual(
             HubErrorText.describe("hub: forbidden", context: .general),
-            "この操作を行う権限がありません"
+            loc("You don't have permission for this action.")
         )
     }
 
@@ -86,54 +90,54 @@ final class HubErrorTextTests: XCTestCase {
         )
     }
 
-    func testClientInternalErrorsAreLocalizedToJapanese() {
+    func testClientInternalErrorsAreLocalized() {
         XCTAssertEqual(
             HubErrorText.describe("not connected to the hub", context: .invite),
-            "現在オフラインです。再接続してからもう一度お試しください。"
+            loc("You're offline. Please reconnect and try again.")
         )
         XCTAssertEqual(
             HubErrorText.describe("transport: connection reset", context: .general),
-            "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"
+            loc("Couldn't connect to the server. Please check your network and try again.")
         )
         XCTAssertEqual(
             HubErrorText.describe("connect timed out", context: .general),
-            "接続または応答がタイムアウトしました。少し待ってからもう一度お試しください。"
+            loc("The connection or request timed out. Please wait a moment and try again.")
         )
         XCTAssertEqual(
             HubErrorText.describe("authentication error: login required", context: .general),
-            "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"
+            loc("Authentication failed or your session expired. Please sign in again.")
         )
         XCTAssertEqual(
             HubErrorText.describe("storage error: disk full", context: .general),
-            "端末内のデータ保存に失敗しました。空き容量を確認してください。"
+            loc("Couldn't save local data on this device. Please check available storage.")
         )
         XCTAssertEqual(
             HubErrorText.describe("invalid state: already logged in", context: .general),
-            "すでにログインしています。"
+            loc("You're already signed in.")
         )
         XCTAssertEqual(
             HubErrorText.describe("invalid url: bad scheme", context: .general),
-            "開けない URL のため操作を中止しました。"
+            loc("Action canceled because the URL can't be opened.")
         )
         XCTAssertEqual(
             HubErrorText.describe(AppleFfiError.InvalidState(message: "already logged in")),
-            "すでにログインしています。"
+            loc("You're already signed in.")
         )
         XCTAssertEqual(
             HubErrorText.describe(AppleFfiError.Storage(message: "keychain load failed: -25300")),
-            "端末内のデータ保存に失敗しました。空き容量を確認してください。"
+            loc("Couldn't save local data on this device. Please check available storage.")
         )
         XCTAssertEqual(
             HubErrorText.describe(AppleFfiError.Auth(message: "authorization denied: access_denied")),
-            "ログインが許可されませんでした。もう一度お試しください。"
+            loc("Sign-in wasn't permitted. Please try again.")
         )
         XCTAssertEqual(
             HubErrorText.describe(AppleFfiError.Auth(message: "token endpoint transport: reset")),
-            "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"
+            loc("Couldn't connect to the server. Please check your network and try again.")
         )
         XCTAssertEqual(
             HubErrorText.describe(AppleFfiError.Rpc(message: "hub: conflict"), context: .invite),
-            "すでにメンバー、または招待済みです"
+            loc("Already a member or invited.")
         )
         XCTAssertEqual(
             HubErrorText.describe(
@@ -141,21 +145,24 @@ final class HubErrorTextTests: XCTestCase {
                     message: "account deleted on server, but failed to clear local files: cursors.json"
                 )
             ),
-            "サーバー上のアカウント削除は完了しましたが、端末内ファイルの消去に失敗しました（cursors.json）。"
+            String(
+                format: loc("Your account was deleted on the server, but local files could not be cleared (%@)."),
+                "cursors.json"
+            )
         )
 
         // All AuthError::Display variants
         let authCases: [(String, String)] = [
-            ("invalid OIDC config: bad issuer", "設定内容に誤りがあります。"),
-            ("authorization denied: access_denied (user declined)", "ログインが許可されませんでした。もう一度お試しください。"),
-            ("state mismatch in authorization callback", "ログインの有効確認に失敗しました。もう一度お試しください。"),
-            ("authorization callback has no code", "認証コードを取得できませんでした。もう一度ログインしてください。"),
-            ("callback does not match redirect_uri", "ログインのコールバック先が一致しませんでした。もう一度お試しください。"),
-            ("token endpoint HTTP 400: invalid_grant", "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"),
-            ("token endpoint transport: connection reset", "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"),
-            ("timed out waiting for the authorization callback", "接続または応答がタイムアウトしました。少し待ってからもう一度お試しください。"),
-            ("login required", "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"),
-            ("store: disk full", "端末内のデータ保存に失敗しました。空き容量を確認してください。"),
+            ("invalid OIDC config: bad issuer", loc("Invalid configuration.")),
+            ("authorization denied: access_denied (user declined)", loc("Sign-in wasn't permitted. Please try again.")),
+            ("state mismatch in authorization callback", loc("Couldn't verify the sign-in state. Please try again.")),
+            ("authorization callback has no code", loc("Couldn't retrieve the authorization code. Please sign in again.")),
+            ("callback does not match redirect_uri", loc("The sign-in callback URL didn't match. Please try again.")),
+            ("token endpoint HTTP 400: invalid_grant", loc("Authentication failed or your session expired. Please sign in again.")),
+            ("token endpoint transport: connection reset", loc("Couldn't connect to the server. Please check your network and try again.")),
+            ("timed out waiting for the authorization callback", loc("The connection or request timed out. Please wait a moment and try again.")),
+            ("login required", loc("Authentication failed or your session expired. Please sign in again.")),
+            ("store: disk full", loc("Couldn't save local data on this device. Please check available storage.")),
         ]
         for (raw, expected) in authCases {
             XCTAssertEqual(HubErrorText.describe(raw, context: .general), expected, "AuthError: \(raw)")
@@ -163,17 +170,17 @@ final class HubErrorTextTests: XCTestCase {
 
         // All LobbyError::Display variants
         let lobbyCases: [(String, String)] = [
-            ("not connected to the hub", "現在オフラインです。再接続してからもう一度お試しください。"),
-            ("lobby engine is shut down", "現在の状態ではこの操作を行えません。"),
-            ("hub: forbidden", "この操作を行う権限がありません"),
-            ("transport: reset", "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"),
-            ("login required", "認証に失敗したか、ログインの有効期限が切れました。もう一度ログインしてください。"),
-            ("store: write failed", "端末内のデータ保存に失敗しました。空き容量を確認してください。"),
-            ("access to room rm_1 was revoked", "この Channel へのアクセス権がありません。"),
-            ("invalid input: empty body", "入力内容を確認してください。"),
-            ("presence prefs write: store: disk full", "端末内のデータ保存に失敗しました。空き容量を確認してください。"),
-            ("presence prefs read: store: corrupt", "端末内のデータ保存に失敗しました。空き容量を確認してください。"),
-            ("presence restore: hub: forbidden", "在席状態の同期に失敗しました。しばらくしてからもう一度お試しください。"),
+            ("not connected to the hub", loc("You're offline. Please reconnect and try again.")),
+            ("lobby engine is shut down", loc("This action isn't available in the current state.")),
+            ("hub: forbidden", loc("You don't have permission for this action.")),
+            ("transport: reset", loc("Couldn't connect to the server. Please check your network and try again.")),
+            ("login required", loc("Authentication failed or your session expired. Please sign in again.")),
+            ("store: write failed", loc("Couldn't save local data on this device. Please check available storage.")),
+            ("access to room rm_1 was revoked", loc("You don't have access to this Channel.")),
+            ("invalid input: empty body", loc("Please check your input.")),
+            ("presence prefs write: store: disk full", loc("Couldn't save local data on this device. Please check available storage.")),
+            ("presence prefs read: store: corrupt", loc("Couldn't save local data on this device. Please check available storage.")),
+            ("presence restore: hub: forbidden", loc("Couldn't sync your presence status. Please try again later.")),
         ]
         for (raw, expected) in lobbyCases {
             XCTAssertEqual(HubErrorText.describe(raw, context: .general), expected, "LobbyError: \(raw)")
@@ -183,7 +190,7 @@ final class HubErrorTextTests: XCTestCase {
     func testCodeMatchingIgnoresCaseAndWhitespace() {
         XCTAssertEqual(
             HubErrorText.describe("  hub: Conflict \n", context: .invite),
-            "すでにメンバー、または招待済みです"
+            loc("Already a member or invited.")
         )
     }
 
