@@ -16,24 +16,24 @@ struct BlockedUsersSheet: View {
                 }
                 List {
                     if store.snapshot.blockedUsers.isEmpty {
-                        Text("ブロック中のユーザーはいません")
+                        Text("No blocked users")
                             .creoText(.bodyHelper)
                             .foregroundStyle(theme.textSecondary)
                     } else {
                         ForEach(store.snapshot.blockedUsers, id: \.usrId) { blocked in
                             HStack(spacing: CreoUITokens.spacingS) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(displayLabel(blocked))
+                                    Text(verbatim: displayLabel(blocked))
                                         .creoText(.bodyHelper)
                                         .foregroundStyle(theme.textPrimary)
                                     if let handle = blocked.handle, !handle.isEmpty {
-                                        Text("@\(handle)")
+                                        Text(verbatim: "@\(handle)")
                                             .creoText(.bodyCaption)
                                             .foregroundStyle(theme.textSecondary)
                                     }
                                 }
                                 Spacer()
-                                CreoButton("ブロック解除", variant: .secondary, size: .s) {
+                                CreoButton(String(localized: "Unblock"), variant: .secondary, size: .s) {
                                     store.unblockUser(usrId: blocked.usrId)
                                 }
                             }
@@ -41,11 +41,11 @@ struct BlockedUsersSheet: View {
                     }
                 }
             }
-            .navigationTitle("ブロック管理")
+            .navigationTitle("Blocked Users")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("閉じる") {
+                    Button("Close") {
                         store.showBlockedUsersSheet = false
                         dismiss()
                     }
@@ -57,11 +57,11 @@ struct BlockedUsersSheet: View {
     private func noticeBanner(_ item: HubNotice) -> some View {
         let isError = item.tone == .error
         return HStack(spacing: CreoUITokens.spacingS) {
-            Text(item.text)
+            Text(verbatim: item.text)
                 .creoText(.bodyHelper)
                 .foregroundStyle(isError ? theme.semanticErrorText : theme.semanticInfoText)
             Spacer()
-            CreoButton("閉じる", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                 store.notice = nil
             }
         }

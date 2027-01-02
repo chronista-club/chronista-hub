@@ -6,12 +6,25 @@ import XCTest
 
 @MainActor
 final class HubLayoutTests: XCTestCase {
+    private func loc(_ key: String) -> String {
+        Bundle.main.localizedString(forKey: key, value: key, table: nil)
+    }
+
     func testStatusDotDescribesVisibilitySeparatelyFromConnection() {
-        XCTAssertEqual(PresenceDotView(state: .connected, visibility: nil).accessibilityText, "在席表示オフ")
-        XCTAssertEqual(PresenceDotView(state: .offline, visibility: nil).accessibilityText, "在席表示オフ")
-        XCTAssertEqual(PresenceDotView(state: .connected, visibility: .private).accessibilityText, "自分のみ、接続中")
-        XCTAssertEqual(PresenceDotView(state: .grace, visibility: .shared).accessibilityText, "指定公開、猶予中")
-        XCTAssertEqual(PresenceDotView(state: .offline, visibility: .public).accessibilityText, "全体公開、未接続")
+        XCTAssertEqual(PresenceDotView(state: .connected, visibility: nil).accessibilityText, loc("Presence off"))
+        XCTAssertEqual(PresenceDotView(state: .offline, visibility: nil).accessibilityText, loc("Presence off"))
+        XCTAssertEqual(
+            PresenceDotView(state: .connected, visibility: .private).accessibilityText,
+            String(format: loc("%@, %@"), loc("Private"), loc("Connected"))
+        )
+        XCTAssertEqual(
+            PresenceDotView(state: .grace, visibility: .shared).accessibilityText,
+            String(format: loc("%@, %@"), loc("Shared"), loc("Grace period"))
+        )
+        XCTAssertEqual(
+            PresenceDotView(state: .offline, visibility: .public).accessibilityText,
+            String(format: loc("%@, %@"), loc("Public"), loc("Disconnected"))
+        )
     }
 
     func testStatusDotKeepsRoomForRingAcrossConnectionAndVisibilityStates() {

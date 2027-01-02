@@ -5,6 +5,10 @@ import XCTest
 
 @MainActor
 final class HubStoreTests: XCTestCase {
+    private func loc(_ key: String) -> String {
+        Bundle.main.localizedString(forKey: key, value: key, table: nil)
+    }
+
     private func makeTempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("chronista-hub-ios-tests-\(UUID().uuidString)", isDirectory: true)
@@ -44,12 +48,12 @@ final class HubStoreTests: XCTestCase {
             XCTAssertEqual(family.creoFamily.rawValue, family.rawValue)
         }
         XCTAssertEqual(HubThemeMode.allCases, [.system, .light, .dark])
-        XCTAssertEqual(HubThemeMode.allCases.map(\.label), ["システム", "ライト", "ダーク"])
+        XCTAssertEqual(HubThemeMode.allCases.map(\.label), ["System", "Light", "Dark"].map(loc))
     }
 
     func testSystemModeFollowsColorSchemeAndFixedModesPinIt() {
         let system = HubThemeCatalog.selection(for: "tale-system")
-        XCTAssertEqual(system.label, "Tale · System")
+        XCTAssertEqual(system.label, "Tale · \(loc("System"))")
         XCTAssertNil(system.preferredColorScheme, "system must not force a color scheme")
         XCTAssertEqual(HubThemeCatalog.resolvedCreoTheme(for: "tale-system", colorScheme: .light), .taleLight)
         XCTAssertEqual(HubThemeCatalog.resolvedCreoTheme(for: "tale-system", colorScheme: .dark), .taleDark)
@@ -62,7 +66,7 @@ final class HubStoreTests: XCTestCase {
         let dark = HubThemeCatalog.selection(for: "ichimi-dark")
         XCTAssertEqual(dark.preferredColorScheme, .dark)
         XCTAssertEqual(dark.fixedCreoTheme, .ichimiDark)
-        XCTAssertEqual(dark.label, "Ichimi · Dark")
+        XCTAssertEqual(dark.label, "Ichimi · \(loc("Dark"))")
     }
 
     func testSelectionKeepsTheOtherAxisWhenChangingOne() {
@@ -103,11 +107,14 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.hostState.auth.status, .loggedOut)
         XCTAssertEqual(store.currentThemeSelection, HubThemeSelection(family: .oldschool, mode: .dark))
 
-        // Connection status flat-tool Japanese copy check
-        XCTAssertEqual(HubStore.connectionLabel(.connected), "接続中")
-        XCTAssertEqual(HubStore.connectionLabel(.connecting), "接続しています…")
-        XCTAssertEqual(HubStore.connectionLabel(.reconnecting(attempt: 3)), "再接続中 (3)")
-        XCTAssertEqual(HubStore.connectionLabel(.disconnected), "未接続")
+        // Connection status flat-tool localized copy check
+        XCTAssertEqual(HubStore.connectionLabel(.connected), loc("Connected"))
+        XCTAssertEqual(HubStore.connectionLabel(.connecting), loc("Connecting…"))
+        XCTAssertEqual(
+            HubStore.connectionLabel(.reconnecting(attempt: 3)),
+            String(format: loc("Reconnecting (%u)"), UInt32(3))
+        )
+        XCTAssertEqual(HubStore.connectionLabel(.disconnected), loc("Disconnected"))
 
         // Populate drafts & stale sharedGroups while transitioning into loggedIn
         let validOrg = AppleOrganization(
@@ -150,7 +157,7 @@ final class HubStoreTests: XCTestCase {
         store.showRoomDetail = true
         store.applyHostEvent(.roomRevoked(roomId: "rm_valid"))
         XCTAssertFalse(store.showRoomDetail)
-        XCTAssertEqual(store.notice?.text, "Channel (rm_valid) へのアクセスが終了しました。")
+        XCTAssertEqual(store.notice?.text, String(format: loc("Access to Channel (%@) ended."), "rm_valid"))
 
         // Transitioning back to loggedOut clears all drafts & sharedGroups
         var loggedOutState = loggedInState
@@ -448,7 +455,7 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.hostState.auth.status, .loggedOut)
         XCTAssertEqual(
             store.notice?.text,
-            "ログインが許可されませんでした。もう一度お試しください。",
+            loc("Sign-in wasn't permitted. Please try again."),
             "first callback surfaces clean localized OAuth denial once; duplicate callback is ignored without 'no active login flow'"
         )
 
@@ -638,19 +645,19 @@ final class HubStoreTests: XCTestCase {
         XCTAssertNil(HubStore.slugifyFieldTitle("日曜セッション"))
         XCTAssertEqual(
             HubStore.fieldSlugPlaceholder(title: "Midnight Burst", visibility: .public),
-            "midnight-burst（空欄でこの名前）"
+            String(format: loc("%@ (auto if blank)"), "midnight-burst")
         )
         XCTAssertEqual(
             HubStore.fieldSlugPlaceholder(title: "日曜セッション", visibility: .public),
-            "空欄でランダム採番"
+            loc("Random if blank")
         )
         XCTAssertEqual(
             HubStore.fieldSlugPlaceholder(title: "Midnight Burst", visibility: .private),
-            "空欄でランダム採番"
+            loc("Random if blank")
         )
         XCTAssertEqual(
             HubStore.fieldSlugPlaceholder(title: "Midnight Burst", visibility: .shared),
-            "空欄でランダム採番"
+            loc("Random if blank")
         )
         XCTAssertEqual(HubStore.normalizeFieldSlug(""), "")
         XCTAssertFalse(HubStore.isValidFieldSlug(HubStore.normalizeFieldSlug("foo~bar")))
@@ -696,9 +703,12 @@ final class HubStoreTests: XCTestCase {
             audience: AppleAudience(users: [], machines: [], groups: [])
         )
         store.applyHostState(expState)
-        XCTAssertEqual(store.presenceExposure.visibilityLabel, "全員に表示（未ログイン含む）")
-        XCTAssertEqual(store.presenceExposure.contentLabel, "「作業中」 · hub")
-        XCTAssertTrue(store.presenceExposure.publicPageLabel?.contains("公開ページにも表示中") == true)
+        XCTAssertEqual(store.presenceExposure.visibilityLabel, loc("Visible to everyone (including signed-out visitors)"))
+        XCTAssertEqual(store.presenceExposure.contentLabel, String(format: loc("\"%@\""), "作業中") + " · hub")
+        XCTAssertEqual(
+            store.presenceExposure.publicPageLabel,
+            String(format: loc("%@: shown on your public page"), "/@mako")
+        )
 
         // Machine Detail Inspector & quick Channel open with preselected -> @handle target
         let extraRoom = AppleRoom(
@@ -783,7 +793,7 @@ final class HubStoreTests: XCTestCase {
         state.snapshot.me = nil
         store.applyHostState(state)
 
-        XCTAssertEqual(store.headerStatusPill.leadText, "同期中…")
+        XCTAssertEqual(store.headerStatusPill.leadText, loc("Syncing…"))
         XCTAssertNil(store.headerStatusPill.subText)
         XCTAssertFalse(store.headerStatusPill.isWarning)
         XCTAssertFalse(store.showSelfProfile)
@@ -804,12 +814,12 @@ final class HubStoreTests: XCTestCase {
         state.snapshot.myPresence = nil
         store.applyHostState(state)
         XCTAssertEqual(store.headerStatusPill.leadText, "@mako")
-        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("在席表示オフ"))
-        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("接続中"))
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains(loc("Presence off")))
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains(loc("Connected")))
         store.statusEdited = true
         store.statusDraft = "オフからの一言下書き"
         XCTAssertTrue(store.headerStatusPill.hasPendingDraft)
-        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("未保存の変更あり"))
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains(loc("Unsaved changes")))
         store.statusEdited = false
         store.statusDraft = ""
 
@@ -853,14 +863,14 @@ final class HubStoreTests: XCTestCase {
         XCTAssertFalse(HubStore.isValidCanonicalHandle(HubStore.normalizeHandleDraft("@ foo")))
         XCTAssertFalse(HubStore.isValidCanonicalHandle(HubStore.normalizeHandleDraft("@ @foo")))
 
-        // Handle-claim errors translate cleanly into Japanese
+        // Handle-claim errors translate cleanly
         XCTAssertEqual(
             HubErrorText.describe("hub: handle is taken or reserved", context: .general),
-            "この @handle はすでに使われているか予約されています。別の候補をお試しください。"
+            loc("This @handle is already taken or reserved. Please try another.")
         )
         XCTAssertEqual(
             HubErrorText.describe("hub: handle already set; use /settings to rename", context: .general),
-            "@handle はすでに設定されています。変更は設定画面（/settings）から行えます。"
+            loc("Your @handle is already set. You can change it in /settings.")
         )
 
         // Default production endpoint stays hidden on LoginView; custom endpoint is shown
@@ -914,8 +924,12 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.headerStatusPill.leadText, "@mako")
         XCTAssertNil(store.headerStatusPill.subText)
         XCTAssertFalse(store.headerStatusPill.isWarning)
-        XCTAssertFalse(store.headerStatusPill.leadText.contains("指定公開"))
-        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("指定公開、接続中"))
+        XCTAssertFalse(store.headerStatusPill.leadText.contains(loc("Shared")))
+        XCTAssertTrue(
+            store.headerStatusPill.accessibilityValue.contains(
+                String(format: loc("%@, %@"), loc("Shared"), loc("Connected"))
+            )
+        )
 
         // Committed one-liner appears in subText; unsaved draft sets hasPendingDraft without mutating committed subText
         state.snapshot.myPresence?.statusText = "Modeling Factory 連携を構想中"
@@ -928,12 +942,12 @@ final class HubStoreTests: XCTestCase {
         store.statusDraft = "別の一言を下書き中"
         XCTAssertEqual(store.headerStatusPill.subText, "Modeling Factory 連携を構想中")
         XCTAssertTrue(store.headerStatusPill.hasPendingDraft)
-        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains("未保存の変更あり"))
+        XCTAssertTrue(store.headerStatusPill.accessibilityValue.contains(loc("Unsaved changes")))
 
         // Reconnecting surfaces connection label first with @handle in subText
         state.snapshot.connection = .reconnecting(attempt: 2)
         store.applyHostState(state)
-        XCTAssertEqual(store.headerStatusPill.leadText, "再接続中 (2)")
+        XCTAssertEqual(store.headerStatusPill.leadText, String(format: loc("Reconnecting (%u)"), UInt32(2)))
         XCTAssertEqual(store.headerStatusPill.subText, "@mako")
         XCTAssertTrue(store.headerStatusPill.isWarning)
 
@@ -1095,7 +1109,7 @@ final class HubStoreTests: XCTestCase {
         XCTAssertNil(store.knownHandle(forUsrId: "usr_guest"))
         XCTAssertEqual(store.humanLabel(selfEntry), "Mako (@mako)")
         XCTAssertEqual(store.humanLabel(mitoEntry), "@mito")
-        XCTAssertEqual(store.humanLabel(unknownEntry), "名前未設定")
+        XCTAssertEqual(store.humanLabel(unknownEntry), loc("Unnamed"))
 
         store.openHumanProfile(mitoEntry)
         XCTAssertEqual(store.activeOtherProfile?.id, "usr_mito")
@@ -1154,7 +1168,7 @@ final class HubStoreTests: XCTestCase {
             (both, "Carol Doe (@carol)", "Carol Doe", "@carol", "CD", "carol"),
             (handleOnly, "@dave", "@dave", nil, "DA", "dave"),
             (nameOnly, "Erin", "Erin", nil, "ER", nil),
-            (neither, "名前未設定", "名前未設定", nil, "?", nil)
+            (neither, loc("Unnamed"), loc("Unnamed"), nil, "?", nil)
         ]
         for (entry, label, primary, secondary, initials, handle) in expected {
             let identity = store.humanIdentity(entry)
@@ -1266,7 +1280,7 @@ final class HubStoreTests: XCTestCase {
         XCTAssertTrue(updatedNames.isEmpty)
         XCTAssertEqual(
             store.notice?.text,
-            "この @handle はすでに使われているか予約されています。別の候補をお試しください。"
+            loc("This @handle is already taken or reserved. Please try another.")
         )
 
         // 3. Double-submit while suspended invokes override only once
@@ -1890,7 +1904,10 @@ final class HubStoreTests: XCTestCase {
         XCTAssertFalse(store.isDeletingAccount)
         XCTAssertNil(store.deleteAccountError)
         XCTAssertEqual(store.notice?.tone, .info)
-        XCTAssertTrue(store.notice?.text.contains("削除しました") == true)
+        XCTAssertEqual(
+            store.notice?.text,
+            loc("Your Chronista Hub account and data have been deleted (your shared Creo ID remains).")
+        )
 
         // 3. Server succeeded & logged out, but local wipe threw Storage error:
         //    sheet closes and error notice is surfaced outside the sheet.
@@ -2079,7 +2096,7 @@ final class HubStoreTests: XCTestCase {
         store.reportDetailDraft = String(repeating: "あ", count: 1001)
         store.submitReport()
         XCTAssertEqual(store.notice?.tone, .error)
-        XCTAssertEqual(store.notice?.text, "補足は 1,000 文字以内で入力してください。")
+        XCTAssertEqual(store.notice?.text, loc("Please keep details within 1,000 characters."))
         XCTAssertEqual(calls.count, callsBefore)
         store.reportDetailDraft = ""
         store.submitReport()
@@ -2167,7 +2184,7 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.notice?.tone, .error)
         XCTAssertEqual(
             store.notice?.text,
-            "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"
+            loc("Couldn't connect to the server. Please check your network and try again.")
         )
 
         // Verify stale send failure after logout does not resurrect drafts.

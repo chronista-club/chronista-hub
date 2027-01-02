@@ -198,8 +198,17 @@ final class HubDisplayNamesTests: XCTestCase {
 
     func testDeletedHumanSenderShowsLocalizedPlaceholder() {
         let deleted = message(senderId: "deleted", kind: .human)
-        XCTAssertEqual(HubDisplayNames.sender(deleted, me: nil, members: []), "退会済みユーザー")
+        let expected = Bundle.main.localizedString(forKey: "Deleted user", value: "Deleted user", table: nil)
+        XCTAssertEqual(HubDisplayNames.sender(deleted, me: nil, members: []), expected)
         let machine = message(senderId: "deleted", kind: .machine)
         XCTAssertEqual(HubDisplayNames.sender(machine, me: nil, members: []), "deleted")
+    }
+
+    func testRoleLocalizesKnownRolesAndPassesThroughUnknown() {
+        let loc = { (key: String) in Bundle.main.localizedString(forKey: key, value: key, table: nil) }
+        XCTAssertEqual(HubDisplayNames.role("owner"), loc("Owner"))
+        XCTAssertEqual(HubDisplayNames.role("ADMIN"), loc("Admin"))
+        XCTAssertEqual(HubDisplayNames.role("member"), loc("Member"))
+        XCTAssertEqual(HubDisplayNames.role("guest"), "guest")
     }
 }

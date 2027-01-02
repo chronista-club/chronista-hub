@@ -76,21 +76,21 @@ struct RootView: View {
                 .hubTheme(store.currentThemeSelection)
         }
         .alert(
-            "このユーザーをブロックしますか？",
+            "Block this user?",
             isPresented: Binding(
                 get: { store.postReportBlockCandidate != nil },
                 set: { if !$0 { store.postReportBlockCandidate = nil } }
             ),
             presenting: store.postReportBlockCandidate
         ) { candidate in
-            Button("ブロック", role: .destructive) {
+            Button("Block", role: .destructive) {
                 store.blockUser(usrId: candidate.usrId, label: candidate.label)
             }
-            Button("今はしない", role: .cancel) {
+            Button("Not Now", role: .cancel) {
                 store.postReportBlockCandidate = nil
             }
         } message: { candidate in
-            Text("\(candidate.label) からのメッセージ・DM・招待・在席表示を非表示にします。")
+            Text("Messages, DMs, invites, and presence from \(candidate.label) will be hidden.")
         }
     }
 
@@ -131,13 +131,13 @@ struct RootView: View {
                     .foregroundStyle(theme.brandPrimary)
                     .frame(minWidth: CreoUITokens.layoutTargetTap,
                            minHeight: CreoUITokens.layoutTargetTap)
-                    .accessibilityLabel("Hub メニュー")
+                    .accessibilityLabel("Hub Menu")
             } content: {
-                CreoMenuItem("更新") { store.refresh() }
-                CreoMenuItem("利用規約") { store.openTermsInBrowser() }
-                CreoMenuItem("プライバシー") { store.openPrivacyPolicyInBrowser() }
-                CreoMenuItem("サポート") { store.openSupportInBrowser() }
-                CreoMenuItem("ログアウト", variant: .destructive) { store.logout() }
+                CreoMenuItem(String(localized: "Refresh")) { store.refresh() }
+                CreoMenuItem(String(localized: "Terms")) { store.openTermsInBrowser() }
+                CreoMenuItem(String(localized: "Privacy")) { store.openPrivacyPolicyInBrowser() }
+                CreoMenuItem(String(localized: "Support")) { store.openSupportInBrowser() }
+                CreoMenuItem(String(localized: "Sign Out"), variant: .destructive) { store.logout() }
             }
         }
     }
@@ -145,11 +145,11 @@ struct RootView: View {
     private func noticeBanner(_ item: HubNotice) -> some View {
         let isError = item.tone == .error
         return HStack(spacing: CreoUITokens.spacingS) {
-            Text(item.text)
+            Text(verbatim: item.text)
                 .creoText(.bodyHelper)
                 .foregroundStyle(isError ? theme.semanticErrorText : theme.semanticInfoText)
             Spacer()
-            CreoButton("閉じる", variant: .ghost, size: .m) {
+            CreoButton(String(localized: "Close"), variant: .ghost, size: .m) {
                 store.notice = nil
             }
         }
@@ -187,17 +187,17 @@ struct HeaderStatusPillButton: View {
                 .accessibilityHidden(true)
 
                 HStack(spacing: 5) {
-                    Text(pill.leadText)
+                    Text(verbatim: pill.leadText)
                         .font(.system(size: CreoUITokens.typographySizeS, weight: .semibold))
                         .foregroundStyle(pill.isWarning ? theme.semanticWarning : theme.textPrimary)
                         .lineLimit(1)
                         .layoutPriority(1)
 
                     if let sub = pill.subText {
-                        Text("·")
+                        Text(verbatim: "·")
                             .font(.system(size: CreoUITokens.typographySizeXs))
                             .foregroundStyle(theme.textTertiary)
-                        Text(sub)
+                        Text(verbatim: sub)
                             .font(.system(size: CreoUITokens.typographySizeXs))
                             .foregroundStyle(theme.textSecondary)
                             .lineLimit(1)
@@ -239,7 +239,7 @@ struct HeaderStatusPillButton: View {
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(pill.accessibilityLabel)
         .accessibilityValue(pill.accessibilityValue)
-        .accessibilityHint("ステータスと公開範囲を編集します")
+        .accessibilityHint("Edit status and visibility")
 
         if presentsPopover {
             button.popover(isPresented: $store.showSelfProfile, arrowEdge: .top) {

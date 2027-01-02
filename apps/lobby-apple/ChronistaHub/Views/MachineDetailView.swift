@@ -43,7 +43,7 @@ struct MachineDetailView: View {
 
             Spacer()
 
-            CreoButton("閉じる", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                 store.selectMachine(nil)
             }
         }
@@ -55,28 +55,28 @@ struct MachineDetailView: View {
     private func agentAddressesCard(_ m: HubStore.MachineInspectorView) -> some View {
         CreoCard(variant: .default, padding: .m) {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                Text("Agent 宛先・呼び出し")
+                Text("Agent Addresses")
                     .creoText(.bodyEmphasis)
                     .foregroundStyle(theme.textPrimary)
 
                 if let direct = m.directAgentAddress {
                     HStack(alignment: .center, spacing: CreoUITokens.spacingS) {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("このマシン単体宛て")
+                            Text("Direct to this machine")
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textSecondary)
-                            Text(direct)
+                            Text(verbatim: direct)
                                 .font(.system(size: CreoUITokens.typographySizeS, design: .monospaced))
                                 .foregroundStyle(theme.textPrimary)
                             if let mention = m.mentionAddress {
-                                Text("チャット先頭 \(mention) でも送信可")
+                                Text("You can also start a message with \(mention)")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textTertiary)
                             }
                         }
                         Spacer()
                         CreoButton(
-                            store.copiedMachineToken == "direct" ? "コピー済み" : "コピー",
+                            store.copiedMachineToken == "direct" ? String(localized: "Copied") : String(localized: "Copy"),
                             variant: .secondary,
                             size: .s
                         ) {
@@ -87,23 +87,23 @@ struct MachineDetailView: View {
                     .background(theme.surfaceBgBase)
                     .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusXs))
                 } else {
-                    Text("nodes handle 未登録のため個別宛先はまだありません（全体宛て agent@machine で呼び出せます）。")
+                    Text("No direct address yet because no nodes handle is registered (you can still reach it via agent@machine).")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                 }
 
                 HStack(alignment: .center, spacing: CreoUITokens.spacingS) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text("Channel 内の全参加マシン宛て")
+                        Text("All machines in the Channel")
                             .creoText(.bodyCaption)
                             .foregroundStyle(theme.textSecondary)
-                        Text(m.broadcastAgentAddress)
+                        Text(verbatim: m.broadcastAgentAddress)
                             .font(.system(size: CreoUITokens.typographySizeS, design: .monospaced))
                             .foregroundStyle(theme.textPrimary)
                     }
                     Spacer()
                     CreoButton(
-                        store.copiedMachineToken == "broadcast" ? "コピー済み" : "コピー",
+                        store.copiedMachineToken == "broadcast" ? String(localized: "Copied") : String(localized: "Copy"),
                         variant: .secondary,
                         size: .s
                     ) {
@@ -120,25 +120,25 @@ struct MachineDetailView: View {
     private func metaCard(_ m: HubStore.MachineInspectorView) -> some View {
         CreoCard(variant: .default, padding: .m) {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                Text("識別・接続ステータス")
+                Text("Identity & Connection")
                     .creoText(.bodyEmphasis)
                     .foregroundStyle(theme.textPrimary)
                     .padding(.bottom, 2)
 
-                metaRow("在席状態", value: m.livenessLabel)
-                metaRow("QUIC Relay", value: m.relayConnected ? "直結オンライン（即時到達可）" : "オフライン")
+                metaRow(String(localized: "Presence"), value: m.livenessLabel)
+                metaRow("QUIC Relay", value: m.relayConnected ? String(localized: "Connected (direct relay available)") : String(localized: "Offline"))
 
                 HStack(alignment: .center) {
-                    Text("Node ID")
+                    Text(verbatim: "Node ID")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                         .frame(width: 96, alignment: .leading)
-                    Text(m.nodeId)
+                    Text(verbatim: m.nodeId)
                         .font(.system(size: CreoUITokens.typographySizeXs, design: .monospaced))
                         .foregroundStyle(theme.textPrimary)
                     Spacer()
                     CreoButton(
-                        store.copiedMachineToken == "nodeId" ? "コピー済み" : "コピー",
+                        store.copiedMachineToken == "nodeId" ? String(localized: "Copied") : String(localized: "Copy"),
                         variant: .ghost,
                         size: .s
                     ) {
@@ -150,15 +150,15 @@ struct MachineDetailView: View {
                     metaRow("Handle", value: "@\(handle)")
                 }
                 if let owner = m.ownerLabel {
-                    metaRow("オーナー", value: owner)
+                    metaRow(String(localized: "Owner"), value: owner)
                 }
-                metaRow("公開範囲", value: m.visibilityLabel)
+                metaRow(String(localized: "Visibility"), value: m.visibilityLabel)
                 if let ts = m.updatedAt {
                     let date = Date(timeIntervalSince1970: Double(ts) / 1000.0)
-                    metaRow("最終更新", value: date.formatted(date: .numeric, time: .standard))
+                    metaRow(String(localized: "Last Updated"), value: date.formatted(date: .numeric, time: .standard))
                 }
                 if let reg = m.registeredAt {
-                    metaRow("初回登録", value: reg)
+                    metaRow(String(localized: "Registered"), value: reg)
                 }
             }
         }
@@ -166,11 +166,11 @@ struct MachineDetailView: View {
 
     private func metaRow(_ label: String, value: String) -> some View {
         HStack(alignment: .top) {
-            Text(label)
+            Text(verbatim: label)
                 .creoText(.bodyCaption)
                 .foregroundStyle(theme.textSecondary)
                 .frame(width: 96, alignment: .leading)
-            Text(value)
+            Text(verbatim: value)
                 .creoText(.bodyHelper)
                 .foregroundStyle(theme.textPrimary)
             Spacer(minLength: 0)
@@ -180,21 +180,21 @@ struct MachineDetailView: View {
     private func lanesCard(_ m: HubStore.MachineInspectorView) -> some View {
         CreoCard(variant: .default, padding: .m) {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                Text("稼働中 Lanes (\(m.laneCount))")
+                Text("Active Lanes (\(m.laneCount))")
                     .creoText(.bodyEmphasis)
                     .foregroundStyle(theme.textPrimary)
 
                 if m.lanes.isEmpty {
                     Text(
                         m.laneCount > 0
-                            ? "\(m.laneCount) lanes 稼働中（詳細リスト未通知）"
-                            : "稼働中の lane はありません"
+                            ? String(localized: "\(m.laneCount) lanes active (details unavailable)")
+                            : String(localized: "No active lanes")
                     )
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textSecondary)
                 } else {
                     ForEach(m.lanes, id: \.self) { lane in
-                        Text(lane)
+                        Text(verbatim: lane)
                             .font(.system(size: CreoUITokens.typographySizeXs, design: .monospaced))
                             .foregroundStyle(theme.textPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)
@@ -211,12 +211,12 @@ struct MachineDetailView: View {
     private func channelsCard(_ m: HubStore.MachineInspectorView) -> some View {
         CreoCard(variant: .default, padding: .m) {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                Text("参加中の Channels (\(m.enrolledRooms.count))")
+                Text("Joined Channels (\(m.enrolledRooms.count))")
                     .creoText(.bodyEmphasis)
                     .foregroundStyle(theme.textPrimary)
 
                 if m.enrolledRooms.isEmpty {
-                    Text("参加中の Channel はありません")
+                    Text("No joined Channels")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                 } else {
@@ -225,12 +225,12 @@ struct MachineDetailView: View {
                             store.openChannelForMachine(roomId: room.roomId, handle: m.handle)
                         } label: {
                             HStack {
-                                Text("# \(room.name)")
+                                Text(verbatim: "# \(room.name)")
                                     .creoText(.bodyHelper)
                                     .foregroundStyle(theme.textPrimary)
                                 Spacer()
                                 CreoBadge(
-                                    m.handle.map { "→ @\($0) で開く" } ?? "→ Machine Agent で開く",
+                                    m.handle.map { String(localized: "→ Open with @\($0)") } ?? String(localized: "→ Open with Machine Agent"),
                                     variant: .brand,
                                     size: .s
                                 )
@@ -250,21 +250,21 @@ struct MachineDetailView: View {
                         : store.machineEnrollRoomDraft
                     HStack(spacing: CreoUITokens.spacingXs) {
                         Picker(
-                            "追加先 Channel",
+                            "Target Channel",
                             selection: Binding(
                                 get: { selectedRoomId },
                                 set: { store.machineEnrollRoomDraft = $0 }
                             )
                         ) {
                             ForEach(m.unenrolledStandardRooms, id: \.roomId) { room in
-                                Text("# \(room.name)").tag(room.roomId)
+                                Text(verbatim: "# \(room.name)").tag(room.roomId)
                             }
                         }
                         .pickerStyle(.menu)
 
                         Spacer()
 
-                        CreoButton("Channel に追加", variant: .secondary, size: .s) {
+                        CreoButton(String(localized: "Add to Channel"), variant: .secondary, size: .s) {
                             store.enrollMachineInRoom(nodeId: m.nodeId, roomId: selectedRoomId)
                         }
                     }
@@ -281,12 +281,12 @@ struct MachineDetailView: View {
                     .foregroundStyle(theme.textPrimary)
 
                 if m.endpoints.isEmpty {
-                    Text("直接公開されている endpoint はありません（Hub Relay 経由）")
+                    Text("No direct endpoints published (via Hub Relay)")
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                 } else {
                     ForEach(m.endpoints, id: \.self) { ep in
-                        Text(ep)
+                        Text(verbatim: ep)
                             .font(.system(size: CreoUITokens.typographySizeXs, design: .monospaced))
                             .foregroundStyle(theme.textPrimary)
                             .frame(maxWidth: .infinity, alignment: .leading)

@@ -77,8 +77,18 @@ verify_plist() {
         echo "error: ${label} CFBundleShortVersionString='${short_ver}' (expected '${CARGO_VERSION}')" >&2
         exit 1
     fi
+    local dev_region
+    dev_region="$(/usr/libexec/PlistBuddy -c "Print :CFBundleDevelopmentRegion" "${plist_path}")"
+    if [[ "${dev_region}" != "en" ]]; then
+        echo "error: ${label} CFBundleDevelopmentRegion='${dev_region}' (expected 'en')" >&2
+        exit 1
+    fi
     local app_dir
     app_dir="$(dirname "${plist_path}")"
+    if [[ ! -f "${app_dir}/ja.lproj/Localizable.strings" ]]; then
+        echo "error: Missing compiled Japanese localization at ${app_dir}/ja.lproj/Localizable.strings (${label})" >&2
+        exit 1
+    fi
     local privacy_path="${app_dir}/PrivacyInfo.xcprivacy"
     if [[ ! -f "${privacy_path}" ]]; then
         echo "error: Missing PrivacyInfo.xcprivacy at ${privacy_path} (${label})" >&2
@@ -115,6 +125,10 @@ xcodebuild \
     CODE_SIGNING_ALLOWED=NO \
     build-for-testing
 verify_plist "${DERIVED_DATA}/Build/Products/Debug-iphonesimulator/ChronistaHub.app/Info.plist" "iOS Simulator"
+
+echo "==> Verifying Apple String Catalog & Swift localization coverage"
+bun test "${APPLE_DIR}/scripts/check-localization.test.ts"
+bun "${APPLE_DIR}/scripts/check-localization.ts"
 
 # 4. Build & verify iOS Device
 echo "==> Building ChronistaHubIOS (generic/platform=iOS)"

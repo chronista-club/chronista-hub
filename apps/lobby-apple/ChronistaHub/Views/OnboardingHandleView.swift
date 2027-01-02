@@ -20,8 +20,8 @@ struct OnboardingHandleView: View {
     }
 
     private var statusText: String {
-        if normalizedDraft.isEmpty { return "未入力" }
-        return isValidDraft ? "形式 OK" : "形式エラー"
+        if normalizedDraft.isEmpty { return String(localized: "Not entered") }
+        return isValidDraft ? String(localized: "Valid format") : String(localized: "Invalid format")
     }
 
     private var statusColor: Color {
@@ -34,7 +34,7 @@ struct OnboardingHandleView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: CreoUITokens.spacingL) {
                     VStack(alignment: .leading, spacing: CreoUITokens.spacingS) {
-                        Text("Step 2 / 2 · プロフィール設定")
+                        Text("Step 2 / 2 · Profile Setup")
                             .font(.system(size: CreoUITokens.typographySizeXs, weight: .semibold))
                             .foregroundStyle(theme.brandPrimary)
                             .padding(.horizontal, 11)
@@ -46,22 +46,22 @@ struct OnboardingHandleView: View {
                                     .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
                             )
 
-                        Text("あなたの @handle を決めましょう")
+                        Text("Choose your @handle")
                             .font(.system(size: 22, weight: .bold))
                             .foregroundStyle(theme.textPrimary)
 
-                        Text("Chronista Hub での住所になります。あとから設定で変更できます。")
+                        Text("This is your address on Chronista Hub. You can change it later in Settings.")
                             .creoText(.bodyHelper)
                             .foregroundStyle(theme.textSecondary)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("@handle（必須）")
+                        Text("@handle (required)")
                             .font(.system(size: CreoUITokens.typographySizeS, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
 
                         HStack(spacing: 6) {
-                            Text("@")
+                            Text(verbatim: "@")
                                 .font(.system(size: 16, weight: .semibold))
                                 .foregroundStyle(theme.brandPrimary)
                                 .accessibilityHidden(true)
@@ -80,13 +80,13 @@ struct OnboardingHandleView: View {
                         suggestionChips
 
                         HStack(spacing: 8) {
-                            Text("hub.chronista.club/@\(previewHandle)")
+                            Text(verbatim: "hub.chronista.club/@\(previewHandle)")
                                 .font(.system(size: CreoUITokens.typographySizeXs, design: .monospaced))
                                 .foregroundStyle(theme.textSecondary)
                                 .lineLimit(1)
                                 .truncationMode(.tail)
                             Spacer(minLength: 4)
-                            Text(statusText)
+                            Text(verbatim: statusText)
                                 .font(.system(size: CreoUITokens.typographySizeXs, weight: .semibold))
                                 .foregroundStyle(statusColor)
                         }
@@ -99,19 +99,19 @@ struct OnboardingHandleView: View {
                                 .stroke(theme.surfaceBorderSubtle, lineWidth: 1)
                         )
 
-                        Text("半角の英小文字・数字・ハイフン（先頭は英数字・最大 31 文字）")
+                        Text("Lowercase ASCII letters, numbers, and hyphens (starts with alphanumeric, up to 31 characters)")
                             .creoText(.bodyCaption)
                             .foregroundStyle(theme.textTertiary)
                     }
 
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("表示名（任意）")
+                        Text("Display name (optional)")
                             .font(.system(size: CreoUITokens.typographySizeS, weight: .semibold))
                             .foregroundStyle(theme.textPrimary)
 
-                        CreoTextField("例: Mako", text: $store.onboardingDisplayNameDraft, size: .m)
+                        CreoTextField(String(localized: "e.g. Mako"), text: $store.onboardingDisplayNameDraft, size: .m)
 
-                        Text("People 一覧やチャットで表示される呼び名です")
+                        Text("Shown in People and chats")
                             .creoText(.bodyCaption)
                             .foregroundStyle(theme.textTertiary)
                     }
@@ -119,7 +119,7 @@ struct OnboardingHandleView: View {
                     if store.needsTermsAgreement {
                         VStack(alignment: .leading, spacing: 6) {
                             Toggle(isOn: $store.termsAcceptedDraft) {
-                                Text("利用規約（不適切投稿・嫌がらせの禁止方針を含む）に同意する")
+                                Text("I agree to the Terms of Service (including our policy against abusive content and harassment)")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textPrimary)
                             }
@@ -128,7 +128,7 @@ struct OnboardingHandleView: View {
                             Button {
                                 store.openTermsInBrowser()
                             } label: {
-                                Text("利用規約を読む（hub.anycreative.tech/terms） ↗")
+                                Text("Read Terms (hub.anycreative.tech/terms) ↗")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.brandPrimary)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap, alignment: .leading)
@@ -156,7 +156,7 @@ struct OnboardingHandleView: View {
                                     ProgressView()
                                         .tint(theme.textInverse)
                                 }
-                                Text("この @handle で Hub をはじめる")
+                                Text("Start with this @handle")
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -165,7 +165,7 @@ struct OnboardingHandleView: View {
                         Button {
                             store.logout()
                         } label: {
-                            Text("別のアカウントでやり直す")
+                            Text("Use a different account")
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textTertiary)
                                 .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -178,7 +178,7 @@ struct OnboardingHandleView: View {
                             Button {
                                 store.openTermsInBrowser()
                             } label: {
-                                Text("利用規約")
+                                Text("Terms")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textTertiary)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -186,7 +186,7 @@ struct OnboardingHandleView: View {
                             }
                             .buttonStyle(.plain)
 
-                            Text("·")
+                            Text(verbatim: "·")
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textTertiary)
                                 .accessibilityHidden(true)
@@ -194,7 +194,7 @@ struct OnboardingHandleView: View {
                             Button {
                                 store.openPrivacyPolicyInBrowser()
                             } label: {
-                                Text("プライバシー")
+                                Text("Privacy")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textTertiary)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -202,7 +202,7 @@ struct OnboardingHandleView: View {
                             }
                             .buttonStyle(.plain)
 
-                            Text("·")
+                            Text(verbatim: "·")
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textTertiary)
                                 .accessibilityHidden(true)
@@ -210,7 +210,7 @@ struct OnboardingHandleView: View {
                             Button {
                                 store.openSupportInBrowser()
                             } label: {
-                                Text("サポート")
+                                Text("Support")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textTertiary)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -218,7 +218,7 @@ struct OnboardingHandleView: View {
                             }
                             .buttonStyle(.plain)
 
-                            Text("·")
+                            Text(verbatim: "·")
                                 .creoText(.bodyCaption)
                                 .foregroundStyle(theme.textTertiary)
                                 .accessibilityHidden(true)
@@ -227,7 +227,7 @@ struct OnboardingHandleView: View {
                                 store.deleteAccountError = nil
                                 store.showDeleteAccount = true
                             } label: {
-                                Text("アカウント削除")
+                                Text("Delete Account")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.semanticErrorText)
                                     .frame(minHeight: CreoUITokens.layoutTargetTap)
@@ -267,7 +267,7 @@ struct OnboardingHandleView: View {
             Button {
                 store.applySuggestedHandle()
             } label: {
-                Text("@\(store.suggestedHandle) を使う")
+                Text("Use @\(store.suggestedHandle)")
                     .font(.system(size: CreoUITokens.typographySizeXs, weight: .semibold))
                     .foregroundStyle(theme.brandPrimary)
                     .padding(.horizontal, 10)
@@ -287,7 +287,7 @@ struct OnboardingHandleView: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.triangle.2.circlepath")
                         .font(.system(size: 11, weight: .semibold))
-                    Text("別の候補")
+                    Text("Another suggestion")
                 }
                 .font(.system(size: CreoUITokens.typographySizeXs, weight: .medium))
                 .foregroundStyle(theme.textSecondary)

@@ -37,7 +37,7 @@ struct ChronistaHubApp: App {
                     }
             } else {
                 StartupRecoveryView(
-                    errorMessage: bootstrap.initError ?? "アプリの初期化に失敗しました。",
+                    errorMessage: bootstrap.initError ?? String(localized: "Failed to initialize the app."),
                     onRetry: { bootstrap.start() }
                 )
                 .hubTheme(HubThemeSelection(family: .oldschool, mode: .dark))
@@ -80,7 +80,7 @@ private struct StartupRecoveryView: View {
     var body: some View {
         VStack(spacing: CreoUITokens.spacingM) {
             Spacer()
-            Text("Chronista Hub を起動できませんでした")
+            Text("Couldn't launch Chronista Hub")
                 .creoText(.titleCard)
                 .foregroundStyle(theme.textPrimary)
                 .multilineTextAlignment(.center)
@@ -89,11 +89,11 @@ private struct StartupRecoveryView: View {
                 .foregroundStyle(theme.textSecondary)
                 .multilineTextAlignment(.center)
                 .padding(.horizontal, CreoUITokens.spacingL)
-            CreoButton("再試行", variant: .primary, size: .m) {
+            CreoButton(String(localized: "Retry"), variant: .primary, size: .m) {
                 onRetry()
             }
             if let supportURL = URL(string: "https://hub.anycreative.tech/support") {
-                Link("サポートを開く", destination: supportURL)
+                Link("Open Support", destination: supportURL)
                     .font(.system(size: CreoUITokens.typographySizeS))
                     .foregroundStyle(theme.brandPrimary)
             }

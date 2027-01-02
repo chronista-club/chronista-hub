@@ -14,10 +14,10 @@ public enum DoorMode: String, CaseIterable, Identifiable, Equatable, Sendable {
 
     public var label: String {
         switch self {
-        case .off: return "オフ"
-        case .private: return "自分のみ"
-        case .shared: return "指定公開"
-        case .public: return "全体公開"
+        case .off: return String(localized: "Off")
+        case .private: return String(localized: "Private")
+        case .shared: return String(localized: "Shared")
+        case .public: return String(localized: "Public")
         }
     }
 
@@ -74,12 +74,12 @@ extension AppleReportReason {
 
     var label: String {
         switch self {
-        case .spam: return "スパム・宣伝"
-        case .harassment: return "嫌がらせ・脅迫"
-        case .hateSpeech: return "差別・ヘイト表現"
-        case .inappropriate: return "不適切なコンテンツ"
-        case .illegal: return "違法行為・権利侵害"
-        case .other: return "その他"
+        case .spam: return String(localized: "Spam / Promotion")
+        case .harassment: return String(localized: "Harassment / Threats")
+        case .hateSpeech: return String(localized: "Hate Speech / Discrimination")
+        case .inappropriate: return String(localized: "Inappropriate Content")
+        case .illegal: return String(localized: "Illegal / Rights Violation")
+        case .other: return String(localized: "Other")
         }
     }
 }
@@ -495,13 +495,13 @@ public final class HubStore: ObservableObject {
     public static func connectionLabel(_ state: AppleConnectionState) -> String {
         switch state {
         case .connected:
-            return "接続中"
+            return String(localized: "Connected")
         case .connecting:
-            return "接続しています…"
+            return String(localized: "Connecting…")
         case .reconnecting(let attempt):
-            return "再接続中 (\(attempt))"
+            return String(localized: "Reconnecting (\(attempt))")
         case .disconnected:
-            return "未接続"
+            return String(localized: "Disconnected")
         }
     }
 
@@ -549,9 +549,9 @@ public final class HubStore: ObservableObject {
 
     public static func fieldSlugPlaceholder(title: String, visibility: AppleVisibility) -> String {
         if visibility == .public, let cand = slugifyFieldTitle(title) {
-            return "\(cand)（空欄でこの名前）"
+            return String(localized: "\(cand) (auto if blank)")
         }
-        return "空欄でランダム採番"
+        return String(localized: "Random if blank")
     }
 
     public static func isValidFieldSlug(_ slug: String) -> Bool {
@@ -619,7 +619,7 @@ public final class HubStore: ObservableObject {
             cleanHandle = trimmed.lowercased()
         }
         guard isValidUserHandle(cleanHandle) else {
-            throw AppleFfiError.InvalidUrl(message: "不正な @handle です")
+            throw AppleFfiError.InvalidUrl(message: String(localized: "Invalid @handle"))
         }
         guard var comps = URLComponents(string: settingsUrl),
               comps.path.hasSuffix("/settings") else {
@@ -728,7 +728,7 @@ public final class HubStore: ObservableObject {
                     isWarning = true
                 }
             } else {
-                leadText = "@handle 未設定"
+                leadText = String(localized: "@handle not set")
                 if case .connected = conn {
                     subText = nil
                 } else {
@@ -738,7 +738,7 @@ public final class HubStore: ObservableObject {
             }
         } else {
             if case .connected = conn {
-                leadText = "同期中…"
+                leadText = String(localized: "Syncing…")
                 subText = nil
                 isWarning = false
             } else {
@@ -749,20 +749,20 @@ public final class HubStore: ObservableObject {
         }
 
         let scopeLabel: String = switch snapshot.myPresence?.visibility {
-        case nil: "在席表示オフ"
-        case .private: "自分のみ"
-        case .shared: "指定公開"
-        case .public: "全体公開"
+        case nil: String(localized: "Presence off")
+        case .private: String(localized: "Private")
+        case .shared: String(localized: "Shared")
+        case .public: String(localized: "Public")
         }
         let connLabel = Self.connectionLabel(conn)
         let statusA11y = (leadText == connLabel || subText == connLabel)
             ? scopeLabel
-            : "\(scopeLabel)、\(connLabel)"
+            : String(localized: "\(scopeLabel), \(connLabel)")
         let valueParts = [
             leadText,
             subText,
             statusA11y,
-            pending ? "未保存の変更あり" : nil
+            pending ? String(localized: "Unsaved changes") : nil
         ].compactMap { $0 }
 
         return HeaderStatusPillSummary(
@@ -770,8 +770,8 @@ public final class HubStore: ObservableObject {
             subText: subText,
             isWarning: isWarning,
             hasPendingDraft: pending,
-            accessibilityLabel: "ステータスとプロフィール",
-            accessibilityValue: valueParts.joined(separator: "、")
+            accessibilityLabel: String(localized: "Status and profile"),
+            accessibilityValue: valueParts.joined(separator: String(localized: ", "))
         )
     }
 
@@ -945,14 +945,14 @@ public final class HubStore: ObservableObject {
             switch live.liveness {
             case .connected:
                 dotState = .connected
-                livenessLabel = "接続中"
+                livenessLabel = String(localized: "Connected")
             case .grace:
                 dotState = .grace
-                livenessLabel = "切断猶予中 (60s)"
+                livenessLabel = String(localized: "Grace period (60s)")
             }
         } else {
             dotState = .offline
-            livenessLabel = "未接続"
+            livenessLabel = String(localized: "Disconnected")
         }
 
         let relayConnected = node?.connected ?? (live?.liveness == .connected)
@@ -964,18 +964,18 @@ public final class HubStore: ObservableObject {
         let visibilityLabel: String
         switch visibility {
         case .private:
-            visibilityLabel = "自分のみ"
+            visibilityLabel = String(localized: "Private")
         case .public:
-            visibilityLabel = "全体公開"
+            visibilityLabel = String(localized: "Public")
         case .shared:
             let labels = audienceGroups.compactMap { orgMap[$0] ?? roomMap[$0] }
-            visibilityLabel = labels.isEmpty ? "指定公開" : "指定公開（\(labels.joined(separator: ", "))）"
+            visibilityLabel = labels.isEmpty ? String(localized: "Shared") : String(localized: "Shared (\(labels.joined(separator: ", ")))")
         }
 
         let ownerLabel: String?
         if let live {
             if let me, live.owner == me.usrId {
-                ownerLabel = me.handle.map { "@\($0)（自分）" } ?? "自分"
+                ownerLabel = me.handle.map { String(localized: "@\($0) (You)") } ?? String(localized: "You")
             } else if let orgHandle = orgMap[live.owner] {
                 ownerLabel = orgHandle
             } else {
@@ -1162,7 +1162,7 @@ public final class HubStore: ObservableObject {
             }
             if let handle = profile.handle, !handle.isEmpty { return "@\(handle)" }
             if let name = profile.displayName, !name.isEmpty { return name }
-            return "自分"
+            return String(localized: "You")
         }
         return humanIdentity(entry).label
     }
@@ -1386,9 +1386,9 @@ public final class HubStore: ObservableObject {
         switch event {
         case .roomRevoked(let roomId):
             showRoomDetail = false
-            notice = HubNotice(tone: .info, text: "Channel (\(roomId)) へのアクセスが終了しました。")
+            notice = HubNotice(tone: .info, text: String(localized: "Access to Channel (\(roomId)) ended."))
         case .authenticationFailed(let message):
-            notice = HubNotice(tone: .error, text: "認証エラー: \(HubErrorText.describe(message, context: .general))")
+            notice = HubNotice(tone: .error, text: String(localized: "Authentication error: \(HubErrorText.describe(message, context: .general))"))
         case .error(let message):
             notice = HubNotice(tone: .error, text: HubErrorText.describe(message, context: .general))
         case .connected, .reconnected, .disconnected, .messageReceived, .messageDeleted:
@@ -1833,7 +1833,7 @@ public final class HubStore: ObservableObject {
                        self.activeWebAuth?.attemptId == attemptId {
                         self.activeWebAuth = nil
                         await self.enqueueCancelLoginAttempt(attemptId).value
-                        self.notice = HubNotice(tone: .error, text: "認証シートを起動できませんでした。")
+                        self.notice = HubNotice(tone: .error, text: String(localized: "Couldn't open the authentication sheet."))
                     }
                 }
             } catch {
@@ -1914,7 +1914,7 @@ public final class HubStore: ObservableObject {
                 dismissWebAuthSession()
                 notice = HubNotice(
                     tone: .info,
-                    text: "Chronista Hub のアカウントとデータを削除しました（共通の Creo ID 本体は残ります）。"
+                    text: String(localized: "Your Chronista Hub account and data have been deleted (your shared Creo ID remains).")
                 )
             } catch {
                 if hostState.auth.status == .loggedIn && authSessionGen != gen {
@@ -1989,7 +1989,7 @@ public final class HubStore: ObservableObject {
         let clean = Self.normalizeHandleDraft(handleDraft)
         guard Self.isValidCanonicalHandle(clean), !isClaimingHandle, !isLoggingOut else { return }
         if needsTermsAgreement && !termsAcceptedDraft {
-            notice = HubNotice(tone: .error, text: "利用規約への同意が必要です")
+            notice = HubNotice(tone: .error, text: String(localized: "You must agree to the Terms of Service."))
             return
         }
         let mustAcceptTerms = needsTermsAgreement
@@ -2086,7 +2086,7 @@ public final class HubStore: ObservableObject {
         guard let target = reportTarget, !isSubmittingReport else { return }
         let detail = reportDetailDraft.trimmingCharacters(in: .whitespacesAndNewlines)
         if detail.count > 1000 {
-            notice = HubNotice(tone: .error, text: "補足は 1,000 文字以内で入力してください。")
+            notice = HubNotice(tone: .error, text: String(localized: "Please keep details within 1,000 characters."))
             return
         }
         let detailOpt = detail.isEmpty ? nil : detail
@@ -2131,8 +2131,8 @@ public final class HubStore: ObservableObject {
                     blockNext = BlockCandidate(usrId: usrId, label: label)
                 }
                 let msg = receipt.duplicate
-                    ? "この通報はすでに受け付けています（24時間以内に確認します）。"
-                    : "通報を受け付けました（24時間以内に確認します）。"
+                    ? String(localized: "This report has already been received (we'll review it within 24 hours).")
+                    : String(localized: "Report received (we'll review it within 24 hours).")
                 notice = HubNotice(tone: .info, text: msg)
                 if reportTarget == target {
                     if let blockNext, !isBlocked(usrId: blockNext.usrId) {
@@ -2164,7 +2164,7 @@ public final class HubStore: ObservableObject {
                 if activeOtherProfile?.id == usrId {
                     activeOtherProfile = nil
                 }
-                notice = HubNotice(tone: .info, text: "\(label) をブロックしました。")
+                notice = HubNotice(tone: .info, text: String(localized: "Blocked \(label)."))
             } catch {
                 if authSessionGen == gen {
                     reportError(error)
@@ -2183,7 +2183,7 @@ public final class HubStore: ObservableObject {
                     try await controller.unblockUser(user: usrId)
                 }
                 guard authSessionGen == gen else { return }
-                notice = HubNotice(tone: .info, text: "ブロックを解除しました。")
+                notice = HubNotice(tone: .info, text: String(localized: "User unblocked."))
             } catch {
                 if authSessionGen == gen {
                     reportError(error)
@@ -2249,35 +2249,35 @@ public final class HubStore: ObservableObject {
         if let p {
             switch p.visibility {
             case .private:
-                visibilityLabel = "自分の端末のみ（他ユーザー・公開面には非表示）"
+                visibilityLabel = String(localized: "Only on your device (hidden from others and public pages)")
                 isPublic = false
             case .shared:
                 let orgMap = Dictionary(uniqueKeysWithValues: snapshot.orgs.map { ($0.usrId, "@\($0.handle)") })
                 let roomMap = Dictionary(uniqueKeysWithValues: snapshot.rooms.map { ($0.roomId, "#\($0.name)") })
                 let labels = (p.audience?.groups ?? []).compactMap { orgMap[$0] ?? roomMap[$0] }
                 if labels.isEmpty {
-                    visibilityLabel = "公開先のみ表示（外部・未ログインには非表示）"
+                    visibilityLabel = String(localized: "Selected audience only (hidden from external and signed-out visitors)")
                 } else {
                     let head = labels.prefix(3).joined(separator: ", ")
-                    let extra = labels.count > 3 ? " ほか \(labels.count - 3) 件" : ""
-                    visibilityLabel = "公開先: \(head)\(extra)（外部・未ログインには非表示）"
+                    let extra = labels.count > 3 ? String(localized: " and \(labels.count - 3) more") : ""
+                    visibilityLabel = String(localized: "Shared with: \(head)\(extra) (hidden from external and signed-out visitors)")
                 }
                 isPublic = false
             case .public:
-                visibilityLabel = "全員に表示（未ログイン含む）"
+                visibilityLabel = String(localized: "Visible to everyone (including signed-out visitors)")
                 isPublic = true
             }
         } else {
-            visibilityLabel = "他ユーザー・公開面: 非表示"
+            visibilityLabel = String(localized: "Hidden from others and public pages")
             isPublic = false
         }
 
         let contentLabel: String?
         if p != nil {
             var parts: [String] = []
-            if !committedStatus.isEmpty { parts.append("「\(committedStatus)」") }
+            if !committedStatus.isEmpty { parts.append(String(localized: "\"\(committedStatus)\"")) }
             if !committedApp.isEmpty { parts.append(committedApp) }
-            contentLabel = parts.isEmpty ? "在席中のみ（テキストなし）" : parts.joined(separator: " · ")
+            contentLabel = parts.isEmpty ? String(localized: "Presence only (no status text)") : parts.joined(separator: " · ")
         } else {
             contentLabel = nil
         }
@@ -2288,14 +2288,14 @@ public final class HubStore: ObservableObject {
             switch snapshot.frontDoorShowPresence {
             case .some(true):
                 publicPageLabel = isPublic
-                    ? "\(path): 公開ページにも表示中"
-                    : "\(path): 掲載設定 ON（現在は非公開のため未表示）"
+                    ? String(localized: "\(path): shown on your public page")
+                    : String(localized: "\(path): enabled (not shown while non-public)")
             case .some(false):
                 publicPageLabel = isPublic
-                    ? "\(path): 非掲載（設定で ON 可）"
-                    : "\(path): 非掲載"
+                    ? String(localized: "\(path): hidden on public page (turn on in Settings)")
+                    : String(localized: "\(path): hidden on public page")
             case .none:
-                publicPageLabel = "\(path): 掲載設定は Web /settings で管理"
+                publicPageLabel = String(localized: "\(path): manage visibility in Web /settings")
             }
         } else {
             publicPageLabel = nil
@@ -2343,7 +2343,7 @@ public final class HubStore: ObservableObject {
                     doorPickerMode = .shared
                     notice = HubNotice(
                         tone: .info,
-                        text: "指定公開にするには Organization または Channel に参加してください。"
+                        text: String(localized: "Join an Organization or Channel to use Shared presence.")
                     )
                     return
                 }
@@ -2434,7 +2434,7 @@ public final class HubStore: ObservableObject {
         if targetVis == .shared && validShared.isEmpty {
             notice = HubNotice(
                 tone: .info,
-                text: "公開先の Organization または Channel を 1 つ以上選んでください。"
+                text: String(localized: "Select at least one Organization or Channel to share with.")
             )
             return
         }
@@ -2568,7 +2568,7 @@ public final class HubStore: ObservableObject {
         guard !title.isEmpty else {
             notice = HubNotice(
                 tone: .error,
-                text: "Field 名を入力してください。"
+                text: String(localized: "Please enter a Field name.")
             )
             return
         }
@@ -2576,7 +2576,7 @@ public final class HubStore: ObservableObject {
         guard slug.isEmpty || Self.isValidFieldSlug(slug) else {
             notice = HubNotice(
                 tone: .error,
-                text: "~slug は小文字英数とハイフン（先頭は英数）にしてください。"
+                text: String(localized: "~slug must use lowercase letters, numbers, and hyphens (starting with a letter or number).")
             )
             return
         }

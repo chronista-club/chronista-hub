@@ -105,19 +105,19 @@ public struct PresenceDotView: View {
     }
 
     var accessibilityText: String {
-        guard let visibility else { return "在席表示オフ" }
+        guard let visibility else { return String(localized: "Presence off") }
         let scope: String
         switch visibility {
-        case .private: scope = "自分のみ"
-        case .shared: scope = "指定公開"
-        case .public: scope = "全体公開"
+        case .private: scope = String(localized: "Private")
+        case .shared: scope = String(localized: "Shared")
+        case .public: scope = String(localized: "Public")
         }
         let connection: String
         switch state {
-        case .connected: connection = "接続中"
-        case .grace: connection = "猶予中"
-        case .offline: connection = "未接続"
+        case .connected: connection = String(localized: "Connected")
+        case .grace: connection = String(localized: "Grace period")
+        case .offline: connection = String(localized: "Disconnected")
         }
-        return "\(scope)、\(connection)"
+        return String(localized: "\(scope), \(connection)")
     }
 }

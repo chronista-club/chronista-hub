@@ -46,20 +46,14 @@ public enum HubThemeMode: String, CaseIterable, Identifiable, Sendable {
     /// メニューの文言
     public var label: String {
         switch self {
-        case .system: return "システム"
-        case .light: return "ライト"
-        case .dark: return "ダーク"
+        case .system: return String(localized: "System")
+        case .light: return String(localized: "Light")
+        case .dark: return String(localized: "Dark")
         }
     }
 
-    /// downEdge のトリガーに出す短い表記 (`Old School · System`)
-    public var name: String {
-        switch self {
-        case .system: return "System"
-        case .light: return "Light"
-        case .dark: return "Dark"
-        }
-    }
+    /// downEdge のトリガーに出す表記 (`Old School · System` / `Old School · システム`)
+    public var name: String { label }
 
     /// `system` は `nil` (OS に任せる)、それ以外は固定。
     public var preferredColorScheme: ColorScheme? {
@@ -85,7 +79,7 @@ public struct HubThemeSelection: Identifiable, Equatable, Sendable {
     public var id: String { "\(family.rawValue)-\(mode.rawValue)" }
 
     /// downEdge のトリガー表記
-    public var label: String { "\(family.label) · \(mode.name)" }
+    public var label: String { "\(family.label) · \(mode.label)" }
 
     public var preferredColorScheme: ColorScheme? { mode.preferredColorScheme }
 

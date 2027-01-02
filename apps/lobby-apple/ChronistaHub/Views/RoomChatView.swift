@@ -20,7 +20,7 @@ struct RoomChatView: View {
                     .hubTheme(store.currentThemeSelection)
             }
             .confirmationDialog(
-                "このメッセージを削除しますか？",
+                "Delete this message?",
                 isPresented: Binding(
                     get: { store.pendingDeleteMessage != nil },
                     set: { if !$0 { store.pendingDeleteMessage = nil } }
@@ -28,19 +28,19 @@ struct RoomChatView: View {
                 titleVisibility: .visible
             ) {
                 if let target = store.pendingDeleteMessage {
-                    Button("削除", role: .destructive) {
+                    Button("Delete", role: .destructive) {
                         store.deleteMessage(target)
                         store.pendingDeleteMessage = nil
                     }
                 }
-                Button("キャンセル", role: .cancel) {
+                Button("Cancel", role: .cancel) {
                     store.pendingDeleteMessage = nil
                 }
             } message: {
-                Text("削除すると、本文と宛先はすべての参加端末から消去されます。")
+                Text("Deleting removes the message text and target from all participants' devices.")
             }
             .confirmationDialog(
-                "このユーザーをブロックしますか？",
+                "Block this user?",
                 isPresented: Binding(
                     get: { store.pendingBlockTarget != nil },
                     set: { if !$0 { store.pendingBlockTarget = nil } }
@@ -48,20 +48,20 @@ struct RoomChatView: View {
                 titleVisibility: .visible
             ) {
                 if let candidate = store.pendingBlockTarget {
-                    Button("\(candidate.label) をブロック", role: .destructive) {
+                    Button("Block \(candidate.label)", role: .destructive) {
                         store.blockUser(usrId: candidate.usrId, label: candidate.label)
                     }
                 }
-                Button("キャンセル", role: .cancel) {
+                Button("Cancel", role: .cancel) {
                     store.pendingBlockTarget = nil
                 }
             } message: {
-                Text("相手からのメッセージ・DM・招待・在席表示を双方向で遮断します。")
+                Text("This mutually blocks messages, DMs, invites, and presence visibility.")
             }
         } else {
             VStack {
                 Spacer()
-                Text("Channel または Machine を選択してください")
+                Text("Select a Channel or Machine")
                     .creoText(.body)
                     .foregroundStyle(theme.textSecondary)
                 Spacer()
@@ -73,23 +73,23 @@ struct RoomChatView: View {
 
     private func roomHeader(_ active: AppleActiveRoom) -> some View {
         HStack(spacing: CreoUITokens.spacingS) {
-            Text("# \(store.activeRoomObj?.name ?? active.roomId)")
+            Text(verbatim: "# \(store.activeRoomObj?.name ?? active.roomId)")
                 .creoText(.titleCard)
                 .foregroundStyle(theme.textPrimary)
                 .lineLimit(1)
 
             if !active.subscribed {
-                Text("同期中…")
+                Text("Syncing…")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textSecondary)
             }
 
             Spacer()
 
-            CreoButton("詳細", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Details"), variant: .ghost, size: .s) {
                 store.openRoomDetail()
             }
-            CreoButton("閉じる", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                 store.selectRoom(nil)
             }
         }
@@ -104,7 +104,7 @@ struct RoomChatView: View {
             ScrollView {
                 if visible.isEmpty {
                     VStack {
-                        Text("メッセージはまだありません")
+                        Text("No messages yet")
                             .creoText(.bodyHelper)
                             .foregroundStyle(theme.textTertiary)
                             .padding(.top, CreoUITokens.spacingXl)
@@ -140,7 +140,7 @@ struct RoomChatView: View {
         let blockTarget = store.blockCandidate(for: msg, senderLabel: label)
         return VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: CreoUITokens.spacingXs) {
-                Text("#\(msg.seq)")
+                Text(verbatim: "#\(msg.seq)")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textTertiary)
 
@@ -148,7 +148,7 @@ struct RoomChatView: View {
                     CreoBadge("Machine", variant: .info, size: .s)
                 }
 
-                Text(label)
+                Text(verbatim: label)
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textSecondary)
 
@@ -159,7 +159,7 @@ struct RoomChatView: View {
                 Spacer()
 
                 if store.canDeleteMessage(msg) {
-                    CreoButton("削除", variant: .ghost, size: .s) {
+                    CreoButton(String(localized: "Delete"), variant: .ghost, size: .s) {
                         store.pendingDeleteMessage = msg
                     }
                 }
@@ -170,13 +170,13 @@ struct RoomChatView: View {
                             .font(.system(size: 13, weight: .semibold))
                             .foregroundStyle(theme.textTertiary)
                             .frame(minWidth: 32, minHeight: 32)
-                            .accessibilityLabel("メッセージの操作")
+                            .accessibilityLabel("Message actions")
                     } content: {
-                        CreoMenuItem("通報") {
+                        CreoMenuItem(String(localized: "Report")) {
                             store.openReportMessage(msg, senderLabel: label)
                         }
                         if let blockTarget {
-                            CreoMenuItem("ブロック", variant: .destructive) {
+                            CreoMenuItem(String(localized: "Block"), variant: .destructive) {
                                 store.pendingBlockTarget = blockTarget
                             }
                         }
@@ -185,12 +185,12 @@ struct RoomChatView: View {
             }
 
             if msg.deleted {
-                Text("削除されたメッセージ")
+                Text("Deleted message")
                     .creoText(.bodyHelper)
                     .italic()
                     .foregroundStyle(theme.textTertiary)
             } else {
-                Text(msg.body ?? "")
+                Text(verbatim: msg.body ?? "")
                     .creoText(.body)
                     .foregroundStyle(theme.textPrimary)
                     .textSelection(.enabled)
@@ -208,13 +208,13 @@ struct RoomChatView: View {
                 Button {
                     store.openReportMessage(msg, senderLabel: label)
                 } label: {
-                    Label("通報", systemImage: "flag")
+                    Label("Report", systemImage: "flag")
                 }
                 if let blockTarget {
                     Button(role: .destructive) {
                         store.pendingBlockTarget = blockTarget
                     } label: {
-                        Label("ブロック", systemImage: "hand.raised")
+                        Label("Block", systemImage: "hand.raised")
                     }
                 }
             }
@@ -261,7 +261,7 @@ struct RoomChatView: View {
                         }
                     }
 
-                    targetChip(label: "宛先指定…", active: store.showCustomTarget) {
+                    targetChip(label: String(localized: "Target…"), active: store.showCustomTarget) {
                         store.showCustomTarget.toggle()
                         if store.showCustomTarget {
                             store.targetAgentMachine = false
@@ -279,7 +279,7 @@ struct RoomChatView: View {
             }
 
             HStack(alignment: .bottom, spacing: CreoUITokens.spacingS) {
-                TextField("メッセージを入力", text: $store.messageDraft, axis: .vertical)
+                TextField("Write a message", text: $store.messageDraft, axis: .vertical)
                     .lineLimit(1...5)
                     .font(.system(size: CreoUITokens.typographySizeM))
                     .foregroundStyle(theme.textPrimary)
@@ -293,7 +293,7 @@ struct RoomChatView: View {
                     )
                     .clipShape(RoundedRectangle(cornerRadius: CreoUITokens.radiusS))
 
-                CreoButton("送信", variant: .primary, size: .m) {
+                CreoButton(String(localized: "Send"), variant: .primary, size: .m) {
                     store.sendCurrentMessage()
                 }
                 .disabled(
@@ -308,7 +308,7 @@ struct RoomChatView: View {
 
     private func targetChip(label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(label)
+            Text(verbatim: label)
                 .font(.system(size: CreoUITokens.typographySizeXs, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? theme.brandPrimary : theme.textSecondary)
                 .padding(.horizontal, 10)

@@ -43,7 +43,7 @@ struct UserProfileSheet: View {
                 .hubTheme(store.currentThemeSelection)
         }
         .confirmationDialog(
-            "このユーザーをブロックしますか？",
+            "Block this user?",
             isPresented: Binding(
                 get: { confirmBlockTarget != nil },
                 set: { if !$0 { confirmBlockTarget = nil } }
@@ -51,17 +51,17 @@ struct UserProfileSheet: View {
             titleVisibility: .visible
         ) {
             if let candidate = confirmBlockTarget {
-                Button("\(candidate.label) をブロック", role: .destructive) {
+                Button("Block \(candidate.label)", role: .destructive) {
                     confirmBlockTarget = nil
                     store.blockUser(usrId: candidate.usrId, label: candidate.label)
                     closeSheet()
                 }
             }
-            Button("キャンセル", role: .cancel) {
+            Button("Cancel", role: .cancel) {
                 confirmBlockTarget = nil
             }
         } message: {
-            Text("相手からのメッセージ・DM・招待・在席表示を双方向で遮断します。")
+            Text("This mutually blocks messages, DMs, invites, and presence visibility.")
         }
     }
 
@@ -82,28 +82,28 @@ struct UserProfileSheet: View {
                     if let profile {
                         if let handle = profile.handle {
                             if let displayName = profile.displayName, !displayName.isEmpty {
-                                Text(displayName)
+                                Text(verbatim: displayName)
                                     .creoText(.bodyEmphasis)
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
-                                Text("@\(handle)")
+                                Text(verbatim: "@\(handle)")
                                     .creoText(.bodyCaption)
                                     .foregroundStyle(theme.textSecondary)
                                     .lineLimit(1)
                             } else {
-                                Text("@\(handle)")
+                                Text(verbatim: "@\(handle)")
                                     .creoText(.bodyEmphasis)
                                     .foregroundStyle(theme.textPrimary)
                                     .lineLimit(1)
                             }
                         } else if let displayName = profile.displayName, !displayName.isEmpty {
-                            Text(displayName)
+                            Text(verbatim: displayName)
                                 .creoText(.bodyEmphasis)
                                 .foregroundStyle(theme.textPrimary)
                                 .lineLimit(1)
                         }
                     } else {
-                        Text("プロフィールを同期しています…")
+                        Text("Syncing profile…")
                             .creoText(.bodyCaption)
                             .foregroundStyle(theme.textSecondary)
                     }
@@ -113,17 +113,17 @@ struct UserProfileSheet: View {
 
                 HStack(spacing: CreoUITokens.spacingXs) {
                     if let profile {
-                        CreoButton("表示名", variant: .ghost, size: .s) {
+                        CreoButton(String(localized: "Display Name"), variant: .ghost, size: .s) {
                             store.displayNameDraft = profile.displayName ?? ""
                             store.editingDisplayName.toggle()
                         }
                         if profile.handle != nil {
-                            CreoButton("設定", variant: .ghost, size: .s) {
+                            CreoButton(String(localized: "Settings"), variant: .ghost, size: .s) {
                                 store.openSettingsInBrowser()
                             }
                         }
                     }
-                    CreoButton("閉じる", variant: .ghost, size: .s) {
+                    CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                         closeSheet()
                     }
                 }
@@ -133,17 +133,17 @@ struct UserProfileSheet: View {
                 CreoAvatar(initials: identity.initials, size: .m, shape: .circle)
 
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(identity.primary)
+                    Text(verbatim: identity.primary)
                         .creoText(.bodyEmphasis)
                         .foregroundStyle(theme.textPrimary)
                         .lineLimit(1)
                     if let secondary = identity.secondary {
-                        Text(secondary)
+                        Text(verbatim: secondary)
                             .creoText(.bodyCaption)
                             .foregroundStyle(theme.textSecondary)
                             .lineLimit(1)
                     }
-                    Text(entry.liveness == .connected ? "オンライン" : "切断猶予中")
+                    Text(entry.liveness == .connected ? String(localized: "Online") : String(localized: "Grace period"))
                         .creoText(.bodyCaption)
                         .foregroundStyle(theme.textSecondary)
                 }
@@ -152,11 +152,11 @@ struct UserProfileSheet: View {
 
                 HStack(spacing: CreoUITokens.spacingXs) {
                     if let handle = identity.handle {
-                        CreoButton("玄関", variant: .ghost, size: .s) {
+                        CreoButton(String(localized: "Page"), variant: .ghost, size: .s) {
                             store.openFrontDoorInBrowser(handle: handle)
                         }
                     }
-                    CreoButton("閉じる", variant: .ghost, size: .s) {
+                    CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                         closeSheet()
                     }
                 }
@@ -168,8 +168,8 @@ struct UserProfileSheet: View {
     private var selfContent: some View {
         if store.me != nil && store.editingDisplayName {
             HStack(spacing: CreoUITokens.spacingXs) {
-                CreoTextField("表示名 (空欄で解除)", text: $store.displayNameDraft, size: .s)
-                CreoButton("保存", variant: .primary, size: .s) {
+                CreoTextField(String(localized: "Display name (blank to clear)"), text: $store.displayNameDraft, size: .s)
+                CreoButton(String(localized: "Save"), variant: .primary, size: .s) {
                     store.saveDisplayName()
                 }
             }
@@ -184,7 +184,7 @@ struct UserProfileSheet: View {
                     VStack(spacing: CreoUITokens.spacingS) {
                         PresenceDotView(state: .connected, visibility: mode.ffiVisibility)
                             .accessibilityHidden(true)
-                        Text(mode.label)
+                        Text(verbatim: mode.label)
                     }
                     .font(.system(size: CreoUITokens.typographySizeXs, weight: isActive ? .semibold : .regular))
                     .foregroundStyle(isActive ? theme.textPrimary : theme.textSecondary)
@@ -199,14 +199,14 @@ struct UserProfileSheet: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(mode.label)
-                .accessibilityValue(isActive ? "選択中" : "未選択")
-                .accessibilityHint(mode == .off ? "在席表示をオフにします" : "接続中は緑のドットで表示されます")
+                .accessibilityValue(isActive ? String(localized: "Selected") : String(localized: "Not selected"))
+                .accessibilityHint(mode == .off ? String(localized: "Turns off your presence indicator") : String(localized: "Shows a green dot while connected"))
             }
         }
 
         if store.currentDoor == .shared {
             VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
-                Text("公開先")
+                Text("Audience")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textSecondary)
                 FlowChipsView {
@@ -232,7 +232,7 @@ struct UserProfileSheet: View {
 
         HStack(spacing: CreoUITokens.spacingXs) {
             CreoTextField(
-                "いま何してる？",
+                String(localized: "What are you up to?"),
                 text: Binding(
                     get: { store.statusDraft },
                     set: {
@@ -243,7 +243,7 @@ struct UserProfileSheet: View {
                 size: .s
             )
 
-            CreoButton("更新", variant: .secondary, size: .s) {
+            CreoButton(String(localized: "Update"), variant: .secondary, size: .s) {
                 store.submitPresenceText()
             }
         }
@@ -256,24 +256,24 @@ struct UserProfileSheet: View {
                     visibility: store.snapshot.myPresence?.visibility
                 )
                 .accessibilityHidden(true)
-                Text(exposure.visibilityLabel)
+                Text(verbatim: exposure.visibilityLabel)
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textPrimary)
             }
             if let content = exposure.contentLabel {
-                Text("表示中: \(content)")
+                Text("Showing: \(content)")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textSecondary)
                     .padding(.leading, 26)
             }
             if let pageNote = exposure.publicPageLabel {
-                Text(pageNote)
+                Text(verbatim: pageNote)
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.textSecondary)
                     .padding(.leading, 26)
             }
             if exposure.hasPendingDraft {
-                Text("未保存の変更あり（「更新」で反映）")
+                Text("Unsaved changes (tap Update to apply)")
                     .creoText(.bodyCaption)
                     .foregroundStyle(theme.brandPrimary)
                     .padding(.leading, 26)
@@ -291,22 +291,22 @@ struct UserProfileSheet: View {
 
         VStack(alignment: .leading, spacing: CreoUITokens.spacingXs) {
             HStack(spacing: CreoUITokens.spacingS) {
-                CreoButton("利用規約", variant: .ghost, size: .s) {
+                CreoButton(String(localized: "Terms"), variant: .ghost, size: .s) {
                     store.openTermsInBrowser()
                 }
-                CreoButton("プライバシー", variant: .ghost, size: .s) {
+                CreoButton(String(localized: "Privacy"), variant: .ghost, size: .s) {
                     store.openPrivacyPolicyInBrowser()
                 }
-                CreoButton("サポート", variant: .ghost, size: .s) {
+                CreoButton(String(localized: "Support"), variant: .ghost, size: .s) {
                     store.openSupportInBrowser()
                 }
             }
             HStack(spacing: CreoUITokens.spacingS) {
-                CreoButton("ブロック管理", variant: .ghost, size: .s) {
+                CreoButton(String(localized: "Blocked Users"), variant: .ghost, size: .s) {
                     store.showBlockedUsersSheet = true
                 }
                 Spacer(minLength: 0)
-                CreoButton("アカウント削除", variant: .ghost, size: .s) {
+                CreoButton(String(localized: "Delete Account"), variant: .ghost, size: .s) {
                     store.deleteAccountError = nil
                     store.showDeleteAccount = true
                 }
@@ -319,12 +319,12 @@ struct UserProfileSheet: View {
     private func otherContent(_ entry: AppleHumanEntry) -> some View {
         let trimmedStatus = (entry.statusText ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let statusSummary = trimmedStatus.isEmpty
-            ? (entry.liveness == .connected ? "在席中" : "切断猶予中")
+            ? (entry.liveness == .connected ? String(localized: "Present") : String(localized: "Grace period"))
             : trimmedStatus
 
         HStack(spacing: CreoUITokens.spacingS) {
             PresenceDotView(liveness: entry.liveness, visibility: entry.visibility)
-            Text(statusSummary)
+            Text(verbatim: statusSummary)
                 .creoText(.bodyHelper)
                 .foregroundStyle(theme.textPrimary)
             Spacer()
@@ -346,19 +346,19 @@ struct UserProfileSheet: View {
             CreoButton(variant: .secondary, size: .m) {
                 store.openFrontDoorInBrowser(handle: handle)
             } label: {
-                Text("公開プロフィール（/@\(handle)）を開く")
+                Text("Open public profile (/@\(handle))")
                     .frame(maxWidth: .infinity)
             }
         }
 
         let targetLabel = store.humanIdentity(entry).primary
         HStack(spacing: CreoUITokens.spacingS) {
-            CreoButton("通報", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Report"), variant: .ghost, size: .s) {
                 store.openReportUser(usrId: entry.id, label: targetLabel, afterDismissingProfile: true)
                 dismiss()
             }
             Spacer(minLength: 0)
-            CreoButton("ブロック", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Block"), variant: .ghost, size: .s) {
                 confirmBlockTarget = BlockCandidate(usrId: entry.id, label: targetLabel)
             }
             .foregroundStyle(theme.semanticErrorText)
@@ -367,7 +367,7 @@ struct UserProfileSheet: View {
 
     private func audienceChipButton(label: String, active: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(label)
+            Text(verbatim: label)
                 .font(.system(size: CreoUITokens.typographySizeXs, weight: active ? .semibold : .medium))
                 .foregroundStyle(active ? theme.brandPrimary : theme.textSecondary)
                 .padding(.horizontal, 10)
@@ -385,11 +385,11 @@ struct UserProfileSheet: View {
     private func noticeBanner(_ item: HubNotice) -> some View {
         let isError = item.tone == .error
         return HStack(spacing: CreoUITokens.spacingS) {
-            Text(item.text)
+            Text(verbatim: item.text)
                 .creoText(.bodyHelper)
                 .foregroundStyle(isError ? theme.semanticErrorText : theme.semanticInfoText)
             Spacer()
-            CreoButton("閉じる", variant: .ghost, size: .s) {
+            CreoButton(String(localized: "Close"), variant: .ghost, size: .s) {
                 store.notice = nil
             }
         }
