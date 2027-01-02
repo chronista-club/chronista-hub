@@ -2312,6 +2312,294 @@ export async function runDomTests() {
           disposeMod();
           modRoot.remove();
         }
+
+        // 13. M-8 & M-14: double-send guard, draft preservation, failure restore, per-room drafts, visibility-gated markRead + retry
+        {
+          const uxRoot = document.createElement("div");
+          document.body.appendChild(uxRoot);
+          const sentUx: UiCommandPayload[] = [];
+          const uxListeners = new Set<(push: HostPush) => void>();
+          let resolveSend: ((r: { ok: boolean; error: string | null }) => void) | null = null;
+          let failNextMarkRead = false;
+          let uxState: LobbyHostState = {
+            ...createEmptyHostState(),
+            auth: { status: "loggedIn", error: null },
+            snapshot: {
+              ...createEmptyHostState().snapshot,
+              connection: { state: "connected" },
+              me: {
+                usrId: "usr_me",
+                handle: "me",
+                displayName: "Me",
+                canonicalPath: "/@me",
+                creoSub: "sub_me",
+                handleChangedAt: null,
+                reservedHandle: null,
+                termsVersion: "1.0",
+                requiredTermsVersion: "1.0",
+              },
+              rooms: [
+                { roomId: "rm_a", name: "A", orgUser: null, createdBy: "usr_me", createdAt: "t" },
+                { roomId: "rm_b", name: "B", orgUser: null, createdBy: "usr_me", createdAt: "t" },
+              ],
+              activeRoom: {
+                roomId: "rm_a",
+                lastSeq: 1,
+                readSeq: 0,
+                subscribed: true,
+                messages: [
+                  {
+                    msgId: "m1",
+                    roomId: "rm_a",
+                    seq: 1,
+                    senderKind: "human",
+                    senderId: "usr_other",
+                    body: "hi",
+                    target: null,
+                    deleted: false,
+                    createdAt: "t",
+                    deletedAt: null,
+                  },
+                ],
+              },
+            },
+          };
+          const uxBridge: LobbyBridge = {
+            getState: () => uxState,
+            subscribe: (fn) => {
+              uxListeners.add(fn);
+              return () => uxListeners.delete(fn);
+            },
+            send: (cmd) => {
+              sentUx.push(cmd);
+              if (cmd.cmd === "sendMessage") {
+                return new Promise((resolve) => {
+                  resolveSend = resolve;
+                });
+              }
+              if (cmd.cmd === "markRead") {
+                if (failNextMarkRead) {
+                  failNextMarkRead = false;
+                  return Promise.resolve({ ok: false, error: "offline" });
+                }
+                return Promise.resolve({ ok: true, error: null });
+              }
+              return Promise.resolve({ ok: true, error: null });
+            },
+          };
+          const pushUx = async (next: LobbyHostState) => {
+            uxState = next;
+            for (const fn of uxListeners) fn({ kind: "state", state: next });
+            await tick();
+          };
+          const disposeUx = render(() => <LobbySurface bridge={uxBridge} />, uxRoot);
+          await tick();
+
+          // Hide window before pushing seq=2 -> markRead must NOT fire while hidden
+          const markCountAfterInitial = sentUx.filter((c) => c.cmd === "markRead").length;
+          assert(markCountAfterInitial === 1, "initial markRead attempted while visible");
+          window.__LOBBY_VISIBILITY__?.(false);
+          await tick();
+          await pushUx({
+            ...uxState,
+            snapshot: {
+              ...uxState.snapshot,
+              activeRoom: {
+                ...uxState.snapshot.activeRoom!,
+                lastSeq: 2,
+                messages: [
+                  ...uxState.snapshot.activeRoom!.messages,
+                  {
+                    msgId: "m2",
+                    roomId: "rm_a",
+                    seq: 2,
+                    senderKind: "human",
+                    senderId: "usr_other",
+                    body: "unread",
+                    target: null,
+                    deleted: false,
+                    createdAt: "t",
+                    deletedAt: null,
+                  },
+                ],
+              },
+            },
+          });
+          assert(
+            sentUx.filter((c) => c.cmd === "markRead" && c.seq === 2).length === 0,
+            "hidden window must not advance markRead",
+          );
+          window.__LOBBY_VISIBILITY__?.(true);
+          await tick();
+          assert(
+            sentUx.filter((c) => c.cmd === "markRead" && c.seq === 2).length === 1,
+            "becoming visible fires markRead(seq=2)",
+          );
+          // Fail seq=3, emit matching commandResult, verify no error notice & backoff blocks state-push bypass
+          failNextMarkRead = true;
+          await pushUx({
+            ...uxState,
+            snapshot: {
+              ...uxState.snapshot,
+              activeRoom: {
+                ...uxState.snapshot.activeRoom!,
+                lastSeq: 3,
+                messages: [
+                  ...uxState.snapshot.activeRoom!.messages,
+                  {
+                    msgId: "m3",
+                    roomId: "rm_a",
+                    seq: 3,
+                    senderKind: "human",
+                    senderId: "usr_other",
+                    body: "retry",
+                    target: null,
+                    deleted: false,
+                    createdAt: "t",
+                    deletedAt: null,
+                  },
+                ],
+              },
+            },
+          });
+          for (const fn of uxListeners) {
+            fn({ kind: "commandResult", cmd: "markRead", ok: false, error: "offline" });
+          }
+          await tick();
+          assert(
+            sentUx.filter((c) => c.cmd === "markRead" && c.seq === 3).length === 1,
+            "initial markRead(seq=3) attempted once",
+          );
+          assert(
+            !(uxRoot.textContent ?? "").includes("現在オフラインです"),
+            "markRead failure must not surface error notice banner",
+          );
+          // Repeated state pushes during backoff must NOT bypass the retry timer
+          await pushUx({ ...uxState });
+          await pushUx({ ...uxState });
+          await new Promise((r) => setTimeout(r, 150));
+          await tick();
+          assert(
+            sentUx.filter((c) => c.cmd === "markRead" && c.seq === 3).length === 1,
+            "state pushes during backoff must not bypass markRead retry timer",
+          );
+          // Quiet-room retry fires after 1.5s backoff elapses
+          await new Promise((r) => setTimeout(r, 1650));
+          await tick();
+          assert(
+            sentUx.filter((c) => c.cmd === "markRead" && c.seq === 3).length === 2,
+            "failed markRead(seq=3) retries after backoff delay elapses",
+          );
+          // Opening report modal suppresses markRead
+          const reportBtn = uxRoot.querySelector('[data-testid="report-msg-m3"]') as HTMLElement | null;
+          if (reportBtn) {
+            reportBtn.click();
+            await tick();
+            await pushUx({
+              ...uxState,
+              snapshot: {
+                ...uxState.snapshot,
+                activeRoom: {
+                  ...uxState.snapshot.activeRoom!,
+                  lastSeq: 4,
+                  messages: [
+                    ...uxState.snapshot.activeRoom!.messages,
+                    {
+                      msgId: "m4",
+                      roomId: "rm_a",
+                      seq: 4,
+                      senderKind: "human",
+                      senderId: "usr_other",
+                      body: "during-report",
+                      target: null,
+                      deleted: false,
+                      createdAt: "t",
+                      deletedAt: null,
+                    },
+                  ],
+                },
+              },
+            });
+            assert(
+              sentUx.filter((c) => c.cmd === "markRead" && c.seq === 4).length === 0,
+              "report modal suppresses markRead",
+            );
+            (uxRoot.querySelector('[data-testid="report-cancel-btn"]') as HTMLElement | null)?.click();
+            await tick();
+          }
+          // Failure restores raw draft when composer is still empty
+          const curInput = () => uxRoot.querySelector('[data-testid="message-input"]') as HTMLTextAreaElement;
+          const curSendBtn = () => uxRoot.querySelector('[data-testid="message-send"]') as HTMLButtonElement;
+          setInput(curInput(), "first");
+          await tick();
+          curSendBtn().click();
+          curSendBtn().click();
+          await tick();
+          assert(sentUx.filter((c) => c.cmd === "sendMessage").length === 1, "double-send prevented");
+          assert(curInput().value === "", "composer cleared on send start");
+          setInput(curInput(), "typed-during-send");
+          await tick();
+          resolveSend?.({ ok: true, error: null });
+          resolveSend = null;
+          await tick();
+          assert(curInput().value === "typed-during-send", "new draft typed during send survives success");
+
+          // Per-room drafts
+          await pushUx({
+            ...uxState,
+            snapshot: {
+              ...uxState.snapshot,
+              activeRoom: { roomId: "rm_b", lastSeq: 0, readSeq: 0, subscribed: true, messages: [] },
+            },
+          });
+          assert(curInput().value === "", "room B starts with empty draft");
+          setInput(curInput(), "draft-b");
+          await tick();
+          await pushUx({
+            ...uxState,
+            snapshot: {
+              ...uxState.snapshot,
+              activeRoom: { roomId: "rm_a", lastSeq: 2, readSeq: 2, subscribed: true, messages: [] },
+            },
+          });
+          assert(curInput().value === "typed-during-send", "room A draft restored");
+
+          // Failure restores raw draft when composer is still empty
+          setInput(curInput(), "will-fail");
+          await tick();
+          curSendBtn().click();
+          await tick();
+          resolveSend?.({ ok: false, error: "transport: reset" });
+          resolveSend = null;
+          await tick();
+          assert(curInput().value === "will-fail", "failed send restores raw draft");
+
+          // Stale send failure after logout must not resurrect draft
+          setInput(curInput(), "ghost");
+          await tick();
+          curSendBtn().click();
+          await tick();
+          await pushUx({
+            ...uxState,
+            auth: { status: "loggedOut", error: null },
+            snapshot: { ...uxState.snapshot, activeRoom: null },
+          });
+          resolveSend?.({ ok: false, error: "transport: reset" });
+          resolveSend = null;
+          await tick();
+          await pushUx({
+            ...uxState,
+            auth: { status: "loggedIn", error: null },
+            snapshot: {
+              ...uxState.snapshot,
+              activeRoom: { roomId: "rm_a", lastSeq: 2, readSeq: 2, subscribed: true, messages: [] },
+            },
+          });
+          assert(curInput().value === "", "stale failure after logout must not resurrect draft");
+
+          disposeUx();
+          uxRoot.remove();
+        }
       }
     `,
     resolveDir: ROOT,

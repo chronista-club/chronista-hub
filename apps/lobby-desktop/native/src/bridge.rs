@@ -597,8 +597,10 @@ impl LobbyBridgeHost {
         std::fs::create_dir_all(&config.data_dir)?;
         let prefs = UiPrefs::load(&config.ui_prefs_path());
         let token_store = Arc::new(FileTokenStore::new(config.tokens_path()));
-        let cursors = Arc::new(FileCursorStore::open(config.cursors_path())?);
-        let presence_prefs = Arc::new(FilePresencePrefStore::open(config.presence_prefs_path())?);
+        let cursors = Arc::new(FileCursorStore::open_recovering(config.cursors_path())?);
+        let presence_prefs = Arc::new(FilePresencePrefStore::open_recovering(
+            config.presence_prefs_path(),
+        )?);
 
         let (out_tx, out_rx) = mpsc::unbounded_channel();
         let (self_tx, rx) = mpsc::unbounded_channel();
@@ -1242,7 +1244,7 @@ impl LobbyBridgeHost {
             let outcome = tokio::select! {
                 _ = cancel_rx => return,
                 res = async {
-                    let callback_url = loopback.wait(timeout).await?;
+                    let callback_url = loopback.wait_for_state(flow.state(), timeout).await?;
                     auth.complete_login(&flow, &callback_url).await
                 } => res,
             };

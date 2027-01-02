@@ -11,7 +11,10 @@ use std::sync::Mutex;
 
 use chronista_hub_sdk::{Audience, HumanSummary, Organization, Room, Visibility};
 
-use crate::persist::{StoreError, read_json, write_json_atomic};
+use crate::persist::{
+    StoreError, ensure_corrupt_marker, has_corrupt_backup, read_json, read_json_recovering,
+    remove_corrupt_backups, write_json_atomic,
+};
 use crate::snapshot::DesiredPresence;
 
 /// Hub サーバー（`REQ-PRESENCE-006`）の `audience.groups` 上限。
@@ -119,10 +122,15 @@ impl PresencePrefStore for MemoryPresencePrefStore {
     }
 }
 
+struct PrefsState {
+    map: BTreeMap<String, Option<DesiredPresence>>,
+    fail_closed: bool,
+}
+
 /// JSON 1 ファイルに保存する。書き込みは一時ファイル + rename で原子的に置き換える。
 pub struct FilePresencePrefStore {
     path: PathBuf,
-    map: Mutex<BTreeMap<String, Option<DesiredPresence>>>,
+    state: Mutex<PrefsState>,
 }
 
 impl FilePresencePrefStore {
@@ -131,7 +139,24 @@ impl FilePresencePrefStore {
         let map = read_json(&path)?.unwrap_or_default();
         Ok(Self {
             path,
-            map: Mutex::new(map),
+            state: Mutex::new(PrefsState {
+                map,
+                fail_closed: false,
+            }),
+        })
+    }
+
+    /// 破損した JSON を `.corrupt.*` へ退避し、明示的に再設定されるまで fail-closed（オフ）で起動する。
+    pub fn open_recovering(path: impl AsRef<Path>) -> Result<Self, StoreError> {
+        let path = path.as_ref().to_path_buf();
+        let (loaded, recovered) = read_json_recovering(&path)?;
+        let fail_closed = recovered || has_corrupt_backup(&path);
+        Ok(Self {
+            path,
+            state: Mutex::new(PrefsState {
+                map: loaded.unwrap_or_default(),
+                fail_closed,
+            }),
         })
     }
 
@@ -139,29 +164,47 @@ impl FilePresencePrefStore {
         &self.path
     }
 
-    /// アカウント削除時など、メモリ上の在席設定を空にし `presence-prefs.json` も削除する。
+    /// アカウント削除時など、メモリ上の在席設定を空にし `presence-prefs.json` と `.corrupt.*` 退避も削除する。
     pub fn clear(&self) -> Result<(), StoreError> {
-        let mut map = lock(&self.map);
-        map.clear();
-        match std::fs::remove_file(&self.path) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(StoreError(format!("remove {}: {e}", self.path.display()))),
+        let mut state = lock(&self.state);
+        state.map.clear();
+        let primary_err = match std::fs::remove_file(&self.path) {
+            Ok(()) => None,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => Some(StoreError(format!("remove {}: {e}", self.path.display()))),
+        };
+        let backup_err = remove_corrupt_backups(&self.path).err();
+        state.fail_closed = backup_err.is_some() && has_corrupt_backup(&self.path);
+        match primary_err.or(backup_err) {
+            Some(err) => Err(err),
+            None => Ok(()),
         }
     }
 }
 
 impl PresencePrefStore for FilePresencePrefStore {
     fn get(&self, usr_id: &str) -> Result<Option<Option<DesiredPresence>>, StoreError> {
-        Ok(lock(&self.map).get(usr_id).cloned())
+        let state = lock(&self.state);
+        if let Some(entry) = state.map.get(usr_id) {
+            return Ok(Some(entry.clone()));
+        }
+        if state.fail_closed {
+            // Fail closed: 破損復旧後は明示的な保存まで自動 Shared 公開へ倒さない。
+            return Ok(Some(None));
+        }
+        Ok(None)
     }
 
     fn set(&self, usr_id: &str, desired: Option<&DesiredPresence>) -> Result<(), StoreError> {
-        let mut map = lock(&self.map);
-        let mut next = map.clone();
+        let mut state = lock(&self.state);
+        if state.fail_closed {
+            // 起動時の退避が権限不足などで失敗していても、上書き前に永続的な印を残す。
+            ensure_corrupt_marker(&self.path)?;
+        }
+        let mut next = state.map.clone();
         next.insert(usr_id.to_string(), desired.cloned());
         write_json_atomic(&self.path, &next, false)?;
-        *map = next;
+        state.map = next;
         Ok(())
     }
 }
@@ -302,5 +345,120 @@ mod tests {
         assert_eq!(store.get("usr_a").unwrap(), None);
 
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn open_recovering_quarantines_corrupt_file_and_resumes_writing() {
+        let dir = test_dir("presence-recover");
+        let path = dir.join("presence-prefs.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&path, b"{not json").unwrap();
+
+        let store = FilePresencePrefStore::open_recovering(&path).unwrap();
+        assert_eq!(
+            store.get("usr_a").unwrap(),
+            Some(None),
+            "corrupt recovery must fail closed (explicit off) instead of auto-sharing"
+        );
+        let backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert_eq!(backups.len(), 1);
+
+        // Second launch before any explicit save must still fail closed.
+        let reopened_before_set = FilePresencePrefStore::open_recovering(&path).unwrap();
+        assert_eq!(reopened_before_set.get("usr_a").unwrap(), Some(None));
+
+        let desired = DesiredPresence {
+            summary: HumanSummary {
+                app: Some("hub".into()),
+                status_text: Some("back".into()),
+            },
+            visibility: Visibility::Private,
+            audience: None,
+        };
+        reopened_before_set.set("usr_a", Some(&desired)).unwrap();
+        let reopened_after_set = FilePresencePrefStore::open_recovering(&path).unwrap();
+        assert_eq!(
+            reopened_after_set.get("usr_a").unwrap(),
+            Some(Some(desired))
+        );
+        assert_eq!(
+            reopened_after_set.get("usr_b").unwrap(),
+            Some(None),
+            "unconfigured user stays fail-closed while corrupt backup exists"
+        );
+
+        reopened_after_set.clear().unwrap();
+        assert!(!path.exists());
+        let remaining_backups: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+            .collect();
+        assert!(remaining_backups.is_empty());
+        assert_eq!(
+            FilePresencePrefStore::open_recovering(&path)
+                .unwrap()
+                .get("usr_a")
+                .unwrap(),
+            None
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn set_after_failed_quarantine_preserves_fail_closed_across_restart() {
+        use std::os::unix::fs::PermissionsExt;
+
+        struct RestoreDir {
+            dir: PathBuf,
+        }
+        impl Drop for RestoreDir {
+            fn drop(&mut self) {
+                let _ = std::fs::set_permissions(&self.dir, std::fs::Permissions::from_mode(0o755));
+                let _ = std::fs::remove_dir_all(&self.dir);
+            }
+        }
+
+        let dir = test_dir("presence-ro-quarantine");
+        let path = dir.join("presence-prefs.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        let _guard = RestoreDir { dir: dir.clone() };
+        std::fs::write(&path, b"{not json").unwrap();
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+
+        // root 権限などで 0o555 でも書込できる環境ではスキップする。
+        let probe = dir.join(".probe");
+        if std::fs::write(&probe, b"").is_ok() {
+            let _ = std::fs::remove_file(&probe);
+            return;
+        }
+
+        let store = FilePresencePrefStore::open_recovering(&path).unwrap();
+        assert_eq!(store.get("usr_a").unwrap(), Some(None));
+        assert!(!has_corrupt_backup(&path));
+
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+        let desired = DesiredPresence {
+            summary: HumanSummary {
+                app: Some("hub".into()),
+                status_text: Some("saved".into()),
+            },
+            visibility: Visibility::Private,
+            audience: None,
+        };
+        store.set("usr_b", Some(&desired)).unwrap();
+
+        let reopened = FilePresencePrefStore::open_recovering(&path).unwrap();
+        assert_eq!(reopened.get("usr_b").unwrap(), Some(Some(desired)));
+        assert_eq!(
+            reopened.get("usr_a").unwrap(),
+            Some(None),
+            "other user must remain fail-closed across restart after failed initial quarantine"
+        );
     }
 }

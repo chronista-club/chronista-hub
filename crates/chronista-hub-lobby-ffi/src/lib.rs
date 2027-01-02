@@ -22,7 +22,8 @@ pub use types::{
     AppleHubInfo, AppleHubListener, AppleHumanEntry, AppleInvite, AppleLiveness, AppleLoginStart,
     AppleMachineEntry, AppleMeProfile, AppleMember, AppleOrganization, AppleOrganizationDetail,
     AppleReportReason, AppleReportReceipt, AppleReservedHandle, AppleRoom, AppleRoomDetail,
-    AppleRoomMessage, AppleRoomProgress, AppleSenderKind, AppleSnapshot, AppleVisibility,
+    AppleRoomMessage, AppleRoomProgress, AppleSecretStore, AppleSenderKind, AppleSnapshot,
+    AppleVisibility,
 };
 
 uniffi::setup_scaffolding!();

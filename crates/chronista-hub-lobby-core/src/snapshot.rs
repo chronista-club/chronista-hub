@@ -265,6 +265,9 @@ impl Roster {
     }
 }
 
+/// アクティブ Room の受信バッファに保持する最新メッセージ上限。
+pub const MAX_BUFFERED_MESSAGES: usize = 500;
+
 /// アクティブ Room の受信バッファ。seq をキーにして重複を落とし、同じ seq は新しい内容（tombstone）で置き換える。
 #[derive(Debug, Clone)]
 pub(crate) struct RoomBuffer {
@@ -289,6 +292,9 @@ impl RoomBuffer {
     pub(crate) fn merge(&mut self, message: RoomMessage) {
         self.last_seq = self.last_seq.max(message.seq);
         self.messages.insert(message.seq, message);
+        while self.messages.len() > MAX_BUFFERED_MESSAGES {
+            self.messages.pop_first();
+        }
     }
 
     pub(crate) fn observe_last_seq(&mut self, last_seq: u64) {
@@ -465,6 +471,19 @@ mod tests {
         b.observe_last_seq(9);
         b.observe_last_seq(1);
         assert_eq!(b.view().last_seq, 9);
+    }
+
+    #[test]
+    fn buffer_caps_retained_messages_without_rewinding_last_seq() {
+        let mut b = RoomBuffer::new("rm_cap".into(), 0);
+        for seq in 1..=600u64 {
+            b.merge(msg(seq, Some("m")));
+        }
+        let view = b.view();
+        assert_eq!(view.messages.len(), MAX_BUFFERED_MESSAGES);
+        assert_eq!(view.messages.first().unwrap().seq, 101);
+        assert_eq!(view.messages.last().unwrap().seq, 600);
+        assert_eq!(view.last_seq, 600);
     }
 
     #[test]

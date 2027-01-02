@@ -536,8 +536,8 @@ export const hubPortal: PortalSpec = {
           en: 'Used to authenticate your account, bind your `@handle`, and authorize Organization and Channel memberships.',
         },
         detail: {
-          ja: '認証は `id.creo-memories.in`（OAuth2 Authorization Code + PKCE S256、iOS / visionOS は `ASWebAuthenticationSession` と `tech.anycreative.hub://callback`）で行われ、アプリがパスワードを直接保持することはありません。トークンは端末の保護領域（アプリ Sandbox / 権限 `0600` ファイル）に保存され、ログアウト時に即時削除されます。',
-          en: 'Sign-in runs via `id.creo-memories.in` using OAuth2 Authorization Code + PKCE S256 (`ASWebAuthenticationSession` on iOS/visionOS). Chronista Hub never sees or stores your password, and local tokens are erased immediately upon sign-out.',
+          ja: '認証は `id.creo-memories.in`（OAuth2 Authorization Code + PKCE S256、iOS / visionOS は `ASWebAuthenticationSession` と `tech.anycreative.hub://callback`）で行われ、アプリがパスワードを直接保持することはありません。トークンは iOS / visionOS では Keychain（この端末のみ・バックアップ対象外）、デスクトップではユーザー限定権限の保護ファイル（Unix `0600` / Windows ユーザー限定 DACL）に保存され、ログアウト時に即時削除されます。',
+          en: 'Sign-in runs via `id.creo-memories.in` using OAuth2 Authorization Code + PKCE S256 (`ASWebAuthenticationSession` on iOS/visionOS). Chronista Hub never sees or stores your password. Tokens are stored in the Keychain on iOS/visionOS (this-device-only, excluded from backups) and in user-restricted local files on desktop (Unix `0600` / Windows user-only DACL), and are erased immediately upon sign-out.',
         },
       },
       {

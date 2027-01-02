@@ -378,8 +378,19 @@ export function LobbySurface(props: LobbySurfaceProps) {
     createSignal<Visibility>("private");
   const [fieldRoomDraft, setFieldRoomDraft] = createSignal("");
 
-  // Active room conversation & drawer drafts
+  // Active room conversation & drawer drafts (per-room drafts + double-send guard)
   const [messageDraft, setMessageDraft] = createSignal("");
+  const [roomDrafts, setRoomDrafts] = createSignal<Record<string, string>>({});
+  const [sendingRooms, setSendingRooms] = createSignal<Set<string>>(new Set());
+  const sendingRoomsSync = new Set<string>();
+  let lastDraftRoomId = "";
+  let authSessionGen = 0;
+  let markReadRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  let markReadRetryDelayMs = 1500;
+  const [markReadRetryTick, setMarkReadRetryTick] = createSignal(0);
+  const [windowVisible, setWindowVisible] = createSignal(
+    typeof document === "undefined" || document.visibilityState !== "hidden",
+  );
   const [targetAgentMachine, setTargetAgentMachine] = createSignal(false);
   const [selectedMachineHandle, setSelectedMachineHandle] = createSignal<
     string | null
@@ -417,16 +428,19 @@ export function LobbySurface(props: LobbySurfaceProps) {
           text: `Channel (${ev.roomId}) へのアクセスが終了しました。`,
         });
       } else if (ev.type === "authenticationFailed") {
-        setNotice({ tone: "error", text: `認証エラー: ${ev.message}` });
+        setNotice({
+          tone: "error",
+          text: `認証エラー: ${describeHubError(ev.message, "general")}`,
+        });
       } else if (ev.type === "error") {
-        setNotice({ tone: "error", text: ev.message });
+        setNotice({ tone: "error", text: describeHubError(ev.message, "general") });
       }
     } else if (push.kind === "commandResult" && !push.ok && push.error) {
       const isStaleOnboardingError =
         (push.cmd === "claimInitialHandle" ||
           push.cmd === "updateDisplayName") &&
         (logoutInFlight || hostState().auth.status !== "loggedIn");
-      if (!isStaleOnboardingError) {
+      if (!isStaleOnboardingError && push.cmd !== "markRead") {
         setNotice({
           tone: "error",
           text: describeHubError(push.error, errorContextFor(push.cmd)),
@@ -561,11 +575,31 @@ export function LobbySurface(props: LobbySurfaceProps) {
     };
     document.addEventListener("pointerdown", onPointer);
     document.addEventListener("keydown", onKey);
+    const onVisibilityChange = () =>
+      setWindowVisible(document.visibilityState !== "hidden");
+    const onFocus = () => setWindowVisible(true);
+    const onBlur = () => setWindowVisible(false);
+    const prevLobbyVisibility = window.__LOBBY_VISIBILITY__;
+    window.__LOBBY_VISIBILITY__ = (visible: boolean) => {
+      prevLobbyVisibility?.(visible);
+      setWindowVisible(Boolean(visible));
+    };
+    document.addEventListener("visibilitychange", onVisibilityChange);
+    window.addEventListener("focus", onFocus);
+    window.addEventListener("blur", onBlur);
     return () => {
+      if (markReadRetryTimer) {
+        clearTimeout(markReadRetryTimer);
+        markReadRetryTimer = null;
+      }
       resizeObs?.disconnect();
       window.removeEventListener("resize", syncCompact);
       document.removeEventListener("pointerdown", onPointer);
       document.removeEventListener("keydown", onKey);
+      document.removeEventListener("visibilitychange", onVisibilityChange);
+      window.removeEventListener("focus", onFocus);
+      window.removeEventListener("blur", onBlur);
+      window.__LOBBY_VISIBILITY__ = prevLobbyVisibility;
     };
   });
 
@@ -574,6 +608,12 @@ export function LobbySurface(props: LobbySurfaceProps) {
     () => hostState().auth.status,
     (status) => {
       if (status !== "loggedIn") {
+        authSessionGen += 1;
+        if (markReadRetryTimer) {
+          clearTimeout(markReadRetryTimer);
+          markReadRetryTimer = null;
+        }
+        markReadRetryDelayMs = 1500;
         claimSessionGen += 1;
         claimInFlight = false;
         logoutInFlight = false;
@@ -606,6 +646,10 @@ export function LobbySurface(props: LobbySurfaceProps) {
         setFieldVisibilityDraft("private");
         setFieldRoomDraft("");
         setMessageDraft("");
+        setRoomDrafts({});
+        sendingRoomsSync.clear();
+        setSendingRooms(new Set<string>());
+        lastDraftRoomId = "";
         setTargetAgentMachine(false);
         setSelectedMachineHandle(null);
         setCustomTargetDraft("");
@@ -706,41 +750,18 @@ export function LobbySurface(props: LobbySurfaceProps) {
     return p.visibility;
   });
 
+  // Keep per-room message drafts synchronized when switching active rooms
   createEffect(
-    () => {
-      const active = snapshot().activeRoom;
-      if (!active) return null;
-      const highestDelivered =
-        active.messages.length > 0
-          ? active.messages[active.messages.length - 1]!.seq
-          : 0;
-      return {
-        roomId: active.roomId,
-        readSeq: active.readSeq,
-        highestDelivered,
-      };
-    },
-    (info) => {
-      if (!info) {
-        lastMarkedRoom = "";
-        lastMarkedSeq = 0;
-        return;
+    () => snapshot().activeRoom?.roomId ?? "",
+    (nextRoomId) => {
+      if (nextRoomId === lastDraftRoomId) return;
+      if (lastDraftRoomId) {
+        const prev = lastDraftRoomId;
+        const current = messageDraft();
+        setRoomDrafts((map) => ({ ...map, [prev]: current }));
       }
-      if (info.roomId !== lastMarkedRoom) {
-        lastMarkedRoom = info.roomId;
-        lastMarkedSeq = info.readSeq;
-      }
-      if (
-        info.highestDelivered > info.readSeq &&
-        info.highestDelivered > lastMarkedSeq
-      ) {
-        lastMarkedSeq = info.highestDelivered;
-        void props.bridge.send({
-          cmd: "markRead",
-          roomId: info.roomId,
-          seq: info.highestDelivered,
-        });
-      }
+      setMessageDraft(nextRoomId ? (roomDrafts()[nextRoomId] ?? "") : "");
+      lastDraftRoomId = nextRoomId;
     },
   );
 
@@ -1434,6 +1455,91 @@ export function LobbySurface(props: LobbySurfaceProps) {
       activeRoomDetail: hostState().activeRoomDetail,
     }),
   );
+  createEffect(
+    () => {
+      const active = snapshot().activeRoom;
+      if (!active) return null;
+      const highestDelivered =
+        active.messages.length > 0
+          ? active.messages[active.messages.length - 1]!.seq
+          : 0;
+      return {
+        roomId: active.roomId,
+        readSeq: active.readSeq,
+        highestDelivered,
+        retryTick: markReadRetryTick(),
+        canMarkRead:
+          windowVisible() &&
+          !isModalProfileSheet() &&
+          !needsHandleOnboarding() &&
+          !needsTermsAgreement() &&
+          reportTarget() === null &&
+          postReportBlockCandidate() === null &&
+          activeMachineView() === null,
+      };
+    },
+    (info) => {
+      if (!info) {
+        if (markReadRetryTimer) {
+          clearTimeout(markReadRetryTimer);
+          markReadRetryTimer = null;
+        }
+        markReadRetryDelayMs = 1500;
+        lastMarkedRoom = "";
+        lastMarkedSeq = 0;
+        return;
+      }
+      if (info.roomId !== lastMarkedRoom) {
+        if (markReadRetryTimer) {
+          clearTimeout(markReadRetryTimer);
+          markReadRetryTimer = null;
+        }
+        markReadRetryDelayMs = 1500;
+        lastMarkedRoom = info.roomId;
+        lastMarkedSeq = info.readSeq;
+      }
+      if (!info.canMarkRead) return;
+      if (markReadRetryTimer !== null) return;
+      if (
+        info.highestDelivered > info.readSeq &&
+        info.highestDelivered > lastMarkedSeq
+      ) {
+        const targetRoom = info.roomId;
+        const targetSeq = info.highestDelivered;
+        const prevSeq = lastMarkedSeq;
+        const sentGen = authSessionGen;
+        lastMarkedSeq = targetSeq;
+        void props.bridge
+          .send({
+            cmd: "markRead",
+            roomId: targetRoom,
+            seq: targetSeq,
+          })
+          .then((res) => {
+            if (authSessionGen !== sentGen || lastMarkedRoom !== targetRoom) {
+              return;
+            }
+            if (res.ok) {
+              markReadRetryDelayMs = 1500;
+              return;
+            }
+            if (lastMarkedSeq === targetSeq) {
+              lastMarkedSeq = Math.min(prevSeq, info.readSeq);
+              if (!markReadRetryTimer) {
+                const delay = markReadRetryDelayMs;
+                markReadRetryDelayMs = Math.min(delay * 2, 30_000);
+                markReadRetryTimer = setTimeout(() => {
+                  markReadRetryTimer = null;
+                  if (authSessionGen === sentGen && lastMarkedRoom === targetRoom) {
+                    setMarkReadRetryTick((n) => n + 1);
+                  }
+                }, delay);
+              }
+            }
+          });
+      }
+    },
+  );
 
   const copyToClipboard = async (value: string, key: string) => {
     try {
@@ -1460,23 +1566,55 @@ export function LobbySurface(props: LobbySurfaceProps) {
     void props.bridge.send({ cmd: "selectRoom", roomId });
   };
 
+  const isSendingCurrentRoom = createMemo(() => {
+    const active = snapshot().activeRoom;
+    return active ? sendingRooms().has(active.roomId) : false;
+  });
+
   const sendCurrentMessage = async () => {
     const active = snapshot().activeRoom;
-    const body = messageDraft().trim();
-    if (!active || !body) return;
+    if (!active) return;
+    const roomId = active.roomId;
+    if (sendingRoomsSync.has(roomId) || sendingRooms().has(roomId)) return;
+    const rawDraft = messageDraft();
+    const body = rawDraft.trim();
+    if (!body) return;
     const target = resolveMessageTarget(
       activeTarget(),
       body,
       activeRoomMachineHandles(),
     );
-    const res = await props.bridge.send({
-      cmd: "sendMessage",
-      roomId: active.roomId,
-      body,
-      target,
-    });
-    if (res.ok) {
-      setMessageDraft("");
+    const sentGen = authSessionGen;
+    sendingRoomsSync.add(roomId);
+    setSendingRooms((prev) => new Set([...prev, roomId]));
+    setMessageDraft("");
+    setRoomDrafts((map) => ({ ...map, [roomId]: "" }));
+    try {
+      const res = await props.bridge.send({
+        cmd: "sendMessage",
+        roomId,
+        body,
+        target,
+      });
+      if (!res.ok && authSessionGen === sentGen && hostState().auth.status === "loggedIn") {
+        if (snapshot().activeRoom?.roomId === roomId) {
+          if (!messageDraft()) {
+            setMessageDraft(rawDraft);
+            setRoomDrafts((map) => ({ ...map, [roomId]: rawDraft }));
+          }
+        } else if (!roomDrafts()[roomId]) {
+          setRoomDrafts((map) => ({ ...map, [roomId]: rawDraft }));
+        }
+      }
+    } finally {
+      if (authSessionGen === sentGen) {
+        sendingRoomsSync.delete(roomId);
+        setSendingRooms((prev) => {
+          const next = new Set(prev);
+          next.delete(roomId);
+          return next;
+        });
+      }
     }
   };
 
@@ -1724,7 +1862,7 @@ export function LobbySurface(props: LobbySurfaceProps) {
                     role="alert"
                     data-testid="auth-error"
                   >
-                    {err}
+                    {describeHubError(err, "general")}
                   </p>
                 )}
               </Show>
@@ -3172,9 +3310,14 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             aria-label="メッセージ本文"
                             data-testid="message-input"
                             value={messageDraft()}
-                            onInput={(ev) =>
-                              setMessageDraft(ev.currentTarget.value)
-                            }
+                            onInput={(ev) => {
+                              const next = ev.currentTarget.value;
+                              setMessageDraft(next);
+                              const roomId = snapshot().activeRoom?.roomId;
+                              if (roomId) {
+                                setRoomDrafts((map) => ({ ...map, [roomId]: next }));
+                              }
+                            }}
                             onKeyDown={(ev) => {
                               if (
                                 ev.key === "Enter" &&
@@ -3190,6 +3333,9 @@ export function LobbySurface(props: LobbySurfaceProps) {
                             type="submit"
                             class="lobby-btn lobby-btn-primary"
                             data-testid="message-send"
+                            disabled={
+                              isSendingCurrentRoom() || !messageDraft().trim()
+                            }
                           >
                             送信
                           </button>

@@ -214,14 +214,14 @@ pub fn parse_callback(
             .find(|(k, _)| k == name)
             .map(|(_, v)| v.into_owned())
     };
+    if param("state").as_deref() != Some(expected_state) {
+        return Err(AuthError::StateMismatch);
+    }
     if let Some(error) = param("error") {
         return Err(AuthError::Denied {
             error,
             description: param("error_description"),
         });
-    }
-    if param("state").as_deref() != Some(expected_state) {
-        return Err(AuthError::StateMismatch);
     }
     param("code")
         .filter(|c| !c.is_empty())
@@ -487,12 +487,23 @@ impl LoopbackCallback {
 
     /// callback の完全な URL を返す。`code` / `state` の検証は [`PkceFlow::parse_callback`] が行う。
     pub async fn wait(self, timeout: Duration) -> Result<String, AuthError> {
-        tokio::time::timeout(timeout, self.accept_callback())
+        tokio::time::timeout(timeout, self.accept_callback(None))
             .await
             .map_err(|_| AuthError::Timeout)?
     }
 
-    async fn accept_callback(&self) -> Result<String, AuthError> {
+    /// `expected_state` と一致する callback が届くまで待機する。不一致時は `400` を返して listener を継続する。
+    pub async fn wait_for_state(
+        self,
+        expected_state: &str,
+        timeout: Duration,
+    ) -> Result<String, AuthError> {
+        tokio::time::timeout(timeout, self.accept_callback(Some(expected_state)))
+            .await
+            .map_err(|_| AuthError::Timeout)?
+    }
+
+    async fn accept_callback(&self, expected_state: Option<&str>) -> Result<String, AuthError> {
         loop {
             let (mut socket, _) = self
                 .listener
@@ -509,23 +520,45 @@ impl LoopbackCallback {
                 .split(['?', '#'])
                 .next()
                 .is_some_and(|p| p == self.path);
-            let response = if on_path {
+            let state_ok = match expected_state {
+                None => true,
+                Some(exp) if on_path => {
+                    target_query_param(&target, "state").as_deref() == Some(exp)
+                }
+                Some(_) => false,
+            };
+            let response = if !on_path {
+                "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into()
+            } else if !state_ok {
+                let page = CALLBACK_ERROR_HTML;
+                format!(
+                    "HTTP/1.1 400 Bad Request\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\ncontent-security-policy: {CALLBACK_CSP}\r\n\r\n{page}",
+                    page.len()
+                )
+            } else {
                 let page = callback_page_html(&target);
                 format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\nx-content-type-options: nosniff\r\ncontent-security-policy: {CALLBACK_CSP}\r\n\r\n{page}",
                     page.len()
                 )
-            } else {
-                "HTTP/1.1 404 Not Found\r\ncontent-length: 0\r\nconnection: close\r\n\r\n".into()
             };
             let _ = socket.write_all(response.as_bytes()).await;
             let _ = socket.shutdown().await;
-            if on_path {
+            if on_path && state_ok {
                 let base = self.redirect_uri.trim_end_matches(self.path.as_str());
                 return Ok(format!("{base}{target}"));
             }
         }
     }
+}
+
+fn target_query_param(request_target: &str, name: &str) -> Option<String> {
+    let before_fragment = request_target.split('#').next().unwrap_or(request_target);
+    let (_, query) = before_fragment.split_once('?')?;
+    let url = Url::parse(&format!("http://127.0.0.1/callback?{query}")).ok()?;
+    url.query_pairs()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.into_owned())
 }
 
 async fn read_request_target(socket: &mut tokio::net::TcpStream) -> std::io::Result<String> {
@@ -616,12 +649,12 @@ impl TokenStore for FileTokenStore {
 ///
 /// ログアウト・失効で `revoke()` した後は、進行中の refresh が後から届いても
 /// `tokens.json` を再生成しない。`revoked` 確認と `inner` の I/O を同一 `Mutex` で直列化する。
-pub struct RevocableTokenStore<S = FileTokenStore> {
+pub struct RevocableTokenStore<S: ?Sized = FileTokenStore> {
     inner: Arc<S>,
     revoked: Mutex<bool>,
 }
 
-impl<S> RevocableTokenStore<S> {
+impl<S: ?Sized> RevocableTokenStore<S> {
     pub fn new(inner: Arc<S>) -> Self {
         Self {
             inner,
@@ -634,7 +667,7 @@ impl<S> RevocableTokenStore<S> {
     }
 }
 
-impl<S: TokenStore> TokenStore for RevocableTokenStore<S> {
+impl<S: TokenStore + ?Sized> TokenStore for RevocableTokenStore<S> {
     fn load(&self) -> Result<Option<TokenSet>, StoreError> {
         let guard = self.revoked.lock().unwrap_or_else(|p| p.into_inner());
         if *guard {
@@ -753,8 +786,16 @@ impl Authenticator {
         callback_url: &str,
     ) -> Result<TokenSet, AuthError> {
         let code = flow.parse_callback(callback_url)?;
+        let started_gen = self
+            .refresh_state
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .generation;
         let tokens = flow.exchange_code(&self.http, &code).await?;
         let mut guard = self.refresh_state.lock().unwrap_or_else(|p| p.into_inner());
+        if guard.generation != started_gen {
+            return Err(AuthError::LoginRequired);
+        }
         guard.generation = guard.generation.wrapping_add(1);
         guard.in_flight = None;
         self.store.save(&tokens)?;
@@ -988,6 +1029,13 @@ mod tests {
             })
         );
         assert_eq!(
+            flow.parse_callback(
+                "club.chronista.lobby:/oauth/callback?error=access_denied&state=evil"
+            ),
+            Err(AuthError::StateMismatch),
+            "state must be checked before error"
+        );
+        assert_eq!(
             parse_callback(
                 "http://127.0.0.1:5000/callback?code=x&state=s",
                 "http://127.0.0.1:5000/callback",
@@ -1084,6 +1132,91 @@ mod tests {
         let url = waiter.await.unwrap().unwrap();
         assert_eq!(url, format!("{redirect}?code=abc&state=xyz"));
         assert_eq!(parse_callback(&url, &redirect, "xyz").unwrap(), "abc");
+    }
+
+    #[tokio::test]
+    async fn loopback_wait_for_state_rejects_mismatch_and_keeps_listening() {
+        let cb = LoopbackCallback::bind(0).await.unwrap();
+        let redirect = cb.redirect_uri().to_string();
+        let waiter = tokio::spawn(cb.wait_for_state("expected", Duration::from_secs(5)));
+        let http = reqwest::Client::new();
+
+        let missing = http
+            .get(format!("{redirect}?error=access_denied"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(missing.status(), 400);
+
+        let wrong = http
+            .get(format!("{redirect}?code=bad&state=other"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(wrong.status(), 400);
+
+        let valid = http
+            .get(format!("{redirect}?code=good&state=expected"))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(valid.status(), 200);
+        let url = waiter.await.unwrap().unwrap();
+        assert_eq!(url, format!("{redirect}?code=good&state=expected"));
+    }
+
+    #[tokio::test]
+    async fn authenticator_complete_login_aborts_if_logout_runs_during_exchange() {
+        use axum::{Json, Router, routing::post};
+        use serde_json::json;
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let entered_route = Arc::clone(&entered);
+        let release_route = Arc::clone(&release);
+        let app = Router::new().route(
+            "/oauth/token",
+            post(move || {
+                let entered = Arc::clone(&entered_route);
+                let release = Arc::clone(&release_route);
+                async move {
+                    entered.notify_waiters();
+                    release.notified().await;
+                    Json(json!({
+                        "access_token": "at-ghost",
+                        "refresh_token": "rt-ghost",
+                        "token_type": "Bearer",
+                        "expires_in": 3600
+                    }))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let issuer = format!("http://{}/", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, app).await;
+        });
+
+        let store = Arc::new(MemoryTokenStore::new());
+        let mut cfg = config();
+        cfg.issuer = issuer;
+        let auth = Arc::new(Authenticator::new(cfg, store.clone()));
+        let flow = auth.begin_login();
+        let callback = format!(
+            "club.chronista.lobby:/oauth/callback?code=c&state={}",
+            flow.state()
+        );
+
+        let auth_task = Arc::clone(&auth);
+        let entered_wait = entered.notified();
+        let task = tokio::spawn(async move { auth_task.complete_login(&flow, &callback).await });
+        entered_wait.await;
+        auth.logout().unwrap();
+        release.notify_waiters();
+
+        assert_eq!(task.await.unwrap(), Err(AuthError::LoginRequired));
+        assert_eq!(store.load().unwrap(), None);
+        server.abort();
     }
 
     #[tokio::test]

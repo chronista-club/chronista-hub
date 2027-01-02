@@ -20,6 +20,26 @@ struct RoomChatView: View {
                     .hubTheme(store.currentThemeSelection)
             }
             .confirmationDialog(
+                "このメッセージを削除しますか？",
+                isPresented: Binding(
+                    get: { store.pendingDeleteMessage != nil },
+                    set: { if !$0 { store.pendingDeleteMessage = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                if let target = store.pendingDeleteMessage {
+                    Button("削除", role: .destructive) {
+                        store.deleteMessage(target)
+                        store.pendingDeleteMessage = nil
+                    }
+                }
+                Button("キャンセル", role: .cancel) {
+                    store.pendingDeleteMessage = nil
+                }
+            } message: {
+                Text("削除すると、本文と宛先はすべての参加端末から消去されます。")
+            }
+            .confirmationDialog(
                 "このユーザーをブロックしますか？",
                 isPresented: Binding(
                     get: { store.pendingBlockTarget != nil },
@@ -140,7 +160,7 @@ struct RoomChatView: View {
 
                 if store.canDeleteMessage(msg) {
                     CreoButton("削除", variant: .ghost, size: .s) {
-                        store.deleteMessage(msg)
+                        store.pendingDeleteMessage = msg
                     }
                 }
 
@@ -276,6 +296,10 @@ struct RoomChatView: View {
                 CreoButton("送信", variant: .primary, size: .m) {
                     store.sendCurrentMessage()
                 }
+                .disabled(
+                    store.isSendingMessage
+                        || store.messageDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                )
             }
         }
         .padding(CreoUITokens.spacingM)

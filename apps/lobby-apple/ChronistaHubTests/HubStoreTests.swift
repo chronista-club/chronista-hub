@@ -350,10 +350,17 @@ final class HubStoreTests: XCTestCase {
         store.applyHostState(liveLoggingIn)
         store.notice = nil
 
-        // Verify Attempt 2's Rust LoopbackCallback listener is genuinely bound and accepting HTTP callbacks
+        // Verify Attempt 2's Rust LoopbackCallback listener ignores stale/missing state with 400
+        // and stays alive until a matching state callback arrives.
         let comps = try XCTUnwrap(URLComponents(url: activeSession.url, resolvingAgainstBaseURL: false))
         let redirectURI = try XCTUnwrap(comps.queryItems?.first(where: { $0.name == "redirect_uri" })?.value)
-        let probeURL = try XCTUnwrap(URL(string: "\(redirectURI)?error=access_denied"))
+        let stateValue = try XCTUnwrap(comps.queryItems?.first(where: { $0.name == "state" })?.value)
+        let staleURL = try XCTUnwrap(URL(string: "\(redirectURI)?error=access_denied&state=wrong-state"))
+        let (_, staleResp) = try await URLSession.shared.data(from: staleURL)
+        XCTAssertEqual((staleResp as? HTTPURLResponse)?.statusCode, 400, "wrong state must return 400 without closing listener")
+        XCTAssertFalse(activeSession.isCanceled, "wrong state must not dismiss active webAuthSession")
+
+        let probeURL = try XCTUnwrap(URL(string: "\(redirectURI)?error=access_denied&state=\(stateValue)"))
         let (_, response) = try await URLSession.shared.data(from: probeURL)
         let httpResp = try XCTUnwrap(response as? HTTPURLResponse)
         XCTAssertEqual(httpResp.statusCode, 200, "Attempt 2 LoopbackCallback listener must remain alive")
@@ -414,14 +421,21 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.hostState.auth.status, .loggingIn)
         XCTAssertFalse(session.isCanceled)
 
-        // Non-matching callback endpoint must be ignored without clearing active session or surfacing error
+        // Non-matching callback endpoint or stale state must be ignored without closing active login
         session.completion(try XCTUnwrap(URL(string: "tech.anycreative.hub://other?code=x&state=y")), nil)
         try await Task.sleep(nanoseconds: 50_000_000)
         XCTAssertEqual(store.hostState.auth.status, .loggingIn)
         XCTAssertNil(store.notice)
 
+        let authComps = try XCTUnwrap(URLComponents(url: session.url, resolvingAgainstBaseURL: false))
+        let stateValue = try XCTUnwrap(authComps.queryItems?.first(where: { $0.name == "state" })?.value)
+        session.completion(try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?error=access_denied&state=wrong")), nil)
+        try await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(store.hostState.auth.status, .loggingIn, "stale state must not abort active custom-scheme login")
+        store.notice = nil
+
         // Matching callback URL completes attempt once; a duplicate invocation is ignored cleanly without error notice
-        let validDenyURL = try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?error=access_denied"))
+        let validDenyURL = try XCTUnwrap(URL(string: "tech.anycreative.hub://callback?error=access_denied&state=\(stateValue)"))
         session.completion(validDenyURL, nil)
         session.completion(validDenyURL, nil)
         let finishDeadline = Date().addingTimeInterval(3.0)
@@ -434,8 +448,8 @@ final class HubStoreTests: XCTestCase {
         XCTAssertEqual(store.hostState.auth.status, .loggedOut)
         XCTAssertEqual(
             store.notice?.text,
-            "authorization denied: access_denied",
-            "first callback surfaces clean OAuth denial once; duplicate callback is ignored without 'no active login flow'"
+            "ログインが許可されませんでした。もう一度お試しください。",
+            "first callback surfaces clean localized OAuth denial once; duplicate callback is ignored without 'no active login flow'"
         )
 
         await store.shutdown()
@@ -2084,6 +2098,244 @@ final class HubStoreTests: XCTestCase {
         XCTAssertTrue(calls.contains("block:usr_bob"))
         XCTAssertTrue(calls.contains("unblock:usr_carol"))
         await store.shutdown()
+    }
+
+    func testMessageSendGuardsDuplicatesPreservesNewDraftRestoresOnFailureAndTracksPerRoom() async throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var cfg = defaultAppleHubConfig(dataDir: dir.path)
+        cfg.unisonEndpoint = "127.0.0.1:1"
+        cfg.insecureLocalTls = true
+        let store = try HubStore(config: cfg)
+        // Drain initial LoggedOut push emitted asynchronously by AppleHubActor on startup.
+        try await Task.sleep(nanoseconds: 80_000_000)
+
+        func makeState(roomId: String) -> AppleHostState {
+            var s = store.hostState
+            s.auth = AppleAuthView(status: .loggedIn, attemptId: 1, error: nil)
+            s.snapshot.activeRoom = AppleActiveRoom(
+                roomId: roomId,
+                messages: [],
+                lastSeq: 0,
+                readSeq: 0,
+                subscribed: true
+            )
+            return s
+        }
+
+        store.applyHostState(makeState(roomId: "rm_1"))
+        var sentBodies: [String] = []
+        var continuation: CheckedContinuation<Void, Error>?
+        store.sendMessageOverride = { _, body, _ in
+            sentBodies.append(body)
+            try await withCheckedThrowingContinuation { cont in
+                continuation = cont
+            }
+        }
+
+        store.messageDraft = "first"
+        store.sendCurrentMessage()
+        store.sendCurrentMessage()
+        XCTAssertTrue(store.isSendingMessage)
+        XCTAssertEqual(store.messageDraft, "")
+
+        // User types a new draft while the first send is in flight.
+        store.messageDraft = "second-draft"
+        try await Task.sleep(nanoseconds: 30_000_000)
+        XCTAssertEqual(sentBodies, ["first"], "duplicate send must be ignored while in flight")
+        continuation?.resume()
+        continuation = nil
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertFalse(store.isSendingMessage)
+        XCTAssertEqual(store.messageDraft, "second-draft", "new draft typed during send must survive success")
+
+        // Switch room and verify per-room draft isolation.
+        store.applyHostState(makeState(roomId: "rm_2"))
+        XCTAssertEqual(store.messageDraft, "")
+        store.messageDraft = "draft-in-rm2"
+        store.applyHostState(makeState(roomId: "rm_1"))
+        XCTAssertEqual(store.messageDraft, "second-draft")
+
+        // Failed send restores raw draft when composer is still empty.
+        store.sendMessageOverride = { _, _, _ in
+            throw AppleFfiError.Rpc(message: "transport: offline")
+        }
+        store.messageDraft = "retry-me"
+        store.sendCurrentMessage()
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(store.messageDraft, "retry-me")
+        XCTAssertEqual(store.notice?.tone, .error)
+        XCTAssertEqual(
+            store.notice?.text,
+            "サーバーに接続できませんでした。ネットワーク状況を確認してもう一度お試しください。"
+        )
+
+        // Verify stale send failure after logout does not resurrect drafts.
+        var lateFailCont: CheckedContinuation<Void, Error>?
+        store.sendMessageOverride = { _, _, _ in
+            try await withCheckedThrowingContinuation { cont in
+                lateFailCont = cont
+            }
+        }
+        store.messageDraft = "ghost-after-logout"
+        store.sendCurrentMessage()
+        try await Task.sleep(nanoseconds: 30_000_000)
+        var loggedOut = store.hostState
+        loggedOut.auth = AppleAuthView(status: .loggedOut, attemptId: 2, error: nil)
+        loggedOut.snapshot.activeRoom = nil
+        store.applyHostState(loggedOut)
+        lateFailCont?.resume(throwing: AppleFfiError.Rpc(message: "transport: offline"))
+        lateFailCont = nil
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertEqual(store.messageDraft, "")
+        store.applyHostState(makeState(roomId: "rm_1"))
+        XCTAssertEqual(store.messageDraft, "", "stale failure after logout must not resurrect draft")
+
+        // Verify markRead is suppressed while hidden/machine-detail is shown and retries after failure.
+        var markCalls: [(String, UInt64)] = []
+        var failMark = true
+        store.markReadOverride = { r, s in
+            markCalls.append((r, s))
+            if failMark {
+                failMark = false
+                throw AppleFfiError.Rpc(message: "transport: offline")
+            }
+        }
+        store.setSceneActive(false)
+        var unreadState = makeState(roomId: "rm_mark")
+        unreadState.snapshot.activeRoom = AppleActiveRoom(
+            roomId: "rm_mark",
+            messages: [
+                AppleRoomMessage(
+                    msgId: "m1",
+                    roomId: "rm_mark",
+                    seq: 5,
+                    senderKind: .human,
+                    senderId: "usr_bob",
+                    body: "hi",
+                    target: nil,
+                    deleted: false,
+                    createdAt: "t",
+                    deletedAt: nil,
+                    senderHandle: "bob"
+                )
+            ],
+            lastSeq: 5,
+            readSeq: 0,
+            subscribed: true
+        )
+        store.applyHostState(unreadState)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertTrue(markCalls.isEmpty, "hidden scene must not advance markRead")
+
+        // Room detail sheet and post-report block alert must also suppress markRead.
+        store.showRoomDetail = true
+        store.setSceneActive(true)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertTrue(markCalls.isEmpty, "room detail sheet must suppress markRead")
+        store.postReportBlockCandidate = BlockCandidate(usrId: "usr_bob", label: "@bob")
+        store.showRoomDetail = false
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertTrue(markCalls.isEmpty, "post-report block alert must suppress markRead")
+        store.pendingDeleteMessage = unreadState.snapshot.activeRoom?.messages.first
+        store.postReportBlockCandidate = nil
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertTrue(markCalls.isEmpty, "pending delete confirmation must suppress markRead")
+
+        // Modal-to-modal transition (profile dismiss -> report sheet) must keep markRead suppressed.
+        store.activeOtherProfile = AppleHumanEntry(
+            id: "usr_bob",
+            owner: "usr_bob",
+            visibility: .public,
+            audience: nil,
+            liveness: .connected,
+            graceUntil: nil,
+            updatedAt: 1,
+            app: nil,
+            statusText: nil,
+            handle: "bob",
+            displayName: nil
+        )
+        store.pendingDeleteMessage = nil
+        store.openReportUser(usrId: "usr_bob", label: "@bob", afterDismissingProfile: true)
+        try await Task.sleep(nanoseconds: 60_000_000)
+        XCTAssertTrue(markCalls.isEmpty, "modal-to-modal pending transition must suppress markRead")
+        store.consumePendingReportTargetAfterProfileDismiss()
+        store.reportTarget = nil
+
+        // Inline sidebar cards (e.g. activeOrgManage) and a stale activeMachineId must not stall markRead.
+        store.activeOrgManage = "org_1"
+        store.activeMachineId = "mc_gone"
+        try await Task.sleep(nanoseconds: 80_000_000)
+        XCTAssertEqual(markCalls.count, 1, "clearing modal gates attempts markRead even with inline sidebar card or stale activeMachineId")
+        store.activeOrgManage = nil
+        store.activeMachineId = nil
+        // State pushes during backoff must NOT bypass the retry timer.
+        store.applyHostState(unreadState)
+        store.applyHostState(unreadState)
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(markCalls.count, 1, "state pushes during backoff must not bypass retry timer")
+        try await Task.sleep(nanoseconds: 1_600_000_000)
+        XCTAssertEqual(markCalls.count, 2, "failed markRead retries after backoff delay elapses")
+
+        // Sole independent room leave warning helper.
+        let indRoom = AppleRoom(roomId: "rm_1", name: "Solo", orgUser: nil, createdBy: "u", createdAt: "t", kind: "standard")
+        let orgRoom = AppleRoom(roomId: "rm_2", name: "Team", orgUser: "org_1", createdBy: "u", createdAt: "t", kind: "standard")
+        let oneMember = AppleRoomDetail(
+            room: indRoom,
+            members: [AppleMember(memberUser: "u", role: "owner", joinedAt: "t", memberHandle: "me")],
+            machines: [],
+            machineHandles: [:],
+            invites: []
+        )
+        let twoMembers = AppleRoomDetail(
+            room: indRoom,
+            members: [
+                AppleMember(memberUser: "u", role: "owner", joinedAt: "t", memberHandle: "me"),
+                AppleMember(memberUser: "u2", role: "member", joinedAt: "t", memberHandle: "bob"),
+            ],
+            machines: [],
+            machineHandles: [:],
+            invites: []
+        )
+        XCTAssertFalse(HubStore.isSoleIndependentRoom(room: indRoom, detail: nil))
+        XCTAssertTrue(HubStore.isSoleIndependentRoom(room: indRoom, detail: oneMember))
+        XCTAssertFalse(HubStore.isSoleIndependentRoom(room: indRoom, detail: twoMembers))
+        XCTAssertFalse(HubStore.isSoleIndependentRoom(room: orgRoom, detail: oneMember))
+
+        await store.shutdown()
+    }
+
+    func testKeychainTokenStoreMigratesLegacyFileAndExcludesBackup() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        HubDataDirectoryProtection.protectDirectory(at: dir)
+        let values = try dir.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+
+        let legacyURL = dir.appendingPathComponent("tokens.json")
+        let legacyPayload = #"{"access_token":"legacy-at","refresh_token":"legacy-rt","token_type":"Bearer"}"#
+        try legacyPayload.write(to: legacyURL, atomically: true, encoding: .utf8)
+
+        let svc = "tech.anycreative.hub.tests.\(UUID().uuidString)"
+        let store = KeychainTokenStore(service: svc, account: "test", legacyTokensFileURL: legacyURL)
+        defer { try? store.clearTokens() }
+
+        let loaded = try store.loadTokensJson()
+        XCTAssertEqual(loaded, legacyPayload)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path), "legacy plaintext file must be removed after Keychain migration")
+
+        let updated = #"{"access_token":"new-at","refresh_token":"new-rt","token_type":"Bearer"}"#
+        try store.saveTokensJson(json: updated)
+        XCTAssertEqual(try store.loadTokensJson(), updated)
+
+        try store.clearTokens()
+        XCTAssertNil(try store.loadTokensJson())
+
+        // Even if a stale legacy file reappears after logout/migration, it must not be re-imported and must be cleaned up.
+        try legacyPayload.write(to: legacyURL, atomically: true, encoding: .utf8)
+        XCTAssertNil(try store.loadTokensJson())
+        XCTAssertFalse(FileManager.default.fileExists(atPath: legacyURL.path), "stray legacy file must be deleted on post-logout load")
     }
 }
 

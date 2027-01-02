@@ -1312,3 +1312,152 @@ async fn apple_ffi_terms_block_and_report_e2e() -> Result<()> {
     let _ = std::fs::remove_dir_all(&data_dir);
     Ok(())
 }
+
+#[derive(Debug, Default)]
+struct MemorySecretStore {
+    tokens: std::sync::Mutex<Option<String>>,
+}
+
+impl chronista_hub_lobby_ffi::AppleSecretStore for MemorySecretStore {
+    fn load_tokens_json(&self) -> Result<Option<String>, chronista_hub_lobby_ffi::AppleFfiError> {
+        Ok(self.tokens.lock().unwrap().clone())
+    }
+    fn save_tokens_json(&self, json: String) -> Result<(), chronista_hub_lobby_ffi::AppleFfiError> {
+        *self.tokens.lock().unwrap() = Some(json);
+        Ok(())
+    }
+    fn clear_tokens(&self) -> Result<(), chronista_hub_lobby_ffi::AppleFfiError> {
+        *self.tokens.lock().unwrap() = None;
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn secret_store_keeps_tokens_off_disk_ignores_stale_state_and_recovers_corrupt_json()
+-> Result<()> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = connect_mem("chronista", "lobby-apple-ffi-secret-store").await?;
+    run_pending_migrations(
+        &db,
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations"),
+    )
+    .await?;
+    let st = Storage::new(db);
+    let hub = PresenceHub::default();
+    let hub_server = spawn_unison_with_presence(
+        "[::1]:0",
+        UnisonCert::Dev,
+        None,
+        Arc::new(StubVerifier),
+        true,
+        st,
+        hub,
+    )
+    .await?;
+    let idp = Arc::new(MockIdp::default());
+    *idp.subject.lock().unwrap() = "ffi-secret-alice".into();
+    let app = Router::new()
+        .route("/oauth/token", post(mock_token_endpoint))
+        .with_state(idp.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let idp_addr = listener.local_addr()?;
+    let idp_task = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let data_dir = std::env::temp_dir().join(format!(
+        "chronista-hub-ffi-secret-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)?
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&data_dir)?;
+    std::fs::write(data_dir.join("cursors.json"), b"{corrupt")?;
+    std::fs::write(data_dir.join("presence-prefs.json"), b"{corrupt")?;
+
+    let cfg = AppleHubConfig {
+        unison_endpoint: hub_server.local_addr().to_string(),
+        oidc_issuer: format!("http://127.0.0.1:{}/", idp_addr.port()),
+        oidc_client_id: "test-lobby-apple".into(),
+        oidc_audience: "https://id.anycreative.tech".into(),
+        public_web_url: "https://hub.chronista.club".into(),
+        data_dir: data_dir.to_string_lossy().into_owned(),
+        callback_port: 0,
+        custom_redirect_uri: Some("tech.anycreative.hub://callback".into()),
+        login_timeout_secs: 5,
+        connect_timeout_secs: 5,
+        insecure_local_tls: true,
+        fields_ui_enabled: false,
+    };
+
+    let secret = std::sync::Arc::new(MemorySecretStore::default());
+    #[derive(Debug)]
+    struct SharedSecret(std::sync::Arc<MemorySecretStore>);
+    impl chronista_hub_lobby_ffi::AppleSecretStore for SharedSecret {
+        fn load_tokens_json(
+            &self,
+        ) -> Result<Option<String>, chronista_hub_lobby_ffi::AppleFfiError> {
+            self.0.load_tokens_json()
+        }
+        fn save_tokens_json(
+            &self,
+            json: String,
+        ) -> Result<(), chronista_hub_lobby_ffi::AppleFfiError> {
+            self.0.save_tokens_json(json)
+        }
+        fn clear_tokens(&self) -> Result<(), chronista_hub_lobby_ffi::AppleFfiError> {
+            self.0.clear_tokens()
+        }
+    }
+
+    let (listener, mut drain) = StateDrain::channel();
+    let ctrl = AppleHubController::new_with_secret_store(
+        cfg.clone(),
+        listener,
+        Box::new(SharedSecret(std::sync::Arc::clone(&secret))),
+    )?;
+
+    // M-10: Corrupt cursors.json & presence-prefs.json were quarantined instead of failing startup.
+    let quarantined: Vec<_> = std::fs::read_dir(&data_dir)?
+        .filter_map(|e| e.ok())
+        .filter(|e| e.file_name().to_string_lossy().contains(".corrupt."))
+        .collect();
+    assert_eq!(quarantined.len(), 2);
+
+    // M-12: Stale state callback must NOT consume custom_slot or fail the active login.
+    let start = ctrl.start_login().await?;
+    let (_, state_param) = register_authorize_params(&idp, &start.authorize_url)?;
+    let stale_err = ctrl
+        .complete_callback_url(
+            "tech.anycreative.hub://callback?error=access_denied&state=wrong-state".into(),
+        )
+        .await
+        .expect_err("wrong state must be rejected");
+    assert!(stale_err.to_string().contains("stale callback state"));
+    assert_eq!(ctrl.state().auth.status, AppleAuthStatus::LoggingIn);
+
+    ctrl.complete_callback_url(format!(
+        "tech.anycreative.hub://callback?code=pkce_apple_code&state={state_param}"
+    ))
+    .await?;
+    drain
+        .wait_state("logged in with secret store", |s| {
+            s.auth.status == AppleAuthStatus::LoggedIn
+                && s.snapshot.connection == AppleConnectionState::Connected
+        })
+        .await?;
+
+    // M-11: Tokens live only in AppleSecretStore, never in plaintext tokens.json.
+    assert!(!data_dir.join("tokens.json").exists());
+    assert!(secret.tokens.lock().unwrap().is_some());
+
+    ctrl.logout().await?;
+    assert!(secret.tokens.lock().unwrap().is_none());
+    assert!(!data_dir.join("tokens.json").exists());
+
+    ctrl.shutdown().await;
+    idp_task.abort();
+    hub_server.shutdown().await?;
+    let _ = std::fs::remove_dir_all(&data_dir);
+    Ok(())
+}

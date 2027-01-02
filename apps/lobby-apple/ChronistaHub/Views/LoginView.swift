@@ -22,7 +22,7 @@ struct LoginView: View {
                     }
 
                     if let authError = store.hostState.auth.error, !authError.isEmpty {
-                        Text(authError)
+                        Text(HubErrorText.describe(authError, context: .general))
                             .creoText(.bodyHelper)
                             .foregroundStyle(theme.semanticErrorText)
                             .padding(CreoUITokens.spacingS)
