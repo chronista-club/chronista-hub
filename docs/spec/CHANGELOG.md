@@ -6,6 +6,17 @@
 
 ### Added
 
+- **Track 3B（Apple `en`/`ja` ローカライズ、M-15 対応）**: `apps/lobby-apple` を `developmentLanguage: en` + 英語ソースキー + String Catalog（`ChronistaHub/Localizable.xcstrings`、全 276 エントリ・`ja: translated` 274 件・`shouldTranslate: false` 2 件・英語複数形 6 件）へ移行。在席表示（`自分のみ / 指定公開 / 全体公開`）と Field 公開範囲（`field.visibility.{private,shared,public}` → `非公開 / 限定公開 / 公開`）を分離し、`HubDisplayNames.role(_:)`・`HubThemeMode` ローカライズ・コンパイラ `.stringsdata` オラクル専任の `apps/lobby-apple/scripts/check-localization.ts`（＋ `check-localization.test.ts`）・`LocalizationTests.swift` を追加。
+- **Track 4（CI / `build.rs` / テスト / Living Docs）**:
+  - `.github/workflows/ci.yml`: `nightly` push で CI を実行し、`health.sh`・`brand_assets.py --check`・`SurrealDB 4.1.5 compatibility`（`moderation` を含む 21 統合テスト）および `build-apple-app.sh --ci` 経由の `ChronistaHubTests`（`en`/`ja` `test-without-building`）を追加。
+  - `.github/workflows/build-images.yml`: `nightly` push でも build + smoke を実行（GHCR login / push は `main` push および `workflow_dispatch` のみに限定）。
+  - `crates/chronista-hub-server/build.rs`: 共有テーマの `theme-menu.css` / `components/ThemeMenu.tsx` を監視対象に追加。`apps/lobby-desktop/native/build.rs`: `bun run build` 失敗時に古い `dist/index.html` を埋め込まず fail-closed 化。
+  - `scripts/build-apple-app.sh` / `apps/lobby-apple/project.yml`: `CFBundleVersion` を `CHRONISTA_HUB_BUILD_NUMBER` → `GITHUB_RUN_NUMBER` → `git rev-list --count HEAD` で注入・検証し、`--skip-tests` 未指定時は自動選定した iPhone シミュレータで `ChronistaHubTests`（`en`/`ja`）を実行。
+  - `crates/chronista-hub-server/src/unison_server.rs` / `tests/unison_ws.rs`: `build_cert_source(UnisonCert::SelfSigned, None)` が `CertSource::Provided` を返して `WebTransportServer::bind` が失敗していた不具合を修正し（`cert_out` が `None` なら `CertSource::SelfSigned` を維持）、`listen_web_transport_with_addr` と WebTransport バインド／停止・異常入力・`hub-cfg.unison.webTransportUrl` の統合テスト 3 件を追加。
+  - `scripts/test-db-compat.sh` / `AGENTS.md`: 互換検証対象を SurrealDB `4.1.5` に統一し、`README.md`・`docs/spec/node-tree.kdl`・`.fleetflow/DEPLOY.md` の陳腐化記述を更新。
+
+- **Track 3A（クライアント安全性・UX、M-8〜M-12 / M-15 一部）**: Apple / Desktop の二重送信ガードと送信中下書き保護、Channel 退出・メッセージ削除の確認ダイアログ、ローカル設定／カーソル破損時の退避・復旧と Apple 起動復旧画面、Apple Keychain（`AfterFirstUnlockThisDeviceOnly`）へのトークン移行と Windows ACL 保護、OAuth `state` 先検証、エラー文のローカライズ整理を実施。
+
 - Unison protocol **`0.21.0`**（additive・後方互換、`STORE-2` / Guideline 1.2、migration `023_ugc_moderation.surql`・forward-only / 冪等）: UGC モデレーション基盤（利用規約同意・双方向ユーザーブロック・通報管理・軽量コンテンツフィルタ）を追加。
   - DB / Server: `user` に `terms_accepted_at` / `terms_version`、`user_block`・`abuse_report` テーブルを追加。`account.AcceptTerms` / `BlockUser` / `UnblockUser` / `ListBlockedUsers` / `ReportContent` と HTTP `/v1/me/terms`・`/v1/me/blocks`・`/v1/reports`、および `HUB_ADMIN_KEY` 保護の `GET /v1/admin/reports`・`PATCH /v1/admin/reports/{report_id}`（`deleteMessage: true` で対象発言を tombstone 化）を実装。`DELETE_ACCOUNT_SQL` で `user_block` 双方向削除と `abuse_report` 匿名化を実施。`moderation.rs` で制御/BiDi 偽装文字・Zalgo 結合文字過多・重大禁止語・`HUB_CONTENT_FILTER_WORDS`・`HUB_MESSAGE_BURST_LIMIT`（既定 20 / 10 秒）を検証し、通報受理時に本文抜きの構造化警告ログ + 任意 Webhook（`HUB_MODERATION_WEBHOOK_URL`）を発火。
   - SDK / Core / FFI: `MeProfile` に規約版フィールド、`BlockedUser`・`ReportReason`・`ReportInput`・`ReportReceipt` と各 RPC を追加。`LobbyEngine` はブロック成功時にバッファ・ロスターから即時除去し、解除時に履歴を再読込する。

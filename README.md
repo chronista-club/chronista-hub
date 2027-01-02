@@ -8,7 +8,7 @@ Node Tree meta-registry for the Chronista ecosystem.
 
 ## Spec
 
-Node Tree v0.3 KDL spec — [`docs/spec/node-tree.kdl`](./docs/spec/node-tree.kdl)（v0.2 まで World Tree、 ADR-021 で node 語彙へ）
+Node Tree KDL spec (v0.5.0) — [`docs/spec/node-tree.kdl`](./docs/spec/node-tree.kdl)（v0.2 まで World Tree、 ADR-021 で node 語彙へ）
 
 詳細は [`docs/spec/README.md`](./docs/spec/README.md) 参照。
 
@@ -30,12 +30,15 @@ id.creo-memories.in     各 product
 
 ## Status
 
-2026-10-21 時点で live（`hub.chronista.club`、v0.11.2）が実際に担っているのは **VP の node registry と federation（Unison / QUIC）**、Auth0 のやり直し先 `/start`、アプリの名簿の段階 1（管理者が登録し、`/start` と `GET /v1/apps` が読む）、利用者の名簿と handle の claim（`GET /v1/me` で名簿に載り、`PUT /v1/me/handle` で必要になったときに claim、`GET /v1/users/@{handle}` が公開）、その設定画面 `/settings`（Creo ID に PKCE でログインし、handle と呼び名を自分で変える。利用者向けの呼び方は「Creo Apps」。並びは Creo ID の情報が先頭、そのあと変えられる項目。handle は変えられ、旧 handle は 100 日取り置き + 案内、30 日の cooldown）。`/start` は各アプリの公式アイコンを並べ、GFP はいったん閉じている（status = pending）。名義（人と団体、ADR-024）: 会社の名義 `@anycreative` があり、`/@{handle}` が名義のページ、`/@{handle}/{slug}` が読める公開 URL（中身のアプリの公開ページへ案内。登録はアプリが product token で行い、Creo Memories では lab 以上）。
-handle の rename・organization・`/@{handle}` のページ・Creo Memories との同期はまだ無い。
-機能ごとの現状と、Creo ID / Hub / 各アプリの分担は [ADR-023](docs/adr/ADR-023-creo-id-hub-apps-layering.md) を参照。
+v0.22.0（v1.0 出荷前仕上げ）時点で、Server（`crates/chronista-hub-server`）・Web（`apps/hub-web`）・Portal（`apps/site`）・Desktop（`apps/lobby-desktop`）・Apple（`apps/lobby-apple`、iOS / visionOS）を通じて以下が実装済みです:
 
-Linear 時代の Phase 1-1〜1-4（AC-14〜17: registry / tree read / event 取り込み / Creo ID JWKS 認証）はコードとしては揃っている。
-Phase 1-5（AC-18: Memories hub-sync）は未着手。
+- **Node registry / federation / relay**: VP などの Unison（QUIC）＋ブラウザ向け WebSocket `/unison`（および任意設定の WebTransport `HUB_WEBTRANSPORT_ADDR` / `HUB_WEBTRANSPORT_URL`）・`relay` チャネル（`CHRONISTA_HUB_FEDERATION_AUTH` 既定 required）。
+- **Identity / Handle / Front Door**: `/start`（アプリ名簿）、`/settings`（Creo ID PKCE ログイン・`@handle` 改名: 旧名 100 日取り置き・30 日 cooldown・表示名編集）、`/@{handle}`・`/@{handle}/{slug}` 公開玄関（ADR-024）、2 枚看板 `@anycreative` / `@chronista-club`。
+- **Lobby / Collaboration**: Presence & Audience、Organizations & Channels（永続 Mailbox・Machine Agent 個別 `@handle` 宛先指定）、CreoPersona v1、Fields（`CHRONISTA_HUB_FIELDS_UI_ENABLED` 既定 `false`）。
+- **App Store / Safety 要件**: Hub アカウント・ユーザーデータ削除（`DELETE /v1/me` / `account.DeleteAccount`、共通 Creo ID は維持）、UGC モデレーション（利用規約同意 `/terms`・双方向ブロック・通報受理・軽量コンテンツフィルタ）、Apple `PrivacyInfo.xcprivacy`・`en`/`ja` ローカライズ（`developmentLanguage: en` + `Localizable.xcstrings`）。
+- **未着手（将来）**: Phase 1-5（AC-18: Memories hub-sync）。
+
+機能ごとの契約は [`docs/spec/README.md`](docs/spec/README.md)、変更履歴は [`docs/spec/CHANGELOG.md`](docs/spec/CHANGELOG.md)、Creo ID / Hub / 各アプリの分担は [ADR-023](docs/adr/ADR-023-creo-id-hub-apps-layering.md) を参照してください。
 
 ## Server (Rust)
 
@@ -74,7 +77,7 @@ bash scripts/e2e.sh
 
 env (DB/migration): `CHRONISTA_HUB_PORT` (default 3000) / `SURREALDB_NAMESPACE` (default `chronista`) /
 `SURREALDB_DATABASE` (default `hub`) / `CHRONISTA_HUB_DB_URL` (接続先、 ADR-022) /
-`CHRONISTA_HUB_DB_PATH` (DB_URL 未設定時の RocksDB dir) / `AUTO_MIGRATE_ENABLED` /
+`CHRONISTA_HUB_DB_PATH` (DB_URL 未設定時の embedded DB dir。新規は SurrealKV) / `AUTO_MIGRATE_ENABLED` /
 `MIGRATIONS_DIR` (default `./migrations`)。
 
 DB 接続先 (ADR-022): `CHRONISTA_HUB_DB_URL` が `surrealkv://<dir>` または旧 `rocksdb://<dir>` なら
@@ -84,7 +87,7 @@ embedded、`ws://host:port` なら remote。未設定時は `rocksdb://$CHRONIST
 既存の 3.x embedded DB は、この版への image 更新だけでは移行できない。旧 scratch は維持し、
 コピー上での移行検証を別途行う。live の remote client 更新とは分けて扱う。
 
-SDK 互換性は `bash scripts/test-db-compat.sh` で 3.3.4 / 4.0.0 の使い捨て DB に対して検証する
+SDK 互換性は `bash scripts/test-db-compat.sh` で SurrealDB 4.1.5 の使い捨て DB に対して検証する
 (Docker が必要。Podman は `CONTAINER_ENGINE=podman` を指定)。embedded debug テストは
 `.cargo/config.toml` で上流同様に 24 MB のスレッドスタックを確保する。この設定は配布 image に渡さない。
 アプリ自身は Tokio worker を debug 24 MB / release 10 MB で起動する。
@@ -177,7 +180,7 @@ curl -X POST http://localhost:3000/v1/events \
 - `apps/lobby-apple` — iPhone / iPad（iOS）および Apple Vision Pro（visionOS）ネイティブ SwiftUI + `CreoUI` ロビーアプリ `Chronista Hub`（Bundle ID `tech.anycreative.hub`。[design 06](docs/design/06-lobby-apple.md) / [guide 05](docs/guide/05-lobby-apple.md)）
 - `assets/brand/` — ブランドアイコンの正本 `source.svg`（案 M3: Metaball Tetrahedron）と生成物（[README](assets/brand/README.md)）
 - `migrations/` — SurrealQL migration（forward-only・冪等）
-- `scripts/` — `e2e.sh`（再起動永続化）/ `test-db-compat.sh`（SurrealDB 3.3.4 / 4.0.0）/ `smoke-image.sh` / `build-apple-app.sh`（iOS & visionOS 検証）/ `build-macos-app.sh`（デスクトップ `Chronista Hub.app`）/ `brand_assets.py`（ブランドアイコン生成・`--check`）/ `health.sh`
+- `scripts/` — `e2e.sh`（再起動永続化）/ `test-db-compat.sh`（SurrealDB 4.1.5）/ `smoke-image.sh` / `build-apple-app.sh`（iOS & visionOS 検証）/ `build-macos-app.sh`（デスクトップ `Chronista Hub.app`）/ `brand_assets.py`（ブランドアイコン生成・`--check`）/ `health.sh`
 - `docs/spec/` — Node Tree KDL spec・機能仕様、`docs/design/` — 実装設計、`docs/guide/` — 利用ガイド、`docs/adr/` — 設計判断の記録
 - `formal/` — Lean 4 認可核モデル（`formal/lean/`）と Quint 状態機械モデル（`formal/quint/`）
 - `.fleetflow/` — live / scratch の配備定義

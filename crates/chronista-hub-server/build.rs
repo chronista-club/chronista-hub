@@ -45,12 +45,21 @@ enum Bun {
 }
 
 fn try_build_with_bun(web_dir: &Path) -> Bun {
-    let has_bun = Command::new("bun")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !has_bun {
-        return Bun::Missing;
+    match Command::new("bun").arg("--version").output() {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            eprintln!(
+                "bun --version exited with {}: {}",
+                o.status,
+                String::from_utf8_lossy(&o.stderr)
+            );
+            return Bun::Failed;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Bun::Missing,
+        Err(e) => {
+            eprintln!("failed to run `bun --version`: {e}");
+            return Bun::Failed;
+        }
     }
     if !web_dir.join("node_modules").is_dir() {
         let installed = Command::new("bun")
@@ -112,11 +121,15 @@ fn main() {
     for dir in ["src", "scripts", "vendor"] {
         collect_and_watch_dir(&web_dir.join(dir), &mut inputs);
     }
-    // テーマの一覧はロビーと共有している。
-    let theme = manifest_dir.join("../../apps/lobby-desktop/ui/src/theme.ts");
-    if theme.exists() {
-        println!("cargo:rerun-if-changed={}", theme.display());
-        inputs.push(theme);
+    // テーマ一覧・メニュー UI・CSS はロビーと共有している（Dockerfile / apps/hub-web/scripts/build.mjs 参照）。
+    for rel in [
+        "../../apps/lobby-desktop/ui/src/theme.ts",
+        "../../apps/lobby-desktop/ui/src/theme-menu.css",
+        "../../apps/lobby-desktop/ui/src/components/ThemeMenu.tsx",
+    ] {
+        let path = manifest_dir.join(rel);
+        println!("cargo:rerun-if-changed={}", path.display());
+        inputs.push(path);
     }
     // ブランドアイコン（scripts/brand_assets.py の生成物）は hub-web の build.mjs が dist/assets へ写す。
     for icon in ["favicon.png", "apple-touch-icon.png"] {
@@ -130,7 +143,7 @@ fn main() {
             Bun::Built => {}
             // bun があるのに作れないなら、古い dist を黙って埋め込まない。
             Bun::Failed => panic!(
-                "`bun run build` failed in apps/hub-web (see the output above); refusing to embed a stale dist."
+                "`bun` failed in apps/hub-web (see the output above); refusing to embed a stale dist."
             ),
             Bun::Missing if manifest.is_file() => {}
             Bun::Missing => panic!(

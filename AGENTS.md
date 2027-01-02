@@ -21,7 +21,7 @@ bash scripts/health.sh     # <1 秒: 常駐指示書のサイズと参照切れ�
 DB / コンテナに触れたら追加で:
 
 ```bash
-bash scripts/test-db-compat.sh   # SurrealDB 3.3.4 / 4.0.0 の使い捨て DB で互換検証
+bash scripts/test-db-compat.sh   # SurrealDB 4.1.5 の使い捨て DB で互換検証
 bash scripts/smoke-image.sh      # 配布 image を新規 DB で起動し再起動後の永続化まで確認
 ```
 

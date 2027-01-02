@@ -102,4 +102,4 @@ src/components/FrontDoorPage   persona が在れば <CreoCharacterStage interact
 | Medium | `apps/hub-web/tests/dom/persona.suite.tsx` | `<CreoCharacterEditor />` での未ログイン編集と URL 持ち帰り、保存/クリア、`/settings` の導線、inline style なし・SVG フォールバック、名前の code point 丸めと `style.name` 同期、見えない名前で保存不可 |
 | Medium | `apps/hub-web/tests/dom/front-door.suite.tsx` | `/@{handle}` の Stage（persona 在り）と、null・欠落・壊れた値で枠を出さないこと |
 
-`tests/persona.rs` は `scripts/test-db-compat.sh` にも入れ、SurrealDB 3.3.4 / 4.0.0 の両方で回す。
+`tests/persona.rs` は `scripts/test-db-compat.sh` にも入れ、SurrealDB 4.1.5 で回す。

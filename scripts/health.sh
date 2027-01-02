@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # 常駐指示書（AGENTS.md / CLAUDE.md）のサイズと、主要 Markdown の参照切れを 1 秒以内に自己診断する。
-# CI ブロッカーではなくオンデマンド用。問題があれば非ゼロで終わる。
+# CI（rust job）とオンデマンドの両方で実行する。問題があれば非ゼロで終わる。
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"

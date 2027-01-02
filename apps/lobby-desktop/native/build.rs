@@ -33,13 +33,28 @@ fn inputs_newer_than_dist(inputs: &[PathBuf], dist_html: &Path) -> bool {
         .any(|input| mtime(input).is_some_and(|t| t > dist_mtime))
 }
 
-fn try_build_with_bun(ui_dir: &Path) -> bool {
-    let has_bun = Command::new("bun")
-        .arg("--version")
-        .output()
-        .is_ok_and(|o| o.status.success());
-    if !has_bun {
-        return false;
+enum Bun {
+    Built,
+    Missing,
+    Failed,
+}
+
+fn try_build_with_bun(ui_dir: &Path) -> Bun {
+    match Command::new("bun").arg("--version").output() {
+        Ok(o) if o.status.success() => {}
+        Ok(o) => {
+            eprintln!(
+                "bun --version exited with {}: {}",
+                o.status,
+                String::from_utf8_lossy(&o.stderr)
+            );
+            return Bun::Failed;
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Bun::Missing,
+        Err(e) => {
+            eprintln!("failed to run `bun --version`: {e}");
+            return Bun::Failed;
+        }
     }
     if !ui_dir.join("node_modules").is_dir() {
         let installed = Command::new("bun")
@@ -48,14 +63,15 @@ fn try_build_with_bun(ui_dir: &Path) -> bool {
             .status()
             .is_ok_and(|s| s.success());
         if !installed {
-            return false;
+            return Bun::Failed;
         }
     }
-    Command::new("bun")
+    let built = Command::new("bun")
         .args(["run", "build"])
         .current_dir(ui_dir)
         .status()
-        .is_ok_and(|s| s.success())
+        .is_ok_and(|s| s.success());
+    if built { Bun::Built } else { Bun::Failed }
 }
 
 fn main() {
@@ -77,11 +93,16 @@ fn main() {
 
     let needs_rebuild = !dist_html.is_file() || inputs_newer_than_dist(&watched_inputs, &dist_html);
     if needs_rebuild {
-        if !try_build_with_bun(&ui_dir) && !dist_html.is_file() {
-            panic!(
-                "apps/lobby-desktop/ui/dist/index.html is missing or stale and could not be built automatically.\n\
+        match try_build_with_bun(&ui_dir) {
+            Bun::Built => {}
+            Bun::Failed => panic!(
+                "`bun` failed in apps/lobby-desktop/ui (see the output above); refusing to embed a stale dist/index.html."
+            ),
+            Bun::Missing if dist_html.is_file() => {}
+            Bun::Missing => panic!(
+                "apps/lobby-desktop/ui/dist/index.html is missing and bun is not installed.\n\
                  Run `cd apps/lobby-desktop/ui && bun install --frozen-lockfile && bun run build` first."
-            );
+            ),
         }
     } else {
         // Watch dist/index.html in steady state so deleting it triggers a rebuild without causing

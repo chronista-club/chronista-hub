@@ -97,7 +97,7 @@ systemctl --user daemon-reload
 
 ### 注意
 - scratch = **no-auth sandbox**（`STUB_AUTH_ALLOWED=true`）。機密データを置かない。
-- データは `~/chronista-hub/data/scratch`（embedded RocksDB）。捨てて良い前提。
+- データは `~/chronista-hub/data/scratch`（embedded SurrealKV、ADR-022）。捨てて良い前提。
 - 実 auth に上げる場合は `.env` の `STUB_*` を外し `CREO_ID_*` + JWKS を設定。
 
 ---
@@ -105,7 +105,7 @@ systemctl --user daemon-reload
 ## live（`hub.chronista.club`）
 
 scratch と同じ deploy 形態（fleet-worker-01 相乗り、rootless Quadlet）。命名 ADR-019 で
-live は subdomain prefix 省略。config skeleton は揃っているが、**deploy 前に code 対応が 3 件**ある。
+live は subdomain prefix 省略。config skeleton および主要な code 対応（federation・`/@{handle}`・`relay`）は実装済み。
 
 構成（`.fleetflow/`）:
 - Quadlet: `chronista-hub-live-server.container`
@@ -121,12 +121,12 @@ live は subdomain prefix 省略。config skeleton は揃っているが、**dep
 | 用途 | 状態 |
 |---|---|
 | **live federation**（VP ↔ hub）| ✅ **cert gap 解消**（ADR-020 §S1 で CertSource 配線、`.env.live` の `CHRONISTA_HUB_CERT_MODE`）。register/discover/auth/node_id/endpoints（S2/S3）も code 済。✅ **2026-06-28 公開越し疎通実証済**（self-signed + pin）。残るは **cert 永続化 = 実 CA cert 発行（DNS-01、Step 1）→ file mode 切替**（VP は System trust = pin 不要に） |
-| **live public-web**（`chronista.club/@handle`）| #2 hub の `/@handle` public route が未（federation とは独立した別トラック）|
+| **live public-web**（`hub.chronista.club/@handle`）| ✅ **実装済**（ADR-024 / server v0.11.0 で `/@{handle}`・`/@{handle}/{slug}` を提供）|
 
 → live **federation** の安定運用に残るのは **op 設定（実 CA cert 発行 + file mode 切替、Step 1）** のみ。
 
 ### 接続の principal = IPv6 GUA（ADR-020 D3 / council 2026-06-28）
-tailnet 依存は外した。federation の direct data-path は **IPv6 GUA**（overlay 不要、cross-internet 直結）。**ただし IPv6 GUA principal は node↔node direct の話** — nodes が自身の GUA を advertise（S2 で hub が交換）し peer 同士が直結する。**hub の住所ではない**: hub は discovery/relay の合流点で、nodes が到達できれば IPv4 で足りる。direct 全滅時は hub relay（S4、未実装）。
+tailnet 依存は外した。federation の direct data-path は **IPv6 GUA**（overlay 不要、cross-internet 直結）。**ただし IPv6 GUA principal は node↔node direct の話** — nodes が自身の GUA を advertise（S2 で hub が交換）し peer 同士が直結する。**hub の住所ではない**: hub は discovery/relay の合流点で、nodes が到達できれば IPv4 で足りる。direct 全滅時は hub relay（`relay` チャネル実装済み）。
 
 > **🟢 デプロイ決定（2026-06-28, mito）= hub は IPv4 で立てる**。fleet-worker-01 は Sakura 共有セグメント＝**IPv4-only**（`163.43.117.17`、IPv6 GUA 無し。usacloud で確認済）。node 間は IPv6 GUA direct で動くので **hub は IPv4 で OK**（node 的には IPv6 で federation する）。現行 DNS は **`A hub.chronista.club → 163.43.117.17`** のみ（AAAA 不要）。hub 自身の IPv6 化（Sakura router+switch ~¥2-3k/月 / Fly.io）は IPv6-only peer 完全対応が要る時の **将来 option**（nodes 無改修で差し替え可）。
 
@@ -157,7 +157,7 @@ nc -6 -uvz hub.chronista.club 12879 || echo "UDP/v6 到達不可 — DNS/firewal
 
 ### Step 1. cert（実 CA = Let's Encrypt、file mode）★決定 2026-06-28 mito
 
-**狙い**: hub は LE の実 CA cert を `CertSource::FromFile` で出し、client（VP / live_probe）は
+**狙い**: hub は LE の実 CA cert を `CertSource::FromFile` で出し、client（VP）は
 `TrustAnchors::System`（webpki-roots = Mozilla bundle、ISRG Root 含む）で検証する。
 → **cert 配布も pin も不要。cert が回っても client 無変更**（self-signed の「restart で cert
 変化 → pin 済 client 弾かれる」ephemeral 脆さを構造的に根絶）。
@@ -210,26 +210,17 @@ linger=yes 前提（Step 2-5）。cron でなく systemd `--user` timer に寄�
 
 **実 CA cert（file mode）後 = System trust、pin なし**（本線）:
 ```bash
-# REST health（host loopback。 Caddy 公開後は https://hub.chronista.club/health）
-ssh linuxbrew@<host> 'curl -fsS http://localhost:12880/health'
+# REST health + DB 到達確認（host loopback。Caddy 公開後は https://hub.chronista.club/health/deep）
+ssh linuxbrew@<host> 'curl -fsS http://localhost:12880/health/deep'
 # cert が実 CA か確認（chain が LE / SAN=hub.chronista.club であること）
 echo | openssl s_client -connect hub.chronista.club:443 2>/dev/null | openssl x509 -noout -issuer -subject  # ※REST/Caddy 側
-# 公開越しに pin なしで register/discover round-trip（HUB_CERT を渡さない = TrustAnchors::System）
-HUB_ADDR=hub.chronista.club:12879 \
-  cargo run -p chronista-hub-server --example live_probe
-#   → ✓ QUIC connect (System trust) / ✓ Register / ✓ Discover
-# VP 実 node: daemon に CHRONISTA_HUB_ADDR=hub.chronista.club:12879 のみ（cert 配布も pin も不要）
+# host 上の loopback QUIC 経路疎通確認（quic_probe は SkipVerification・loopback 専用。HUB_CERT は読まず証明書検証は行わない）
+ssh linuxbrew@<host> 'podman run --rm --network=host --pull=never --entrypoint quic_probe -e HUB_ADDR=localhost:12879 ghcr.io/chronista-club/chronista-hub-server:latest'
+#   → exit 0（QUIC handshake 生存確認のみ。実 CA の信頼検証は VP 実 node 側で実施）
+# VP 実 node: daemon に CHRONISTA_HUB_ADDR=hub.chronista.club:12879 のみ（TrustAnchors::System、cert 配布も pin も不要）
 ```
 
-**self-signed fallback 期（cert 未発行）= Custom pin**:
-```bash
-ssh linuxbrew@<host> 'cat ~/chronista-hub/data/live/unison-cert.der' > hub-cert.der
-HUB_CERT=hub-cert.der HUB_ADDR=hub.chronista.club:12879 \
-  cargo run -p chronista-hub-server --example live_probe   # → ✓ (cert pin)
-```
-
-> 🧹 `live_probe` は `nd_liveprobe` を register する（live registry に残る無害なテスト entry）。
-> 疎通確認後に掃除する（registry の delete/expire path 整備時にまとめて）。
+> `quic_probe` は `TrustAnchors::SkipVerification` 固定で非 loopback 宛てを拒否するため、公開ホストの証明書検証には使わない。詳細な HTTP / DB 到達確認は `curl -fsS https://hub.chronista.club/health/deep` を使用する。
 
 ### QUIC liveness 自動回復（issue #35、2026-07-07）
 
@@ -257,5 +248,5 @@ ssh linuxbrew@fleet-worker-01 'systemctl --user daemon-reload \
 
 ### 注意
 - live = 実データ・実 auth（Creo ID JWKS）。scratch のように捨てられない。
-- **federation auth = `required`（2026-07-04 反転済み）**。未認証は Register/Discover/relay すべて拒否。接続には `VP_OIDC_AUDIENCE=https://hub.chronista.club` 付きの `vp auth login` が必須。stale 掃除は `examples/registry_gc.rs`（owner guard 準拠の手動 Unregister）。
-- **full 疎通**（node A → node B の direct/relay dial）は **VP dialer + hub S4 relay** 待ち。本 deploy は register/discover/auth/cert を実ネットで先行検証する段（**公開 IPv4 到達 + cert pin path を 2026-06-28 実証済**。node↔node の IPv6 GUA direct は nodes 側）。
+- **federation auth = `required`（2026-07-04 反転済み）**。未認証は Register/Discover/relay すべて拒否。接続には `VP_OIDC_AUDIENCE=https://hub.chronista.club` 付きの `vp auth login` が必須。
+- **full 疎通**（node A → node B の direct/relay dial）は **VP dialer** 側との結合確認対象。本 deploy は register/discover/auth/cert を実ネットで先行検証する段（**公開 IPv4 到達 + cert pin path を 2026-06-28 実証済**。node↔node の IPv6 GUA direct は nodes 側）。

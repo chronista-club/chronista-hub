@@ -607,20 +607,34 @@ pub async fn listen_web_transport(
     addr: &str,
     cert: UnisonCert,
 ) -> Result<tokio::sync::oneshot::Sender<()>> {
+    listen_web_transport_with_addr(server, addr, cert)
+        .await
+        .map(|(_, tx)| tx)
+}
+
+/// [`listen_web_transport`] のバインド先 `SocketAddr`（`:0` 指定時の実ポート確認用）も返す版。
+pub async fn listen_web_transport_with_addr(
+    server: Arc<ProtocolServer>,
+    addr: &str,
+    cert: UnisonCert,
+) -> Result<(std::net::SocketAddr, tokio::sync::oneshot::Sender<()>)> {
     let cert_source = build_cert_source(cert, None)?;
     let mut wt = unison::network::webtransport::WebTransportServer::new(server, cert_source);
     let addr: std::net::SocketAddr = addr
         .parse()
         .with_context(|| format!("HUB_WEBTRANSPORT_ADDR {addr}"))?;
     wt.bind(addr).await.context("bind WebTransport")?;
+    let local_addr = wt
+        .local_addr()
+        .context("WebTransport bound without local_addr")?;
     let (tx, rx) = tokio::sync::oneshot::channel::<()>();
     tokio::spawn(async move {
         if let Err(e) = wt.start_with_shutdown(rx).await {
             tracing::error!(error = %e, "WebTransport surface stopped");
         }
     });
-    tracing::info!(%addr, "Unison WebTransport surface listening");
-    Ok(tx)
+    tracing::info!(addr = %local_addr, "Unison WebTransport surface listening");
+    Ok((local_addr, tx))
 }
 
 enum PresenceStep {
@@ -863,24 +877,28 @@ fn build_cert_source(cert: UnisonCert, cert_out: Option<&str>) -> Result<CertSou
             Ok(CertSource::dev_localhost())
         }
         UnisonCert::SelfSigned { sans } => {
-            let ck = CertSource::SelfSigned {
-                subject_alt_names: sans.clone(),
-            }
-            .resolve()
-            .context("resolve self-signed Unison cert")?;
-            if let Some(path) = cert_out
-                && let Some(leaf) = ck.cert.first()
-            {
-                std::fs::write(path, leaf.as_ref())
-                    .with_context(|| format!("write Unison cert DER to {path}"))?;
-                tracing::info!(
-                    path,
-                    bytes = leaf.as_ref().len(),
-                    "Unison self-signed cert DER exported (clients pin via TrustAnchors::Custom)"
-                );
+            if let Some(path) = cert_out {
+                let ck = CertSource::SelfSigned {
+                    subject_alt_names: sans.clone(),
+                }
+                .resolve()
+                .context("resolve self-signed Unison cert")?;
+                if let Some(leaf) = ck.cert.first() {
+                    std::fs::write(path, leaf.as_ref())
+                        .with_context(|| format!("write Unison cert DER to {path}"))?;
+                    tracing::info!(
+                        path,
+                        bytes = leaf.as_ref().len(),
+                        "Unison self-signed cert DER exported (clients pin via TrustAnchors::Custom)"
+                    );
+                }
+                tracing::info!(?sans, "Unison cert: self-signed (非 loopback 解禁)");
+                return Ok(CertSource::Provided { certified_key: ck });
             }
             tracing::info!(?sans, "Unison cert: self-signed (非 loopback 解禁)");
-            Ok(CertSource::Provided { certified_key: ck })
+            Ok(CertSource::SelfSigned {
+                subject_alt_names: sans,
+            })
         }
         UnisonCert::File {
             cert_path,

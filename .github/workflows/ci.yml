@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, nightly]
   pull_request:
 
 env:
@@ -39,6 +39,9 @@ jobs:
       - name: fmt
         run: cargo fmt --all -- --check
 
+      - name: Repo docs health check
+        run: bash scripts/health.sh
+
       - name: clippy
         run: cargo clippy --all-targets -- -D warnings
 
@@ -48,7 +51,7 @@ jobs:
       - name: test
         run: cargo test --locked --workspace
 
-      - name: SurrealDB 3.3.4 / 4.0.0 compatibility
+      - name: SurrealDB 4.1.5 compatibility
         run: bash scripts/test-db-compat.sh
 
       - name: Embedded process restart persistence
@@ -106,10 +109,11 @@ jobs:
           ref: nightly
           path: creo-ui-sibling
 
-      - name: Install protoc & xcodegen
+      - name: Install protoc, xcodegen & resvg
         run: |
           command -v protoc || brew install protobuf
           command -v xcodegen || brew install xcodegen
+          command -v resvg || brew install resvg
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -133,7 +137,11 @@ jobs:
           cargo clippy -p chronista-hub-lobby-ffi --lib --bins -- -D warnings
           cargo test -p chronista-hub-lobby-ffi --lib --bins --locked
 
-      - name: Build & verify iOS / visionOS targets
+      - name: Brand assets drift check
+        working-directory: chronista-hub
+        run: python3 scripts/brand_assets.py --check
+
+      - name: Build, test & verify iOS / visionOS targets
         working-directory: chronista-hub
         env:
           CREO_UI_SWIFT_PATH: ${{ github.workspace }}/creo-ui-sibling/packages/swift

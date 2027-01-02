@@ -10,20 +10,23 @@ use bytes::Bytes;
 use chronista_hub_server::{
     app::{AppState, build_router_with_presence},
     auth::StubVerifier,
+    config::{SettingsConfig, UnisonCert},
     db::run_pending_migrations,
     event_log::EventLog,
     presence::PresenceHub,
     product_token::ProductTokenStore,
     storage::Storage,
-    unison_server::build_protocol_server,
+    unison_server::{build_protocol_server, listen_web_transport_with_addr},
     web::unison_router,
 };
 use futures_util::{SinkExt, StreamExt, future};
+use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::{HeaderValue, header};
 use tokio_tungstenite::tungstenite::{Error as WsError, Message};
+use tower::ServiceExt;
 use unison::network::frame::{FRAME_TYPE_PROTOCOL, read_typed_frame, write_typed_frame};
 use unison::network::websocket::{MuxRole, WEBSOCKET_SUBPROTOCOL, WebSocketMuxConn};
 use unison::network::{MessageType, ProtocolMessage, UnisonChannel, UnisonConn, UnisonStream};
@@ -257,5 +260,148 @@ async fn handshake_without_the_unison_subprotocol_is_rejected() {
     match within(tokio_tungstenite::client_async(req, tcp)).await {
         Err(WsError::Http(resp)) => assert_eq!(resp.status(), 400),
         other => panic!("expected HTTP 400, got {other:?}"),
+    }
+}
+
+async fn protocol_server_for_wt(name: &str) -> Arc<unison::network::ProtocolServer> {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = common::connect_test("chronista", name).await.unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    run_pending_migrations(&db, &dir).await.unwrap();
+    build_protocol_server(
+        Arc::new(StubVerifier),
+        true,
+        Storage::new(db),
+        PresenceHub::default(),
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn web_transport_surface_binds_ephemeral_port_and_shuts_down_cleanly() {
+    let server = protocol_server_for_wt("wt_bind_shutdown").await;
+    let (local_addr, shutdown) = listen_web_transport_with_addr(
+        server,
+        "127.0.0.1:0",
+        UnisonCert::SelfSigned {
+            sans: vec!["localhost".into()],
+        },
+    )
+    .await
+    .expect("WebTransport should bind ephemeral port");
+    assert_ne!(local_addr.port(), 0);
+    drop(shutdown);
+
+    // Wait for the spawned WebTransport server to stop and release its UDP socket.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        match std::net::UdpSocket::bind(local_addr) {
+            Ok(sock) => {
+                drop(sock);
+                break;
+            }
+            Err(e) => {
+                assert!(
+                    tokio::time::Instant::now() < deadline,
+                    "WebTransport did not release {local_addr} within 2s after shutdown: {e}"
+                );
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn web_transport_surface_rejects_invalid_addr_and_missing_cert_files() {
+    let server = protocol_server_for_wt("wt_invalid_inputs").await;
+    let err = listen_web_transport_with_addr(
+        server.clone(),
+        "not-a-socket-addr",
+        UnisonCert::SelfSigned {
+            sans: vec!["localhost".into()],
+        },
+    )
+    .await
+    .expect_err("invalid address must fail");
+    assert!(
+        err.to_string().contains("HUB_WEBTRANSPORT_ADDR"),
+        "unexpected error: {err:#}"
+    );
+
+    let err = listen_web_transport_with_addr(
+        server,
+        "127.0.0.1:0",
+        UnisonCert::File {
+            cert_path: "/nonexistent/chronista-hub-test-cert.pem".into(),
+            key_path: "/nonexistent/chronista-hub-test-key.pem".into(),
+        },
+    )
+    .await
+    .expect_err("missing cert files must fail without panicking");
+    assert!(!err.to_string().is_empty());
+}
+
+#[tokio::test]
+async fn web_shell_exposes_web_transport_url_only_when_configured() {
+    let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
+    let db = common::connect_test("chronista", "wt_web_shell")
+        .await
+        .unwrap();
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../migrations");
+    run_pending_migrations(&db, &dir).await.unwrap();
+
+    for (configured, expected) in [
+        (
+            Some("https://wt.hub.chronista.club:4433/"),
+            json!("https://wt.hub.chronista.club:4433/"),
+        ),
+        (None, Value::Null),
+    ] {
+        let app = build_router_with_presence(
+            AppState {
+                storage: Storage::new(db.clone()),
+                event_log: EventLog::new(db.clone()),
+                verifier: Arc::new(StubVerifier),
+                product_tokens: ProductTokenStore::new(db.clone()),
+                admin_key: None,
+                issuer: "https://id.creo-memories.in/".into(),
+                settings: Some(SettingsConfig {
+                    client_id: "test-client".into(),
+                    public_url: "https://hub.chronista.club".into(),
+                    audience: "https://hub.chronista.club".into(),
+                    web_transport_url: configured.map(str::to_string),
+                }),
+                service: "chronista-hub".into(),
+                version: "0.0.1".into(),
+                moderation: Default::default(),
+            },
+            PresenceHub::default(),
+        );
+        let resp = app
+            .oneshot(
+                axum::http::Request::builder()
+                    .uri("/@anycreative")
+                    .header(header::ACCEPT, "text/html")
+                    .body(axum::body::Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 200);
+        let body = String::from_utf8(
+            resp.into_body()
+                .collect()
+                .await
+                .unwrap()
+                .to_bytes()
+                .to_vec(),
+        )
+        .unwrap();
+        let marker = r#"<script id="hub-cfg" type="application/json">"#;
+        let start = body.find(marker).expect("hub-cfg script present") + marker.len();
+        let end = body[start..].find("</script>").expect("hub-cfg closing") + start;
+        let cfg: Value = serde_json::from_str(&body[start..end]).unwrap();
+        assert_eq!(cfg["unison"]["webTransportUrl"], expected, "{cfg}");
     }
 }
